@@ -39,7 +39,7 @@ func TestByKey404IsUnknownAnswer(t *testing.T) {
 	if !strings.Contains(err.Error(), "GET /library/metadata/99999999") {
 		t.Errorf("message %q does not name the call", err)
 	}
-	if !strings.Contains(err.Error(), "this server does not hold that rating key") {
+	if !strings.Contains(err.Error(), "this server does not hold that key") {
 		t.Errorf("message %q does not say what the answer means", err)
 	}
 	if !strings.Contains(err.Error(), "another Plex server") {
@@ -81,6 +81,23 @@ func TestKeyless200IsNotTransient(t *testing.T) {
 				t.Errorf("message %q does not say a wrong base URL answers the same way", err)
 			}
 		})
+	}
+}
+
+// TestUnknownAnswerNamesBothSubjects pins the message against every call that
+// names a rating key: a section listing's key names a section, so an operator
+// whose section key is wrong must not read a sentence about an item.
+func TestUnknownAnswerNamesBothSubjects(t *testing.T) {
+	srv := answerServer(t, "answer-item-missing")
+	_, err := newTestClient(t, srv).SectionItems(t.Context(), "99999999")
+	if !IsUnknownAnswer(err) {
+		t.Fatalf("err = %v, want *UnknownAnswerError", err)
+	}
+	if !strings.Contains(err.Error(), "GET /library/sections/99999999/all") {
+		t.Errorf("message %q does not name the call", err)
+	}
+	if !strings.Contains(err.Error(), "item or section") {
+		t.Errorf("message %q names only an item as the key's subject", err)
 	}
 }
 

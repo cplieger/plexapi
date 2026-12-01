@@ -412,7 +412,7 @@ func (c *Client) decodeBody(method, path string, body io.Reader, maxBytes int64,
 	overCap := func() error {
 		c.logger.Warn("plexapi: response exceeded read cap",
 			"method", method, "path", path, "cap_bytes", maxBytes)
-		return &ResponseTooLargeError{Path: path, Limit: maxBytes}
+		return &ResponseTooLargeError{Method: method, Path: path, Limit: maxBytes}
 	}
 	// drain consumes the capped remainder without buffering, restoring the
 	// pre-streaming ordering (over-cap wins over any decode error) while

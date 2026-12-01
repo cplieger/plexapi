@@ -12,7 +12,7 @@ The error surface after this release:
 
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
-| 404 with `X-Plex-Protocol`, on a call that validated a rating key | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient | this server does not hold that key, which is not the same as the item being gone |
+| 404 with `X-Plex-Protocol`, on a call that validated a rating key | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient | this server does not hold that key, which is not the same as the item or section the key names being gone |
 | 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
 | 404 with `X-Plex-Protocol`, on any other call | `ErrRouteNotServed`, wrapped with the method and path | a route this server does not serve, or an object the path names that it does not hold; neither is the object being gone, because the answer names no server |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
@@ -73,7 +73,13 @@ Steps:
   answers with an empty slice and a nil error, which is no evidence that the item is absent. A
   caller that turned an empty row set into its own absence sentinel is making the inference this
   release removed from the library.
-- `Client.ShowForEpisodeGUID` refuses an answer it will not read. A match whose
-  `grandparentRatingKey` is not a canonical rating key returns an error, where it previously
-  answered `("", nil)` like "the GUID matched nothing". It still answers `("", nil)` for no match
-  and for matches that disagree on their show.
+- `Client.ShowForEpisodeGUID` refuses every answer it will not read. A match whose
+  `grandparentRatingKey` is not a canonical rating key returns an error, and matches that disagree
+  on their show return `ErrAmbiguousGUID`, wrapped with the method and path. Both previously
+  answered `("", nil)`, which reads at a caller exactly like "the GUID matched nothing", so a
+  caller acting on no match was acting on an answer it must not act on. `("", nil)` now means only
+  that the GUID matched nothing, and neither error says a show is gone: every match Plex listed
+  exists.
+- `*ResponseTooLargeError` carries a `Method` beside `Path` and `Limit`, so an over-cap read names
+  the call that blew the cap. A composite literal without field names
+  (`&plexapi.ResponseTooLargeError{"/x", 5}`) no longer compiles; name the fields.

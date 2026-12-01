@@ -210,6 +210,9 @@ func TestDoBodyCap(t *testing.T) {
 	if !ok || tle.Limit != DefaultMaxBodyBytes {
 		t.Errorf("err = %v, want ResponseTooLargeError with limit %d", err, DefaultMaxBodyBytes)
 	}
+	if !strings.Contains(err.Error(), "GET /x") {
+		t.Errorf("message %q does not name the call that blew the cap", err)
+	}
 }
 
 // TestStreamDecodeEdges pins the streaming-decode contract of decodeBody:

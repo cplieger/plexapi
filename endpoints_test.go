@@ -306,8 +306,6 @@ func TestShowForEpisodeGUID(t *testing.T) {
 	}{
 		{name: "single show", want: "9", body: `{"MediaContainer":{"Metadata":[
 			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"9"}]}}`},
-		{name: "ambiguous yields empty", want: "", body: `{"MediaContainer":{"Metadata":[
-			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"8"}]}}`},
 		{name: "no matches yields empty", want: "", body: `{"MediaContainer":{"Metadata":[]}}`},
 	}
 	for _, tt := range tests {
@@ -325,6 +323,24 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			}
 		})
 	}
+	// An ambiguous GUID is its own signal: answering ("", nil) would read at a
+	// caller exactly like "no show matched", which is a decision it must not
+	// take from matches that disagree.
+	t.Run("matches disagreeing on their show", func(t *testing.T) {
+		body := `{"MediaContainer":{"Metadata":[
+			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"8"}]}}`
+		srv, _ := fixtureServer(t, map[string]string{"/library/all": body})
+		got, err := newTestClient(t, srv).ShowForEpisodeGUID(t.Context(), "plex://episode/abc")
+		if !errors.Is(err, ErrAmbiguousGUID) {
+			t.Fatalf("err = %v, want ErrAmbiguousGUID", err)
+		}
+		if got != "" {
+			t.Errorf("show = %q with an error, want %q", got, "")
+		}
+		if !strings.Contains(err.Error(), "GET /library/all") {
+			t.Errorf("message %q does not name the call", err)
+		}
+	})
 	for _, gp := range []string{"nope", "0", "007", "-7", "9223372036854775808"} {
 		t.Run("refused grandparent "+gp, func(t *testing.T) {
 			body := `{"MediaContainer":{"Metadata":[{"grandparentRatingKey":"` + gp + `"}]}}`

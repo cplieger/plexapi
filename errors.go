@@ -8,14 +8,14 @@ import (
 	"github.com/cplieger/go/httpclient"
 )
 
-// UnknownAnswerError is returned when Plex's answer to a call addressing one
-// rating key does not say whether that key addresses an item: a 404, or a 200
-// whose envelope does not hold the asked key. It never means the item is gone.
-// A 404 says only that this server does not hold the key, and it names no
-// server: a missing item, an unserved route and a refresh of a missing key are
-// byte-identical on the wire (testdata/README.md names the recordings), and so
-// is another Plex server's answer behind a wrong base URL. Absence can only
-// come from a complete listing walk.
+// UnknownAnswerError is returned when Plex's answer to a call that named a
+// rating key does not say whether this server holds it: a 404, or a 200 whose
+// envelope does not hold the asked key. The key names one item or one section,
+// Path says which, and neither is reported gone. A 404 says only that this
+// server does not hold the key, and it names no server: a missing item, an
+// unserved route and a refresh of a missing key are byte-identical on the wire
+// (testdata/README.md names the recordings), as is another Plex server's
+// answer behind a wrong base URL. Absence comes only from a complete walk.
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string
@@ -29,13 +29,13 @@ type UnknownAnswerError struct {
 func (e *UnknownAnswerError) Error() string {
 	if e.Code == http.StatusOK {
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
-			"asked for, so whether the item exists is unknown: another Plex server behind a wrong "+
-			"base URL answers a by-key read the same way", e.Method, e.Path)
+			"asked for, so whether this server holds that key is unknown: another Plex server "+
+			"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
 	}
-	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server does not hold that rating "+
-		"key, which is not the same as the item being gone: the answer names no server, so a "+
-		"base URL pointing at another Plex server, or a path a proxy rewrote, answers a by-key "+
-		"read the same way",
+	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server does not hold that key, "+
+		"which is not the same as the item or section the key names being gone: the answer names "+
+		"no server, so a base URL pointing at another Plex server, or a path a proxy rewrote, "+
+		"answers a read naming a key the same way",
 		e.Method, e.Path, e.Code)
 }
 
@@ -66,6 +66,12 @@ func IsUnknownAnswer(err error) bool {
 // base URL answers a hand-built by-key read the same way. A missing or wrong
 // token is a 401. Returned wrapped with method and path, so errors.Is matches it.
 var ErrRouteNotServed = errors.New("route not served by this Plex server")
+
+// ErrAmbiguousGUID is returned when one episode GUID matches library items
+// under more than one show, so no single show key answers the lookup. The
+// matches Plex listed all exist, so it is no evidence that a show is gone.
+// Returned wrapped with method and path, so errors.Is matches it.
+var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than one show")
 
 // StatusError is returned for a non-200 Plex response other than a 404 the
 // Plex server itself wrote, after any transparent retries are exhausted. Two
@@ -110,11 +116,12 @@ func IsConfigError(err error) bool {
 // ResponseTooLargeError is returned when a response body exceeds the
 // endpoint's read cap.
 type ResponseTooLargeError struct {
-	Path  string
-	Limit int64
+	Method string
+	Path   string
+	Limit  int64
 }
 
 // Error implements the error interface.
 func (e *ResponseTooLargeError) Error() string {
-	return fmt.Sprintf("plex API %s: response exceeds %d-byte limit", e.Path, e.Limit)
+	return fmt.Sprintf("plex API %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
 }
