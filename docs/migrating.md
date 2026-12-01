@@ -28,9 +28,9 @@ Steps:
   listing walk with `WalkSectionItems`. The walk is evidence, not proof: it reports what the section
   listed, and no listing answer carries the server's identity, so another Plex server behind a wrong
   base URL walks its own section, and a section whose storage is unmounted lists zero rows with a 200
-  and ends the walk with no error. Pin the server with `Identity`'s `machineIdentifier`, and read a
-  section that walks empty, or far shorter than before, as a fault to investigate rather than as
-  items that went away.
+  and ends the walk with no error, whatever that answer's `totalSize` says. Pin the server with
+  `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before,
+  as a fault to investigate rather than as items that went away.
 - A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
 - A route or feature 404 from Plex is `ErrRouteNotServed`, wrapped with the method and path. A Plex
@@ -38,9 +38,17 @@ Steps:
   on the server-identity call (`Identity`, which reads `/`) match it. A
   missing or wrong token does not: that is a 401, so degrading on `ErrRouteNotServed` does not
   swallow a credential fault. Nor does a modelled call whose path names an object: that answers
-  `*UnknownAnswerError`, so a degradation arm cannot swallow a modelled read or write. A
-  hand-built `RawPath` naming one object is the exception it does swallow, which is why a by-key
-  read belongs on `Metadata` or `FetchMetadataByKey`.
+  `*UnknownAnswerError`, so a degradation arm cannot swallow a modelled read or write whose path
+  names an item, a section or a media part. Every other call is a route call and a degradation arm
+  does swallow its 404, the modelled ones included: `Identity`, `Accounts`, `Providers`,
+  `UpdateStatus` and anything else through `Get`, `Sections`, `Sessions`, `History`, `WalkHistory`,
+  and the GUID search (`ItemsByGUID`, `ShowForEpisodeGUID`), which `library.go` builds with
+  `RawPath`. A hand-built `RawPath` naming one object is swallowed for the same reason, which is why
+  a by-key read belongs on `Metadata` or `FetchMetadataByKey`. The GUID search has no keyed form to
+  move to, so a consumer that degrades on `ErrRouteNotServed` cannot keep a failed search apart from
+  "no match", which is where `ShowForEpisodeGUID`'s old `("", nil)` put the data-loss risk. Report
+  that error instead of degrading on it, and pin the server with `Identity`'s `machineIdentifier`
+  before acting on an empty match set.
 - A stream write's 404 (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`) is
   `*UnknownAnswerError` with code 404, not `ErrRouteNotServed`. The path names a media part, so the
   answer means this server does not hold that part and the write did not happen; it is not evidence

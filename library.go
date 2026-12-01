@@ -53,12 +53,12 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, int64, er
 
 // WalkSectionItems pages through a section listing from page.Start,
 // page.Size items per request with one request in flight; metadataType
-// filters as in SectionItemsPagePath. It ends at an empty page or after
-// totalSize items, and with an error once a growing listing has given
-// totalSize+page.Size rows, counting the first page's totalSize. An item
-// added or removed mid-walk can be skipped or read twice. The first error, a
-// cancelled ctx included, is yielded once and ends the walk. A non-nil wait
-// is called right before every page request, and its error ends it too.
+// filters as in SectionItemsPagePath. It ends at an empty page, one an
+// answer's nonzero totalSize contradicts included, or after totalSize items,
+// and with an error once a growing listing has given page.Size rows past the
+// first page's totalSize. An item added or removed mid-walk can be skipped or
+// read twice. The first error, a cancelled ctx included, is yielded once and
+// ends the walk, as does a non-nil wait's, called before every page request.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
 	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) ([]Item, int64, error) {
 		return c.SectionItemsPage(ctx, section, metadataType, p)

@@ -487,7 +487,9 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 // same hardening (path guard, redirect refusal, retries, body cap) applies.
 // A 404 Plex wrote is ErrRouteNotServed: the library cannot know whether the
 // caller's path addresses one item, so the caller owns the keyed-answer
-// check.
+// check, and a caller that degrades quietly on ErrRouteNotServed swallows
+// that 404 too. Read one object by key through [Client.Metadata] or
+// [Client.FetchMetadataByKey] instead, as [RawPath] says.
 func (c *Client) Get(ctx context.Context, path string, result any) error {
 	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
 }
