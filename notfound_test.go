@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cplieger/go/httpclient"
@@ -318,19 +321,18 @@ func TestMalformedKeySendsNothing(t *testing.T) {
 	}
 }
 
-// TestEveryBuilder404Class pins the 404 class of every exported path builder,
-// through the generic fetchers a consumer uses with its own decode type: the
-// class follows the builder behind the path, never the fetcher or the method
-// that sent it. The census subtest fails when paths.go grows a builder with no
-// row, because an unpinned by-key builder is one edit away from reporting its
-// 404 as an unserved route, which is what invites a consumer to read it as
-// absence.
-func TestEveryBuilder404Class(t *testing.T) {
-	rows := []struct {
-		name      string
-		call      func(t *testing.T, c *Client) error
-		wantByKey bool
-	}{
+// builder404Row drives one exported path builder through the generic fetchers
+// a consumer uses with its own decode type. TestEveryBuilder404Class reads the
+// rows for the 404 class each path carries, and
+// TestNoExportedBuilderAddressesOneItem for what each path addresses.
+type builder404Row struct {
+	name      string
+	call      func(t *testing.T, c *Client) error
+	wantByKey bool
+}
+
+func builder404Rows() []builder404Row {
+	return []builder404Row{
 		{name: "RawPath", call: func(t *testing.T, c *Client) error {
 			_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath("/this/route/does/not/exist"))
 			return err
@@ -349,14 +351,6 @@ func TestEveryBuilder404Class(t *testing.T) {
 		}},
 		{name: "HistoryPagePath", call: func(t *testing.T, c *Client) error {
 			p, err := HistoryPagePath(1700000000, Page{Size: 100})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = c.FetchMetadata[consumerItem](t.Context(), p)
-			return err
-		}},
-		{name: "MetadataPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
-			p, err := MetadataPath("99999999")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -412,6 +406,16 @@ func TestEveryBuilder404Class(t *testing.T) {
 			return err
 		}},
 	}
+}
+
+// TestEveryBuilder404Class pins the 404 class of every exported path builder:
+// the class follows the builder behind the path, never the fetcher or the
+// method that sent it. The census subtest fails when paths.go grows a builder
+// with no row, because an unpinned by-key builder is one edit away from
+// reporting its 404 as an unserved route, which is what invites a consumer to
+// read it as absence.
+func TestEveryBuilder404Class(t *testing.T) {
+	rows := builder404Rows()
 
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -449,6 +453,67 @@ func TestEveryBuilder404Class(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestNoExportedBuilderAddressesOneItem pins why a keyless answer cannot reach
+// a caller as zero rows through a generic fetcher: every exported builder
+// addresses a listing or a route, so a fetched row set is never one item's
+// answer. An answer to a single-item read is an answer only when it holds the
+// asked key, which no generic fetcher can check on the caller's row type, so
+// Client.Metadata, which scans for the key, is the only reader of such a path.
+// Exporting a builder for one would decode an empty body, {} or another key as
+// ([], nil) at the call site that then forgets the item.
+func TestNoExportedBuilderAddressesOneItem(t *testing.T) {
+	oneItem := regexp.MustCompile(`^/library/metadata/[0-9]+$`)
+	item, err := metadataPath("99999999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !oneItem.MatchString(item.String()) {
+		t.Fatalf("the single-item path is %q, which the screen below no longer recognises", item)
+	}
+
+	for _, row := range builder404Rows() {
+		t.Run(row.name, func(t *testing.T) {
+			srv, asked := recordingAnswerServer(t, "answer-item-missing")
+			_ = row.call(t, newTestClient(t, srv))
+			paths := asked()
+			if len(paths) == 0 {
+				t.Fatalf("%s sent no request, so what it addresses is unpinned", row.name)
+			}
+			for _, path := range paths {
+				if oneItem.MatchString(path) {
+					t.Errorf("%s addressed %q, one item: a generic fetcher reads a keyless answer there as zero rows", row.name, path)
+				}
+			}
+		})
+	}
+}
+
+// recordingAnswerServer replays one recorded answer like answerServer and
+// reports every path it was asked for, so a census can assert what a builder
+// addressed rather than what the test meant it to address.
+func recordingAnswerServer(t *testing.T, name string) (*httptest.Server, func() []string) {
+	t.Helper()
+	a := loadAnswer(t, name)
+	var mu sync.Mutex
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Path)
+		mu.Unlock()
+		for header, value := range a.Headers {
+			w.Header()[header] = []string{value}
+		}
+		w.WriteHeader(a.Status)
+		_, _ = w.Write([]byte(a.Body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(asked)
+	}
 }
 
 // exportedPathBuilders reads every non-test file in the package for an

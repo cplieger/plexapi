@@ -231,10 +231,10 @@ func TestRefreshMetadataRejectsInvalidRatingKey(t *testing.T) {
 		{"leading zero", "0042"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, want := MetadataPath(tc.key)
+			_, want := metadataPath(tc.key)
 			err := c.RefreshMetadata(t.Context(), tc.key)
 			if want == nil || err == nil || err.Error() != want.Error() {
-				t.Errorf("RefreshMetadata(%q) = %v, want MetadataPath's %v", tc.key, err, want)
+				t.Errorf("RefreshMetadata(%q) = %v, want the rating-key check's %v", tc.key, err, want)
 			}
 		})
 	}

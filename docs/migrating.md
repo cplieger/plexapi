@@ -42,9 +42,19 @@ Steps:
   `RawPath("/x")` for an endpoint no builder models; `plexapi.Path("/x")` no longer compiles, and
   `string(path)` becomes `path.String()`.
 - A 404 from `FetchMetadata`, `FetchMetadataList` or `FetchDirectory` now follows the path's
-  builder. A path that validated a rating key, which is every `ListPath` and `MetadataPath`,
-  `ChildrenPath` and `AllLeavesPath`, answers `*UnknownAnswerError`; match it with
+  builder. A path that validated a rating key, which is every `ListPath` and both `ChildrenPath`
+  and `AllLeavesPath`, answers `*UnknownAnswerError`; match it with
   `IsUnknownAnswer`, not `errors.Is(err, ErrRouteNotServed)`.
+- `MetadataPath` is gone from the public surface, so
+  `FetchMetadata[T](ctx, plexapi.MetadataPath(key))` no longer compiles. An answer to a
+  single-item read is an answer only when it holds the asked rating key, and no generic read can
+  check that on your row type, so handing it a single-item path let an empty body, `{}` or a row
+  carrying another key decode as zero rows, which is the absence a caller must never infer. Read
+  one item with `Client.Metadata`, which scans for the key and answers `*UnknownAnswerError` when
+  no row holds it. A caller that needs its own row type builds the path with
+  `RawPath("/library/metadata/" + key)`, checks the key itself with `RatingKey.Validate`, and owns
+  the keyed-answer check knowingly; its 404 is `ErrRouteNotServed`, since `RawPath` tells the
+  library nothing about what the path addresses.
 - `Client.Metadata` returns the item only when the answer holds the asked rating key, so an empty
   body, `null`, `{}`, an empty envelope, no rows or another key all answer `*UnknownAnswerError`
   with code 200 instead of a nil error. That answer is not transient: Plex answered completely, so

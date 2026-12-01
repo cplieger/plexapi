@@ -324,8 +324,8 @@ func (c *Client) resolvePath(path string) (string, error) {
 const plexProtocolHeader = "X-Plex-Protocol"
 
 // callKind says what a request addressed, which decides what its 404 may mean.
-// A Path or ListPath a key-validating builder produced (MetadataPath,
-// SectionItemsPath and the others in paths.go) carries callByKey; RawPath,
+// A Path or ListPath a key-validating builder produced (SectionItemsPath,
+// ChildrenPath and the others in paths.go) carries callByKey; RawPath,
 // every other builder and Client.Get carry callRoute, which is the zero value,
 // so a descriptor no builder produced addresses no key and its 404 can never
 // report an item absent.
@@ -486,8 +486,8 @@ func (c *Client) put(ctx context.Context, path string, kind callKind) error {
 // {"MediaContainer":{"Metadata":[...]}} envelope into the caller-owned item
 // type T; FetchMetadataList takes the ListPath builders. The path's builder
 // classifies a 404: one that validated a rating key gives *UnknownAnswerError,
-// RawPath and the rest give ErrRouteNotServed. Checking that a row holds the
-// asked key stays the caller's, since T is the caller's type.
+// RawPath and the rest give ErrRouteNotServed. Its rows are a listing, never
+// one item's answer, which only [Client.Metadata] reads.
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {

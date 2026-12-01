@@ -59,7 +59,7 @@ Watch history uses the general cap on purpose, in `WalkHistory` too. If Plex ign
 - `SectionItems(key)` lists every item in a section, with rating keys, titles, years and GUIDs.
 - `RecentlyAdded(key, type, sinceUnix)` lists a section's items of one metadata type added since a time, newest first. Plex keeps `addedAt` when a file is upgraded, so an upgraded item does not show here. `UpdatedSince` finds it.
 - `Metadata(key)` returns one item. The same call returns a movie, show, season or episode, depending on the key. It returns the item only when the answer's envelope holds the key you asked for. An empty body, `null`, `{}`, an envelope with no rows and a row carrying another key are all `*UnknownAnswerError`, and so is a 404: Plex's answer never says the item is gone.
-- `RefreshMetadata(key)` sends `PUT /library/metadata/<key>/refresh` once, asking Plex to refresh one item's metadata. A malformed key returns `MetadataPath`'s error and sends nothing. A 404 is `*UnknownAnswerError`, because Plex answers a refresh of a key it does not hold exactly as it answers a route it does not serve.
+- `RefreshMetadata(key)` sends `PUT /library/metadata/<key>/refresh` once, asking Plex to refresh one item's metadata. A malformed key returns the rating-key error and sends nothing. A 404 is `*UnknownAnswerError`, because Plex answers a refresh of a key it does not hold exactly as it answers a route it does not serve.
 - `Children(key)` returns a show's seasons or a season's episodes. `AllLeaves(key)` returns every episode of a show.
 - `ItemsByGUID(guid)` returns every item matching an external ID such as `imdb://tt0903747` or `plex://episode/<hash>`. An unknown GUID returns an empty slice.
 - `ShowForEpisodeGUID(guid)` returns the rating key of the show that holds an episode. It returns `""` when nothing matches or when the matches belong to different shows. A match carrying a show key that is not a rating key is refused with an error, because the library will not guess which show such an answer named.
@@ -99,14 +99,14 @@ The path builders own every endpoint path the typed calls use, the rating-key ch
 
 - `SessionsPath()`, `SectionsPath()` and `HistoryPath(sinceUnix)` return a `Path`.
 - `RawPath(path)` returns a `Path` for an endpoint no builder models.
-- `MetadataPath(key)`, `ChildrenPath(key)` and `AllLeavesPath(key)` check the key, then return a `Path`.
+- `ChildrenPath(key)` and `AllLeavesPath(key)` check the key, then return a `Path`. There is no builder for one item's own metadata path: an answer to a single-item read is an answer only when it holds the asked key, which no generic read can check on your row type, so `Metadata` is the only reader of one and `RawPath` is the knowing way round it.
 - `HistoryPagePath(sinceUnix, page)` checks the page, then returns a `Path` for one page of history, oldest first.
 - `SectionItemsPath(key)`, `SectionItemsPagePath(key, type, page)` and `RecentlyAddedPath(key, type, sinceUnix)` check their arguments, then return a `ListPath`.
 - `UpdatedSincePath(key, type, sinceUnix)` returns the `ListPath` of a section's items updated at or after a time, oldest change first. It refuses a malformed key, a type other than `MetadataTypeMovie` or `MetadataTypeEpisode`, and a negative time.
 
 A `Path` decodes under the general cap and a `ListPath` under the list cap. `FetchMetadata[T]` and `FetchDirectory[T]` accept a `Path`, and `FetchMetadataList[T]` accepts only a `ListPath`, so using the wrong cap is a compile error. They decode the response into your own type `T` over the same transport. Use them when your tool has its own data model, instead of building paths by hand.
 
-Each value also carries what its path addresses, so a 404 for it reads the same way whichever call sent it. A path from a builder that validated a rating key, which is every `ListPath` and `MetadataPath`, `ChildrenPath` and `AllLeavesPath`, answers `*UnknownAnswerError`. A path from `RawPath`, from the other builders and from `Get` answers `ErrRouteNotServed`. Checking that a decoded row holds the key you asked for stays yours, because `T` is your type; classifying the 404 does not.
+Each value also carries what its path addresses, so a 404 for it reads the same way whichever call sent it. A path from a builder that validated a rating key, which is every `ListPath` and both `ChildrenPath` and `AllLeavesPath`, answers `*UnknownAnswerError`. A path from `RawPath`, from the other builders and from `Get` answers `ErrRouteNotServed`. Checking that a decoded row holds the key you asked for stays yours, because `T` is your type; classifying the 404 does not.
 
 The three are generic methods, which Go 1.27 added, and Go does not allow a generic method in an interface. If you mock the client, wrap them in non-generic methods of your own.
 

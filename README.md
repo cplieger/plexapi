@@ -80,7 +80,7 @@ client, err := plexapi.New(serverURL, plexapi.Token(token), plexapi.WithCACertPE
 - Writes are `SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles` and `RefreshMetadata`. `NewTV(token).SharedServers(machineID)` lists a server's shared users from plex.tv.
 - `WalkSectionItems` and `WalkHistory` read a large listing one `Page` at a time.
 - `FlexInt64` and `FlexBool` read fields Plex sends in more than one form.
-- To decode into your own types, pass a path builder such as `MetadataPath` to `FetchMetadata`, `FetchMetadataList` or `FetchDirectory`. The builder decides what a 404 means: a path that validated a rating key gives `*UnknownAnswerError`, and `RawPath`, the hand-built escape hatch, gives `ErrRouteNotServed`. `Get` calls any endpoint no typed call covers.
+- To decode into your own types, pass a path builder such as `SectionItemsPath` to `FetchMetadata`, `FetchMetadataList` or `FetchDirectory`. The builder decides what a 404 means: a path that validated a rating key gives `*UnknownAnswerError`, and `RawPath`, the hand-built escape hatch, gives `ErrRouteNotServed`. No builder addresses a single item, because only `Metadata` can check that an answer holds the key you asked for. `Get` calls any endpoint no typed call covers.
 - Errors are `*UnknownAnswerError` with `IsUnknownAnswer`, `ErrRouteNotServed`, `*StatusError` with `IsTransient`, `*ResponseTooLargeError` and `IsConfigError`.
 
 The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/plexapi/v3). [How plexapi works](docs/how-it-works.md) explains each group's behavior, and [Upgrading](docs/migrating.md) lists what to change per release.

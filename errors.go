@@ -67,10 +67,12 @@ func IsUnknownAnswer(err error) bool {
 // matches it.
 var ErrRouteNotServed = errors.New("route not served by this Plex server")
 
-// StatusError is returned for a non-200 Plex response other than a 404 Plex
-// itself wrote, after any transparent retries are exhausted. A 404 without the
-// X-Plex-Protocol header is one of these: something that is not the Plex server
-// answered. So is the 401 a missing or wrong token gets
+// StatusError is returned for a non-200 Plex response other than a 404 the
+// Plex server itself wrote, after any transparent retries are exhausted. Two
+// kinds of 404 are these: one without the X-Plex-Protocol header, which
+// something that is not the Plex server answered, and any 404 from the plex.tv
+// client ([TV.SharedServers] with an unknown machine identifier), which
+// plex.tv itself wrote. So is the 401 a missing or wrong token gets
 // (testdata/answers/answer-held-key-no-token.json).
 type StatusError struct {
 	Method string

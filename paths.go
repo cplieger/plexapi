@@ -124,10 +124,15 @@ func updatedSincePagePath(section RatingKey, metadataType int, sinceUnix int64, 
 	return p
 }
 
-// MetadataPath returns the metadata endpoint path for one library item,
+// metadataPath returns the metadata endpoint path for one library item,
 // validating the key first. The endpoint is polymorphic: the same path
-// returns a movie, show, season, or episode depending on the key.
-func MetadataPath(key RatingKey) (Path, error) {
+// returns a movie, show, season, or episode depending on the key. Unexported,
+// unlike every other builder: a single-item answer is an answer only when it
+// holds the asked key, which no generic read can check on a caller's row type,
+// so such a path would decode an empty body or another key as zero rows.
+// [Client.Metadata] scans for the key and is its only reader; RawPath is the
+// knowing escape hatch, whose 404 is ErrRouteNotServed.
+func metadataPath(key RatingKey) (Path, error) {
 	if err := key.Validate(); err != nil {
 		return Path{}, err
 	}

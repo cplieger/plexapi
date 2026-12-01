@@ -50,11 +50,11 @@ func TestPathBuilders(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "metadata", build: func() (string, error) { p, err := MetadataPath("42"); return p.String(), err },
+			name: "metadata", build: func() (string, error) { p, err := metadataPath("42"); return p.String(), err },
 			want: "/library/metadata/42",
 		},
 		{
-			name: "metadata invalid key", build: func() (string, error) { p, err := MetadataPath("../etc"); return p.String(), err },
+			name: "metadata invalid key", build: func() (string, error) { p, err := metadataPath("../etc"); return p.String(), err },
 			wantErr: true,
 		},
 		{
@@ -155,7 +155,7 @@ func TestBuilderCapClasses(t *testing.T) {
 	}
 	requireListPath(updated)
 
-	meta, err := MetadataPath("1")
+	meta, err := metadataPath("1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,9 @@ func (c *Client) Sections(ctx context.Context) ([]Section, error) {
 // SectionItems returns all items in a library section — the full listing
 // used to index a library (rating keys, titles, years, GUIDs). Uses the
 // large-body cap: a big section's listing is far larger than any other
-// Plex response.
+// Plex response. The answer says what the section listed, not what the server
+// holds: it names no server, and a section whose storage is unmounted lists
+// zero rows with a 200.
 func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item, error) {
 	path, err := SectionItemsPath(sectionKey)
 	if err != nil {
@@ -65,7 +67,9 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 
 // RecentlyAdded returns a section's items of the given metadata type added
 // at or after sinceUnix, newest first, filtered server-side (see
-// RecentlyAddedPath for the literal-operator wire contract).
+// RecentlyAddedPath for the literal-operator wire contract). The answer says
+// what the section listed, not what the server holds: it names no server, and
+// a section whose storage is unmounted lists zero rows with a 200.
 func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metadataType int, sinceUnix int64) ([]Item, error) {
 	path, err := RecentlyAddedPath(sectionKey, metadataType, sinceUnix)
 	if err != nil {
@@ -99,7 +103,7 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 // Plex's answer never says the item is gone. A 404 no Plex server wrote is a
 // *StatusError IsConfigError reports.
 func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
-	path, err := MetadataPath(key)
+	path, err := metadataPath(key)
 	if err != nil {
 		return nil, err
 	}
@@ -118,13 +122,13 @@ func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 }
 
 // RefreshMetadata asks Plex to refresh one item's metadata
-// (PUT /library/metadata/{key}/refresh). The key is checked as MetadataPath
+// (PUT /library/metadata/{key}/refresh). The key is checked as Metadata
 // checks it before any request is built, and the PUT is sent at most once.
 // A 404 Plex wrote is *UnknownAnswerError and shows nothing about the item:
 // Plex answers a refresh of a missing key exactly as it answers an unserved
 // route. A 404 no Plex server wrote is a *StatusError IsConfigError reports.
 func (c *Client) RefreshMetadata(ctx context.Context, key RatingKey) error {
-	path, err := MetadataPath(key)
+	path, err := metadataPath(key)
 	if err != nil {
 		return err
 	}
@@ -198,7 +202,9 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 // optionally filtered to one metadata type (metadataType > 0 adds ?type=N;
 // 0 means unfiltered). It requests a single item and reads the container's
 // totalSize body field — the X-Plex-Container-Total-Size header is used
-// nowhere because it is not populated for type-filtered queries.
+// nowhere because it is not populated for type-filtered queries. The count is
+// what the section listed, not what the server holds: the answer names no
+// server, and a section whose storage is unmounted counts 0 with a 200.
 func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metadataType int) (int64, error) {
 	path, err := SectionItemsPath(section)
 	if err != nil {
