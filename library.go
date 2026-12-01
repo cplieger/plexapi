@@ -112,7 +112,9 @@ func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 // checks it before any request is built, and the PUT is sent at most once.
 // A 404 Plex wrote is *UnknownAnswerError and shows nothing about the item:
 // Plex answers a refresh of a missing key exactly as it answers an unserved
-// route. A 404 no Plex server wrote is a *StatusError IsConfigError reports.
+// route. That error reports transient, which licenses re-reading the key
+// ([Client.Metadata]), not re-sending the refresh. A 404 no Plex server wrote
+// is a *StatusError IsConfigError reports.
 func (c *Client) RefreshMetadata(ctx context.Context, key RatingKey) error {
 	path, err := metadataPath(key)
 	if err != nil {

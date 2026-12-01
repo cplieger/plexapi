@@ -43,13 +43,13 @@ func (e *UnknownAnswerError) Error() string {
 var _ httpclient.Transient = (*UnknownAnswerError)(nil)
 
 // IsTransient follows the cause, not the type. A 404 is transient: a remounted
-// section, a finished scan or a corrected base URL can make the same request
-// answer differently, and the transport never retries a 404, so a caller bounds
-// those attempts itself. A 200 is not: Plex answered completely, so the
-// identical request decodes the identical rows. Neither answer, and no false
-// here, is evidence of absence: another Plex server behind a wrong base URL
-// answers the same way, so re-ask only after checking which server answered
-// ([Client.Identity]), and read absence from a complete listing walk.
+// section, a finished scan or a corrected base URL can change the answer, and
+// the transport never retries a 404, so a caller bounds those attempts. On a
+// write it licenses re-asking, not re-writing: the write did not land, and the
+// library sends a mutation once per call. A 200 is not transient: Plex answered
+// completely, so the identical request decodes the identical rows. Neither
+// answer is evidence of absence, nor is a false here: check which server
+// answered ([Client.Identity]) and read absence from a complete walk.
 func (e *UnknownAnswerError) IsTransient() bool { return e.Code != http.StatusOK }
 
 // IsUnknownAnswer reports whether err is (or wraps) an *UnknownAnswerError.
@@ -60,12 +60,12 @@ func IsUnknownAnswer(err error) bool {
 
 // ErrRouteNotServed is returned when Plex answers 404 for a call whose path
 // names no object: this server does not serve that route, a Plex Pass-gated
-// statistics endpoint being the one a caller degrades on. A call naming an
-// object gets *UnknownAnswerError instead, so a degradation arm matching this
-// error swallows no failed read or write. It is no evidence that anything is
-// gone: the answer names no server, so another Plex server behind a wrong base
-// URL answers a hand-built by-key read the same way. A missing or wrong token
-// is a 401. Returned wrapped with method and path, so errors.Is matches it.
+// statistics endpoint being the one a caller degrades on. A modelled call
+// naming an object answers *UnknownAnswerError instead; a hand-built [RawPath]
+// naming one is the read such a degradation arm does swallow, so read by key
+// through [Client.FetchMetadataByKey]. It is no evidence anything is gone, the
+// answer names no server, and a missing or wrong token is a 401. Returned
+// wrapped with method and path, so errors.Is matches it.
 var ErrRouteNotServed = errors.New("route not served by this Plex server")
 
 // ErrAmbiguousGUID is returned when one episode GUID matches library items
@@ -75,12 +75,12 @@ var ErrRouteNotServed = errors.New("route not served by this Plex server")
 var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than one show")
 
 // StatusError is returned for a non-200 Plex response other than a 404 the
-// Plex server itself wrote, after any transparent retries are exhausted. Two
-// kinds of 404 are these: one without the X-Plex-Protocol header, which
-// something that is not the Plex server answered, and any 404 from the plex.tv
-// client ([TV.SharedServers] with an unknown machine identifier), which
-// plex.tv itself wrote. So is the 401 a missing or wrong token gets
-// (testdata/answers/answer-held-key-no-token.json).
+// Plex server itself wrote, after any transparent retries are exhausted. A 404
+// without the X-Plex-Protocol header is one of these: something that is not
+// the Plex server answered it. So is the 401 a missing or wrong token gets
+// (testdata/answers/answer-held-key-no-token.json). The plex.tv client
+// ([TV.SharedServers]) returns a *StatusError for every non-200 answer,
+// 404 included, and checks no marker.
 type StatusError struct {
 	Method string
 	Path   string

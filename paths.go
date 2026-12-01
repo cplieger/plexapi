@@ -28,7 +28,10 @@ type Path struct {
 // RawPath returns a Path for an endpoint no builder models. A 404 for it is
 // ErrRouteNotServed, never an unknown answer: the library cannot know whether a
 // hand-built path names one item, and a caller reading that 404 as absence is
-// what rewrites live data.
+// what rewrites live data. A caller that degrades quietly on ErrRouteNotServed,
+// as a Plex Pass-gated endpoint's caller does, swallows this 404 too, so read
+// one object by key through [Client.Metadata] or [Client.FetchMetadataByKey],
+// which classify it and own the key check this type hands over.
 func RawPath(path string) Path { return Path{path: path, kind: callRoute} }
 
 // String returns the server-relative path.

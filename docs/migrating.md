@@ -37,13 +37,16 @@ Steps:
   Pass-gated statistics endpoint on a server without Plex Pass, a server with no updater and a 404
   on the server-identity call (`Identity`, which reads `/`) match it. A
   missing or wrong token does not: that is a 401, so degrading on `ErrRouteNotServed` does not
-  swallow a credential fault. Nor does a call whose path names an object: that answers
-  `*UnknownAnswerError`, so a degradation arm cannot swallow a failed read or write.
+  swallow a credential fault. Nor does a modelled call whose path names an object: that answers
+  `*UnknownAnswerError`, so a degradation arm cannot swallow a modelled read or write. A
+  hand-built `RawPath` naming one object is the exception it does swallow, which is why a by-key
+  read belongs on `Metadata` or `FetchMetadataByKey`.
 - A stream write's 404 (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`) is
   `*UnknownAnswerError` with code 404, not `ErrRouteNotServed`. The path names a media part, so the
   answer means this server does not hold that part and the write did not happen; it is not evidence
   that the part is gone, and code that degraded quietly on these writes now has to report the
-  failed write.
+  failed write. Its `IsTransient` true licenses re-asking which streams the part has, not
+  re-sending the write: the library sends a PUT once per call.
 - `Path` and `ListPath` are no longer string types. Build one with a path builder, or with
   `RawPath("/x")` for an endpoint no builder models; `plexapi.Path("/x")` no longer compiles, and
   `string(path)` becomes `path.String()`.

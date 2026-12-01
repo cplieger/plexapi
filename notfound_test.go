@@ -20,8 +20,10 @@ import (
 // Every 404 flavour the library distinguishes, each driven by a recorded
 // answer from testdata/answers. The recordings show four different causes
 // behind one byte-identical PMS 404, and a credential fault behind a 401, so
-// no flavour reports absence; the absence matcher the package used to export
-// is gone, and this file compiles only while it stays gone.
+// no flavour reports absence. The absence matcher the package used to export,
+// ErrNotFound with IsNotFound and ItemExists, is deleted; api-accept.txt
+// records each removal, and gorelease in CI fails if one comes back
+// unaccepted.
 
 func TestByKey404IsUnknownAnswer(t *testing.T) {
 	srv := answerServer(t, "answer-item-missing")
