@@ -1,0 +1,10 @@
+# Incompatible changes accepted for v3.1.0, from gorelease -base v3.0.0.
+# ErrNotFound, IsNotFound and ItemExists could not work as documented: no Plex
+# answer proves an item is gone, so each claimed a verdict the server never
+# gives. Path and ListPath became structs so a 404's meaning follows what the
+# path addressed. docs/migrating.md carries the steps.
+github.com/cplieger/plexapi/v3: (*Client).ItemExists: removed
+github.com/cplieger/plexapi/v3: ErrNotFound: removed
+github.com/cplieger/plexapi/v3: IsNotFound: removed
+github.com/cplieger/plexapi/v3: ListPath: changed from string to struct{path string; kind callKind}
+github.com/cplieger/plexapi/v3: Path: changed from string to struct{path string; kind callKind}
