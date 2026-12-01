@@ -31,7 +31,7 @@ func TestByKey404IsUnknownAnswer(t *testing.T) {
 		t.Errorf("Code = %d, want 404", ua.Code)
 	}
 	if !httpclient.IsTransient(err) {
-		t.Error("the unknown answer is not transient: the question can be asked again")
+		t.Error("a 404 is transient: a remounted section, a finished scan or a corrected base URL changes the answer")
 	}
 	if !strings.Contains(err.Error(), "GET /library/metadata/99999999") {
 		t.Errorf("message %q does not name the call", err)
@@ -44,6 +44,40 @@ func TestByKey404IsUnknownAnswer(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "token") {
 		t.Errorf("message %q blames a credential, which answers 401 on a key this server holds", err)
+	}
+}
+
+// TestKeyless200IsNotTransient pins the other arm of the unknown answer: Plex
+// answered completely and the envelope held no asked key, so a retry decodes
+// the same rows. The false is not absence: another server answers this way.
+func TestKeyless200IsNotTransient(t *testing.T) {
+	bodies := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ""},
+		{name: "empty object", body: "{}"},
+		{name: "no rows", body: `{"MediaContainer":{"Metadata":[]}}`},
+		{name: "another key", body: `{"MediaContainer":{"Metadata":[{"ratingKey":"43"}]}}`},
+	}
+	for _, tt := range bodies {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestClient(t, keylessAnswerServer(tt.body)(t))
+			_, err := c.Metadata(t.Context(), "99999999")
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v, want *UnknownAnswerError", err)
+			}
+			ua, _ := errors.AsType[*UnknownAnswerError](err)
+			if ua.Code != http.StatusOK {
+				t.Errorf("Code = %d, want 200", ua.Code)
+			}
+			if httpclient.IsTransient(err) {
+				t.Error("a complete answer without the key decodes the same rows on a retry")
+			}
+			if !strings.Contains(err.Error(), "another Plex server") {
+				t.Errorf("message %q does not say a wrong base URL answers the same way", err)
+			}
+		})
 	}
 }
 

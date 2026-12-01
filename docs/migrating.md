@@ -13,7 +13,7 @@ The error surface after this release:
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
 | 404 with `X-Plex-Protocol`, on a call that validated a rating key | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient | this server does not hold that key, which is not the same as the item being gone |
-| 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200 | the same |
+| 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
 | 404 with `X-Plex-Protocol`, on any other call | `ErrRouteNotServed`, wrapped with the method and path | a route this server does not serve, or an object the path names that it does not hold |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
 | 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered |
@@ -47,7 +47,11 @@ Steps:
   `IsUnknownAnswer`, not `errors.Is(err, ErrRouteNotServed)`.
 - `Client.Metadata` returns the item only when the answer holds the asked rating key, so an empty
   body, `null`, `{}`, an empty envelope, no rows or another key all answer `*UnknownAnswerError`
-  with code 200 instead of a nil error.
+  with code 200 instead of a nil error. That answer is not transient: Plex answered completely, so
+  the identical request decodes the identical rows. It is not absence either, because another Plex
+  server behind a wrong base URL answers a by-key read the same way, so check which server answered
+  with `Identity`'s `machineIdentifier` before re-asking, and decide absence from a complete walk.
+  A 404 on the same call is transient, and your own attempt budget bounds how often you re-ask.
 - A rating key must be the canonical decimal form, 1 to the int64 maximum: `0`, `007`, `+7` and
   `-7` are refused before any request, where they previously reached a URL.
 - `Client.Children` and `Client.AllLeaves` are unchanged in behaviour, and their doc comments now

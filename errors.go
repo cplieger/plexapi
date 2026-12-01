@@ -29,7 +29,8 @@ type UnknownAnswerError struct {
 func (e *UnknownAnswerError) Error() string {
 	if e.Code == http.StatusOK {
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
-			"asked for, so whether the item exists is unknown", e.Method, e.Path)
+			"asked for, so whether the item exists is unknown: another Plex server behind a wrong "+
+			"base URL answers a by-key read the same way", e.Method, e.Path)
 	}
 	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server does not hold that rating "+
 		"key, which is not the same as the item being gone: the answer names no server, so a "+
@@ -40,10 +41,15 @@ func (e *UnknownAnswerError) Error() string {
 
 var _ httpclient.Transient = (*UnknownAnswerError)(nil)
 
-// IsTransient reports true: the answer said nothing about the item, so the
-// question can be asked again. The transport does not retry a 404, so this
-// classifies the error for the caller rather than driving a retry.
-func (*UnknownAnswerError) IsTransient() bool { return true }
+// IsTransient follows the cause, not the type. A 404 is transient: a remounted
+// section, a finished scan or a corrected base URL can make the same request
+// answer differently, and the transport never retries a 404, so a caller bounds
+// those attempts itself. A 200 is not: Plex answered completely, so the
+// identical request decodes the identical rows. Neither answer, and no false
+// here, is evidence of absence: another Plex server behind a wrong base URL
+// answers the same way, so re-ask only after checking which server answered
+// ([Client.Identity]), and read absence from a complete listing walk.
+func (e *UnknownAnswerError) IsTransient() bool { return e.Code != http.StatusOK }
 
 // IsUnknownAnswer reports whether err is (or wraps) an *UnknownAnswerError.
 func IsUnknownAnswer(err error) bool {
