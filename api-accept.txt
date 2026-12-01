@@ -2,8 +2,10 @@
 # ErrNotFound, IsNotFound and ItemExists could not work as documented: no Plex
 # answer proves an item is gone, so each claimed a verdict the server never
 # gives. Path and ListPath became structs so a 404's meaning follows what the
-# path addressed. MetadataPath left the public surface because only
-# Client.Metadata can check that a single-item answer holds the asked key.
+# path addressed. MetadataPath left the public surface because a single-item
+# path handed to a fetcher that decodes straight into the caller's rows reads a
+# keyless answer as zero rows; Client.Metadata and Client.FetchMetadataByKey
+# read one item under the keyed-answer check instead.
 # docs/migrating.md carries the steps.
 github.com/cplieger/plexapi/v3: (*Client).ItemExists: removed
 github.com/cplieger/plexapi/v3: ErrNotFound: removed
