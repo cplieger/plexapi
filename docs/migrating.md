@@ -48,17 +48,21 @@ Steps:
   `IsUnknownAnswer`, not `errors.Is(err, ErrRouteNotServed)`.
 - `MetadataPath` is gone from the public surface, so
   `FetchMetadata[T](ctx, plexapi.MetadataPath(key))` no longer compiles. An answer to a
-  single-item read is an answer only when it holds the asked rating key, and no generic read can
-  check that on your row type, so handing it a single-item path let an empty body, `{}` or a row
-  carrying another key decode as zero rows, which is the absence a caller must never infer. Read
-  one item with `Client.Metadata`, which scans for the key and answers `*UnknownAnswerError` when
-  no row holds it. A caller that needs its own row type builds the path with
-  `RawPath("/library/metadata/" + key)`, checks the key itself with `RatingKey.Validate`, and owns
-  the keyed-answer check knowingly; its 404 is `ErrRouteNotServed`, since `RawPath` tells the
-  library nothing about what the path addresses. That error is not absence either: it names no
-  server, so another Plex server behind a wrong base URL, or a path a proxy rewrote, answers such a
-  read the same way, and a caller that reads it as "the item is gone" has rebuilt the eviction this
-  release removes.
+  single-item read is an answer only when it holds the asked rating key, and a fetcher that
+  decodes straight into your row type cannot check that, so handing it a single-item path let an
+  empty body, `{}` or a row carrying another key decode as zero rows, which is the absence a
+  caller must never infer. Read one item with `Client.Metadata`, or with
+  `Client.FetchMetadataByKey[T](ctx, key)` when you own the row type: both take the rating key,
+  build the single-item path themselves, validate the key, decode only the row that carries it,
+  and answer `*UnknownAnswerError` when no row does. `FetchMetadataByKey` replaces the deleted
+  path builder one for one, so `FetchMetadata[T](ctx, plexapi.MetadataPath(key))` becomes
+  `FetchMetadataByKey[T](ctx, key)` and returns `*T` instead of a row slice; its 404 is the by-key
+  `*UnknownAnswerError`, which `IsTransient` reports true. A hand-built
+  `RawPath("/library/metadata/" + key)` still works and still owns its own key check, and its 404
+  is `ErrRouteNotServed` with `IsTransient` false, since `RawPath` tells the library nothing about
+  what the path addresses. Neither error is absence: both name no server, so another Plex server
+  behind a wrong base URL, or a path a proxy rewrote, answers such a read the same way, and a
+  caller that reads either as "the item is gone" has rebuilt the eviction this release removes.
 - `Client.Metadata` returns the item only when the answer holds the asked rating key, so an empty
   body, `null`, `{}`, an empty envelope, no rows or another key all answer `*UnknownAnswerError`
   with code 200 instead of a nil error. That answer is not transient: Plex answered completely, so
@@ -74,12 +78,14 @@ Steps:
   caller that turned an empty row set into its own absence sentinel is making the inference this
   release removed from the library.
 - `Client.ShowForEpisodeGUID` refuses every answer it will not read. A match whose
-  `grandparentRatingKey` is not a canonical rating key returns an error, and matches that disagree
-  on their show return `ErrAmbiguousGUID`, wrapped with the method and path. Both previously
+  `grandparentRatingKey` is set but is not a canonical rating key returns an error, and matches
+  that disagree on their show return `ErrAmbiguousGUID`; both errors are wrapped with the method
+  and the path the search used, the `?guid=` query included, so two lookups no longer produce the
+  same text. Both previously
   answered `("", nil)`, which reads at a caller exactly like "the GUID matched nothing", so a
   caller acting on no match was acting on an answer it must not act on. `("", nil)` now means only
-  that the GUID matched nothing, and neither error says a show is gone: every match Plex listed
-  exists.
+  that no match named a show, either because nothing matched or because what matched is not an
+  episode, and neither error says a show is gone: every match Plex listed exists.
 - `*ResponseTooLargeError` carries a `Method` beside `Path` and `Limit`, so an over-cap read names
   the call that blew the cap. A composite literal without field names
   (`&plexapi.ResponseTooLargeError{"/x", 5}`) no longer compiles; name the fields.

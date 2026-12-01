@@ -487,11 +487,23 @@ func (c *Client) put(ctx context.Context, path string, kind callKind) error {
 // type T; FetchMetadataList takes the ListPath builders. The path's builder
 // classifies a 404: one that validated a rating key gives *UnknownAnswerError,
 // RawPath and the rest give ErrRouteNotServed. Its rows are a listing, never
-// one item's answer, which only [Client.Metadata] reads.
+// one item's answer, which [Client.FetchMetadataByKey] reads.
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {
 	return fetchMetadata[T](ctx, c, path.path, path.kind, c.maxBody)
+}
+
+// FetchMetadataByKey reads one library item by rating key into the
+// caller-owned item type T, the by-key read behind [Client.Metadata], which is
+// the same read into [Item]. It builds and validates the single-item path
+// itself, so the answer is checked for the asked key before any row reaches
+// T: an answer that does not hold it, a 404 Plex wrote included, is
+// *UnknownAnswerError and never absence.
+//
+// A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
+func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (*T, error) {
+	return fetchByKey[T](ctx, c, key)
 }
 
 // FetchMetadataList is FetchMetadata under the large-listing read cap
@@ -524,4 +536,38 @@ func fetchMetadata[T any](ctx context.Context, c *Client, path string, kind call
 		return nil, err
 	}
 	return resp.MediaContainer.Metadata, nil
+}
+
+// fetchByKey is the core behind FetchMetadataByKey and Client.Metadata: it
+// reads the single-item path for key and returns the row carrying that key.
+// Rows arrive raw and only the matching one is decoded into T, so an answer
+// holding other rows proves it holds the asked key before the caller reads
+// one. It is the one site that turns a complete answer without the key into
+// *UnknownAnswerError.
+func fetchByKey[T any](ctx context.Context, c *Client, key RatingKey) (*T, error) {
+	path, err := metadataPath(key)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := fetchMetadata[json.RawMessage](ctx, c, path.path, path.kind, c.maxBody)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		var probe struct {
+			RatingKey string `json:"ratingKey"`
+		}
+		if err := json.Unmarshal(row, &probe); err != nil {
+			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, path.path, err)
+		}
+		if probe.RatingKey != key.String() {
+			continue
+		}
+		var item T
+		if err := json.Unmarshal(row, &item); err != nil {
+			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, path.path, err)
+		}
+		return &item, nil
+	}
+	return nil, &UnknownAnswerError{Method: http.MethodGet, Path: path.path, Code: http.StatusOK}
 }

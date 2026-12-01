@@ -101,24 +101,10 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 // Item depending on what the key addresses. An answer that does not hold
 // the asked key, a 404 Plex wrote included, returns *UnknownAnswerError:
 // Plex's answer never says the item is gone. A 404 no Plex server wrote is a
-// *StatusError IsConfigError reports.
+// *StatusError IsConfigError reports. [Client.FetchMetadataByKey] is the same
+// read into a caller-owned item type.
 func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
-	path, err := metadataPath(key)
-	if err != nil {
-		return nil, err
-	}
-	items, err := fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxBody)
-	if err != nil {
-		return nil, err
-	}
-	// Plex answers a by-key read with one row, and the scan makes an answer
-	// holding other rows too prove it holds the asked key before it is read.
-	for i := range items {
-		if items[i].RatingKey == key.String() {
-			return &items[i], nil
-		}
-	}
-	return nil, &UnknownAnswerError{Method: http.MethodGet, Path: path.path, Code: http.StatusOK}
+	return fetchByKey[Item](ctx, c, key)
 }
 
 // RefreshMetadata asks Plex to refresh one item's metadata
@@ -166,34 +152,46 @@ func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
 		return nil, nil
 	}
-	return c.FetchMetadata[Item](ctx, RawPath("/library/all?"+url.Values{"guid": {guid}}.Encode()))
+	return c.FetchMetadata[Item](ctx, RawPath(itemsByGUIDPath(guid)))
+}
+
+// itemsByGUIDPath is the GUID search's path. ShowForEpisodeGUID builds it too,
+// so its errors name the search that got the answer rather than the bare
+// endpoint every GUID shares.
+func itemsByGUIDPath(guid string) string {
+	return "/library/all?" + url.Values{"guid": {guid}}.Encode()
 }
 
 // ShowForEpisodeGUID resolves an episode GUID to the rating key of the show
-// currently containing it. Returns ("", nil) only when the GUID matched
-// nothing, a search result rather than a verdict that a show is gone. Matches
-// that disagree on their show answer ErrAmbiguousGUID, and a match whose
-// grandparentRatingKey is not a canonical rating key is refused with an error,
-// because the library will not guess which show such an answer named. A
-// non-nil error means the lookup could not be completed; no outcome of this
-// call means a show is gone.
+// currently containing it. Returns ("", nil) when no match named a show,
+// because the GUID matched nothing or matched items that are not episodes (a
+// movie or a show row carries no grandparentRatingKey), a search result rather
+// than a verdict that a show is gone. Matches that disagree on their show
+// answer ErrAmbiguousGUID, and a match whose grandparentRatingKey is set but
+// is not a canonical rating key is refused with an error, because the library
+// will not guess which show such an answer named. A non-nil error means the
+// lookup could not be completed; no outcome of this call means a show is gone.
 func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (string, error) {
 	items, err := c.ItemsByGUID(ctx, episodeGUID)
 	if err != nil {
 		return "", err
 	}
+	path := itemsByGUIDPath(episodeGUID)
 	show := ""
 	for i := range items {
 		gp := items[i].GrandparentRatingKey
+		if gp == "" {
+			continue // a row that is not an episode names no show
+		}
 		if err := RatingKey(gp).Validate(); err != nil {
 			return "", fmt.Errorf("plex %s %s: answer's grandparentRatingKey: %w",
-				http.MethodGet, "/library/all", err)
+				http.MethodGet, path, err)
 		}
 		switch {
 		case show == "":
 			show = gp
 		case show != gp:
-			return "", fmt.Errorf("plex %s %s: %w", http.MethodGet, "/library/all", ErrAmbiguousGUID)
+			return "", fmt.Errorf("plex %s %s: %w", http.MethodGet, path, ErrAmbiguousGUID)
 		}
 	}
 	return show, nil

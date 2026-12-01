@@ -34,7 +34,10 @@
 // not serve, or an object its path names that the server does not hold, which
 // the answer does not tell apart. A [StatusError] answers every other non-200,
 // the 401 a missing or wrong token gets and a 404 no Plex server wrote (no
-// X-Plex-Protocol header), the last two of which [IsConfigError] reports.
+// X-Plex-Protocol header), the last two of which [IsConfigError] reports. An
+// [ErrAmbiguousGUID], wrapped the same way, answers a GUID search whose
+// matches sit under more than one show, and a [ResponseTooLargeError] an
+// answer over the read cap its call decodes under.
 //
 // No error reports absence, because no Plex answer marks it: a missing item, an
 // unserved route and a refresh of a missing key come back as the same 404 with
@@ -56,7 +59,9 @@
 // path builder carries its endpoint's path, read cap and what the path
 // addresses, which decides whether a 404 for it is an [UnknownAnswerError] or
 // [ErrRouteNotServed], and [Client.FetchMetadata], [Client.FetchMetadataList]
-// and [Client.FetchDirectory] decode it into a caller-owned type. [RawPath]
+// and [Client.FetchDirectory] decode it into a caller-owned type, with
+// [Client.FetchMetadataByKey] reading one item by key under the keyed-answer
+// check. [RawPath]
 // builds a path for an endpoint no builder models, and [Client.Get] is the
 // escape hatch for one with no typed method. docs/how-it-works.md covers every
 // option, cap and error.

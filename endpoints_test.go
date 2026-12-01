@@ -307,6 +307,14 @@ func TestShowForEpisodeGUID(t *testing.T) {
 		{name: "single show", want: "9", body: `{"MediaContainer":{"Metadata":[
 			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"9"}]}}`},
 		{name: "no matches yields empty", want: "", body: `{"MediaContainer":{"Metadata":[]}}`},
+		// A GUID can name a movie or a show (ItemsByGUID's own example,
+		// imdb://tt0903747, is such a GUID). Those rows carry no
+		// grandparentRatingKey, and the honest answer is that the GUID named no
+		// episode, not that the answer held a bad rating key.
+		{name: "match that is no episode names no show", want: "", body: `{"MediaContainer":{"Metadata":[
+			{"ratingKey":"7","type":"movie"}]}}`},
+		{name: "episode beside a match that is no episode", want: "9", body: `{"MediaContainer":{"Metadata":[
+			{"ratingKey":"7","type":"show"},{"grandparentRatingKey":"9"}]}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -340,6 +348,9 @@ func TestShowForEpisodeGUID(t *testing.T) {
 		if !strings.Contains(err.Error(), "GET /library/all") {
 			t.Errorf("message %q does not name the call", err)
 		}
+		if !strings.Contains(err.Error(), "guid=plex%3A%2F%2Fepisode%2Fabc") {
+			t.Errorf("message %q does not name the GUID searched, so two lookups read alike", err)
+		}
 	})
 	for _, gp := range []string{"nope", "0", "007", "-7", "9223372036854775808"} {
 		t.Run("refused grandparent "+gp, func(t *testing.T) {
@@ -354,6 +365,9 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "grandparentRatingKey") || !strings.Contains(err.Error(), gp) {
 				t.Errorf("err = %q, want it to name grandparentRatingKey and %q", err, gp)
+			}
+			if !strings.Contains(err.Error(), "guid=plex%3A%2F%2Fepisode%2Fabc") {
+				t.Errorf("err = %q, want it to name the GUID searched", err)
 			}
 		})
 	}

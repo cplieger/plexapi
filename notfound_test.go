@@ -84,6 +84,94 @@ func TestKeyless200IsNotTransient(t *testing.T) {
 	}
 }
 
+// TestKeyedReadIntoCallerType pins the by-key read a consumer with its own row
+// type gets: FetchMetadataByKey builds the single-item path itself, so the
+// keyed-answer check and the by-key 404 class hold for the caller's type
+// exactly as they do for Item.
+func TestKeyedReadIntoCallerType(t *testing.T) {
+	t.Run("recorded answer holding the key", func(t *testing.T) {
+		got, err := newTestClient(t, answerServer(t, "answer-item-present")).
+			FetchMetadataByKey[consumerItem](t.Context(), "677391")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RatingKey != "677391" {
+			t.Errorf("RatingKey = %q, want the recording's 677391", got.RatingKey)
+		}
+	})
+	t.Run("recorded missing key", func(t *testing.T) {
+		_, err := newTestClient(t, answerServer(t, "answer-item-missing")).
+			FetchMetadataByKey[consumerItem](t.Context(), "99999999")
+		if !IsUnknownAnswer(err) {
+			t.Fatalf("err = %v, want *UnknownAnswerError", err)
+		}
+		ua, _ := errors.AsType[*UnknownAnswerError](err)
+		if ua.Code != http.StatusNotFound {
+			t.Errorf("Code = %d, want 404", ua.Code)
+		}
+		if !httpclient.IsTransient(err) {
+			t.Error("a by-key 404 is transient whatever row type decoded the answer")
+		}
+		if errors.Is(err, ErrRouteNotServed) {
+			t.Error("a by-key 404 reported as an unserved route invites a consumer to read it as absence")
+		}
+	})
+	t.Run("answer carrying another key", func(t *testing.T) {
+		c := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{"Metadata":[{"ratingKey":"43"}]}}`)(t))
+		_, err := c.FetchMetadataByKey[consumerItem](t.Context(), "99999999")
+		if !IsUnknownAnswer(err) {
+			t.Fatalf("err = %v, want *UnknownAnswerError", err)
+		}
+		ua, _ := errors.AsType[*UnknownAnswerError](err)
+		if ua.Code != http.StatusOK {
+			t.Errorf("Code = %d, want 200", ua.Code)
+		}
+		if httpclient.IsTransient(err) {
+			t.Error("a complete answer without the key decodes the same rows on a retry")
+		}
+	})
+	t.Run("asked row read past another", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{"/library/metadata/7": `{"MediaContainer":{"Metadata":[
+			{"ratingKey":"43","index":"3"},{"ratingKey":"7","index":"5"}]}}`})
+		got, err := newTestClient(t, srv).FetchMetadataByKey[consumerItem](t.Context(), "7")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RatingKey != "7" || got.Index != 5 {
+			t.Errorf("row = %+v, want the row carrying key 7", *got)
+		}
+	})
+	t.Run("malformed key sends nothing", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			t.Errorf("a malformed key reached the server: %s %s", r.Method, r.RequestURI)
+		}))
+		t.Cleanup(srv.Close)
+		_, err := newTestClient(t, srv).FetchMetadataByKey[consumerItem](t.Context(), "007")
+		if err == nil || !strings.Contains(err.Error(), "invalid rating key") {
+			t.Errorf("err = %v, want an invalid-rating-key rejection", err)
+		}
+	})
+}
+
+// TestHandBuiltSingleItemPath404IsRouteNotServed pins the escape hatch's
+// fail-closed class: RawPath tells the library nothing about what its path
+// addresses, so a 404 for a single-item path built by hand is an unserved
+// route, never an answer about the item, and the caller owns the key check it
+// took on.
+func TestHandBuiltSingleItemPath404IsRouteNotServed(t *testing.T) {
+	rows, err := newTestClient(t, answerServer(t, "answer-item-missing")).
+		FetchMetadata[consumerItem](t.Context(), RawPath("/library/metadata/99999999"))
+	if !errors.Is(err, ErrRouteNotServed) {
+		t.Fatalf("err = %v, want ErrRouteNotServed", err)
+	}
+	if rows != nil {
+		t.Errorf("rows = %+v with an error, want none", rows)
+	}
+	if IsUnknownAnswer(err) {
+		t.Error("a hand-built path's 404 must not read as an answer about the item it names")
+	}
+}
+
 // TestUnknownAnswerNamesBothSubjects pins the message against every call that
 // names a rating key: a section listing's key names a section, so an operator
 // whose section key is wrong must not read a sentence about an item.
@@ -477,11 +565,12 @@ func TestEveryBuilder404Class(t *testing.T) {
 // TestNoExportedBuilderAddressesOneItem pins why a keyless answer cannot reach
 // a caller as zero rows: every exported builder addresses a listing or a route,
 // so a fetched row set is never one item's answer, and an answer to a by-key
-// read counts only when it holds the asked key, which no generic fetcher can
-// check on the caller's row type. Client.Metadata is the only reader of such a
-// path. The screen catches any path ending in an object id; one addressing a
-// single object without an id segment (an image URL keyed by a query) passes
-// it, where only TestEveryBuilder404Class's census forces a 404 class.
+// read counts only when it holds the asked key, which the keyed reads
+// ([Client.Metadata], [Client.FetchMetadataByKey]) check and no fetcher
+// decoding straight into the caller's rows can. The screen catches any path
+// ending in an object id; one addressing a single object without an id segment
+// (an image URL keyed by a query) passes it, where only
+// TestEveryBuilder404Class's census forces a 404 class.
 func TestNoExportedBuilderAddressesOneItem(t *testing.T) {
 	oneItem := regexp.MustCompile(`/[0-9]+$`)
 	item, err := metadataPath("99999999")
@@ -502,7 +591,7 @@ func TestNoExportedBuilderAddressesOneItem(t *testing.T) {
 			}
 			for _, path := range paths {
 				if oneItem.MatchString(path) {
-					t.Errorf("%s addressed %q, one item: a generic fetcher reads a keyless answer there as zero rows", row.name, path)
+					t.Errorf("%s addressed %q, one item: a fetcher decoding straight into the caller's rows reads a keyless answer there as zero rows", row.name, path)
 				}
 			}
 		})
