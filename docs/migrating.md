@@ -14,7 +14,7 @@ The error surface after this release:
 | --- | --- | --- |
 | 404 with `X-Plex-Protocol`, on a call that validated a rating key | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient | this server does not hold that key, which is not the same as the item being gone |
 | 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
-| 404 with `X-Plex-Protocol`, on any other call | `ErrRouteNotServed`, wrapped with the method and path | a route this server does not serve, or an object the path names that it does not hold |
+| 404 with `X-Plex-Protocol`, on any other call | `ErrRouteNotServed`, wrapped with the method and path | a route this server does not serve, or an object the path names that it does not hold; neither is the object being gone, because the answer names no server |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
 | 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered |
 
@@ -35,7 +35,8 @@ Steps:
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
 - A route or feature 404 from Plex is `ErrRouteNotServed`, wrapped with the method and path. A Plex
   Pass-gated statistics endpoint on a server without Plex Pass, a server with no updater, a 404 on
-  the identity route and a stream write against a part the server does not hold all match it. A
+  the server-identity call (`Identity`, which reads `/`) and a stream write against a part the
+  server does not hold all match it. A
   missing or wrong token does not: that is a 401, so degrading on `ErrRouteNotServed` does not
   swallow a credential fault.
 - `Path` and `ListPath` are no longer string types. Build one with a path builder, or with
@@ -54,7 +55,10 @@ Steps:
   no row holds it. A caller that needs its own row type builds the path with
   `RawPath("/library/metadata/" + key)`, checks the key itself with `RatingKey.Validate`, and owns
   the keyed-answer check knowingly; its 404 is `ErrRouteNotServed`, since `RawPath` tells the
-  library nothing about what the path addresses.
+  library nothing about what the path addresses. That error is not absence either: it names no
+  server, so another Plex server behind a wrong base URL, or a path a proxy rewrote, answers such a
+  read the same way, and a caller that reads it as "the item is gone" has rebuilt the eviction this
+  release removes.
 - `Client.Metadata` returns the item only when the answer holds the asked rating key, so an empty
   body, `null`, `{}`, an empty envelope, no rows or another key all answer `*UnknownAnswerError`
   with code 200 instead of a nil error. That answer is not transient: Plex answered completely, so

@@ -259,22 +259,24 @@ func TestPlexPassEndpointsDegrade(t *testing.T) {
 	}
 }
 
-// TestIdentityRoute404IsFatalShaped pins the startup check that reads a 404
-// on the identity route as "reached a server that is not Plex's API".
-func TestIdentityRoute404IsFatalShaped(t *testing.T) {
+// TestIdentityCall404IsFatalShaped pins the startup check that reads a 404 on
+// the server-identity call as "reached a server that is not Plex's API".
+// Client.Identity reads / (server.go), a route call, so ErrRouteNotServed is
+// the class that check matches.
+func TestIdentityCall404IsFatalShaped(t *testing.T) {
 	srv := answerServer(t, "answer-route-missing")
 	_, err := newTestClient(t, srv).Identity(t.Context())
 	if !errors.Is(err, ErrRouteNotServed) {
 		t.Fatalf("err = %v, want ErrRouteNotServed", err)
 	}
 	if IsUnknownAnswer(err) {
-		t.Error("the identity route addresses no item, so its 404 is not an unknown answer")
+		t.Error("the identity call addresses no item, so its 404 is not an unknown answer")
 	}
 }
 
 // TestIdentityRoute200Decodes is the success arm of the startup check above,
-// driven by the recorded answer: a real Plex 200 on the identity route decodes
-// and returns no error, so only a 404 makes that check fatal.
+// driven by the recorded /identity answer: a real Plex 200 on a route call
+// decodes and returns no error, so only a 404 makes that check fatal.
 func TestIdentityRoute200Decodes(t *testing.T) {
 	srv := answerServer(t, "answer-identity")
 	var got MC[ServerIdentity]
@@ -456,15 +458,15 @@ func TestEveryBuilder404Class(t *testing.T) {
 }
 
 // TestNoExportedBuilderAddressesOneItem pins why a keyless answer cannot reach
-// a caller as zero rows through a generic fetcher: every exported builder
-// addresses a listing or a route, so a fetched row set is never one item's
-// answer. An answer to a single-item read is an answer only when it holds the
-// asked key, which no generic fetcher can check on the caller's row type, so
-// Client.Metadata, which scans for the key, is the only reader of such a path.
-// Exporting a builder for one would decode an empty body, {} or another key as
-// ([], nil) at the call site that then forgets the item.
+// a caller as zero rows: every exported builder addresses a listing or a route,
+// so a fetched row set is never one item's answer, and an answer to a by-key
+// read counts only when it holds the asked key, which no generic fetcher can
+// check on the caller's row type. Client.Metadata is the only reader of such a
+// path. The screen catches any path ending in an object id; one addressing a
+// single object without an id segment (an image URL keyed by a query) passes
+// it, where only TestEveryBuilder404Class's census forces a 404 class.
 func TestNoExportedBuilderAddressesOneItem(t *testing.T) {
-	oneItem := regexp.MustCompile(`^/library/metadata/[0-9]+$`)
+	oneItem := regexp.MustCompile(`/[0-9]+$`)
 	item, err := metadataPath("99999999")
 	if err != nil {
 		t.Fatal(err)

@@ -60,11 +60,11 @@ func IsUnknownAnswer(err error) bool {
 // ErrRouteNotServed is returned when Plex answers 404 for a call that addresses
 // no rating key, and does not tell its two causes apart: an endpoint this
 // server does not serve (a Plex Pass-gated statistics endpoint), or an object
-// the path names that the server does not hold
-// (testdata/answers/answer-stream-write-missing.json records a stream write
-// against a part this server does not hold). A missing or wrong token is a 401,
-// not this error. Returned wrapped with the method and path, so errors.Is
-// matches it.
+// the path names that the server does not hold (a stream write against an
+// unknown media part; testdata/README.md records one). Neither is the object
+// being gone: the answer names no server, so another Plex server behind a wrong
+// base URL answers a hand-built by-key read the same way. A missing or wrong
+// token is a 401. Returned wrapped with method and path, so errors.Is matches it.
 var ErrRouteNotServed = errors.New("route not served by this Plex server")
 
 // StatusError is returned for a non-200 Plex response other than a 404 the
