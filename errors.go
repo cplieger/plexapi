@@ -10,13 +10,12 @@ import (
 
 // UnknownAnswerError is returned when Plex's answer to a call whose path named
 // an object does not say whether this server holds it: a 404, or a 200 whose
-// envelope does not hold the asked rating key. The named object is an item, a
-// section or, on a stream write, a media part; Path says which, and none of
-// them is reported gone. A 404 says only that this server does not hold what
-// the request named, and it names no server: a missing item, an unserved route
-// and a refresh of a missing key are byte-identical on the wire
-// (testdata/README.md names the recordings), as is another Plex server's
-// answer behind a wrong base URL. Absence comes only from a complete walk.
+// envelope does not hold the asked rating key. The object is an item, a section
+// or, on a stream write, a media part; Path says which, and none is reported
+// gone. A 404 says only that this server does not hold what was named, and it
+// names no server: a missing item, an unserved route, a refresh of a missing
+// key and another Plex server's answer behind a wrong base URL are identical on
+// the wire (testdata/README.md). Absence comes only from a complete walk.
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string

@@ -164,13 +164,12 @@ func itemsByGUIDPath(guid string) string {
 
 // ShowForEpisodeGUID resolves an episode GUID to the rating key of the show
 // currently containing it. Returns ("", nil) when no match named a show,
-// because the GUID matched nothing or matched items that are not episodes (a
-// movie or a show row carries no grandparentRatingKey), a search result rather
-// than a verdict that a show is gone. Matches that disagree on their show
-// answer ErrAmbiguousGUID, and a match whose grandparentRatingKey is set but
-// is not a canonical rating key is refused with an error, because the library
-// will not guess which show such an answer named. A non-nil error means the
-// lookup could not be completed; no outcome of this call means a show is gone.
+// because the GUID matched nothing or matched rows that are not episodes (a
+// movie or show row carries no grandparentRatingKey): a search result, not a
+// verdict that a show is gone. Matches that disagree answer ErrAmbiguousGUID,
+// and a grandparentRatingKey that is not a canonical rating key is refused,
+// since the library will not guess which show was named. A non-nil error means
+// the lookup did not complete; no outcome of this call means a show is gone.
 func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (string, error) {
 	items, err := c.ItemsByGUID(ctx, episodeGUID)
 	if err != nil {

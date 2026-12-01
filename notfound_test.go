@@ -280,6 +280,38 @@ func TestProxied404KeepsItsKind(t *testing.T) {
 	})
 }
 
+// TestProxyAddedMarker404ClassifiesByCall pins the rule's one fail-open
+// direction against its capture: an intermediary can put the marker on an
+// answer no Plex server wrote, which takes the configuration fault to the
+// Plex branch. The cost is diagnostic, so the route call reads as an unserved
+// route and the by-key read as an unknown answer; neither reads as absence,
+// and no check can recover the injection because nothing in the answer
+// exposes it.
+func TestProxyAddedMarker404ClassifiesByCall(t *testing.T) {
+	c := newTestClient(t, answerServer(t, "answer-proxy-added-marker"))
+
+	var out map[string]any
+	err := c.Get(t.Context(), "/this/route/does/not/exist", &out)
+	if !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("route read = %v, want ErrRouteNotServed", err)
+	}
+	if IsConfigError(err) {
+		t.Error("the injected marker hides the configuration fault, which is the cost the capture records")
+	}
+
+	_, err = c.Metadata(t.Context(), "99999999")
+	if !IsUnknownAnswer(err) {
+		t.Fatalf("by-key read = %v, want *UnknownAnswerError", err)
+	}
+	ua, _ := errors.AsType[*UnknownAnswerError](err)
+	if ua.Code != http.StatusNotFound {
+		t.Errorf("Code = %d, want 404", ua.Code)
+	}
+	if !httpclient.IsTransient(err) {
+		t.Error("an unknown answer is transient, so the caller retries instead of acting on it")
+	}
+}
+
 // TestCredentialFaultIsNot404 pins the order Plex answers questions in: a key
 // this server does not hold answers 404 whatever token is sent, including none,
 // and a key it holds answers 401 without a usable one. So a by-key 404 carries
@@ -591,12 +623,11 @@ func TestEveryBuilder404Class(t *testing.T) {
 
 // TestNoExportedBuilderAddressesOneItem pins why a keyless answer cannot reach
 // a caller as zero rows: every exported builder addresses a listing or a route,
-// so a fetched row set is never one item's answer, and an answer to a by-key
-// read counts only when it holds the asked key, which the keyed reads
-// ([Client.Metadata], [Client.FetchMetadataByKey]) check and no fetcher
-// decoding straight into the caller's rows can. The screen catches any path
-// ending in an object id; one addressing a single object without an id segment
-// (an image URL keyed by a query) passes it, where only
+// so a fetched row set is never one item's answer, and a by-key read counts
+// only when it holds the asked key, which [Client.Metadata] and
+// [Client.FetchMetadataByKey] check and no fetcher decoding straight into the
+// caller's rows can. The screen catches a path ending in an object id; one
+// without an id segment (an image URL keyed by a query) passes it, where only
 // TestEveryBuilder404Class's census forces a 404 class.
 func TestNoExportedBuilderAddressesOneItem(t *testing.T) {
 	oneItem := regexp.MustCompile(`/[0-9]+$`)
@@ -763,6 +794,7 @@ func TestNoAnswerReadsAsAbsent(t *testing.T) {
 		{name: "recorded 401 on a held key", server: recordedAnswerServer("answer-held-key-no-token")},
 		{name: "recorded proxied 404", server: recordedAnswerServer("answer-proxy-route-missing")},
 		{name: "recorded 404 from another site", server: recordedAnswerServer("answer-wrong-base")},
+		{name: "recorded 404 whose marker a proxy added", server: recordedAnswerServer("answer-proxy-added-marker")},
 		{name: "empty body", server: keylessAnswerServer("")},
 		{name: "null", server: keylessAnswerServer("null")},
 		{name: "empty object", server: keylessAnswerServer("{}")},

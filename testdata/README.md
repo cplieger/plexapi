@@ -20,7 +20,7 @@ Recorded on 2026-10-17, 2026-10-18 and 2026-10-19.
 
 ## Whole answers, in `answers/`
 
-Recorded on 2026-12-01, each as one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`. Every direct 404 below is byte-identical: a missing key, an unserved route, a refresh of a missing key, a stream write against a part the server does not hold, and a by-key read with no token or a wrong one all produce one answer, which is why no answer in this library reports that an item is gone. A credential fault does not produce it: Plex answers the existence question first, so a key the server holds answers 401 without a usable token while a key it does not hold answers 404 whatever token is sent. The two proxied rows came through a Caddy reverse proxy over HTTP/2, which lowercases header names and drops `Content-Length`.
+Recorded on 2026-12-01, each as one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`. Every direct 404 below is byte-identical: a missing key, an unserved route, a refresh of a missing key, a stream write against a part the server does not hold, and a by-key read with no token or a wrong one all produce one answer, which is why no answer in this library reports that an item is gone. A credential fault does not produce it: Plex answers the existence question first, so a key the server holds answers 401 without a usable token while a key it does not hold answers 404 whatever token is sent. The two rows that came through the reverse proxy in front of Plex arrived over HTTP/2, which lowercases header names and drops `Content-Length`. The last row came through a local Caddy over HTTP/1.1, configured to add `X-Plex-Protocol` to an origin that is not Plex.
 
 | File | PMS | Request | Status | `X-Plex-Protocol` | What it pins |
 | --- | --- | --- | --- | --- | --- |
@@ -36,10 +36,11 @@ Recorded on 2026-12-01, each as one JSON object with the fields `request`, `pms`
 | `answer-item-present.json` | 1.43.7.11114 | `GET /library/metadata/677391`, a key the server holds | 200 | yes | A 200 whose envelope holds the asked key |
 | `answer-proxy-route-missing.json` | 1.43.7.11114, through Caddy | `GET /this/route/does/not/exist` through the reverse proxy | 404 | yes, name lowercased | A proxied Plex 404 keeps its classification |
 | `answer-wrong-base.json` | not Plex: the site a reverse proxy served instead | `GET /library/metadata/99999999` against a base URL pointing at another site | 404 | no | A 404 no Plex server wrote is a configuration fault |
+| `answer-proxy-added-marker.json` | not Plex: a local origin behind a proxy that adds the marker | any GET against a base URL pointing at a non-Plex origin behind a Caddy running `header_down X-Plex-Protocol 1.0` | 404 | yes, the proxy added it | The rule's one fail-open direction: an injected marker takes a configuration fault to the Plex branch, so the call decides the class, and neither class is absence |
 
 No recording covers a 404 whose `X-Plex-Protocol` value is not `1.0`, because this server writes `1.0` on every answer; the test that pins how the value is read says so.
 
-Each answer keeps only the headers an allowlist admits: `Content-Type`, `Via` and `X-Plex-Protocol`, in the case the capture delivered them. `Date`, `Connection`, `Keep-Alive`, `Cache-Control`, `Content-Length`, `Alt-Svc`, `Etag`, `Vary`, `X-Powered-By` and the `X-Plex-Content-*-Length` pair are dropped: no rule reads them, `Date` and `Etag` change on every capture, and a stale `Content-Length` would contradict the body a test server writes. `TestFixturesHoldNoSecret` enforces the allowlist and requires a `pms` version on every file.
+Each answer keeps only the headers an allowlist admits: `Content-Type`, `Via` and `X-Plex-Protocol`, in the case the capture delivered them. `Date`, `Connection`, `Keep-Alive`, `Cache-Control`, `Content-Length`, `Server`, `Alt-Svc`, `Etag`, `Vary`, `X-Powered-By` and the `X-Plex-Content-*-Length` pair are dropped: no rule reads them, `Date` and `Etag` change on every capture, and a stale `Content-Length` would contradict the body a test server writes. `TestFixturesHoldNoSecret` enforces the allowlist and requires a `pms` version on every file.
 
 ## Scrubbing
 

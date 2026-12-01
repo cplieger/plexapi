@@ -315,12 +315,12 @@ func (c *Client) resolvePath(path string) (string, error) {
 
 // plexProtocolHeader is the header Plex Media Server sets on every answer it
 // writes, 404s included, direct and behind Caddy, the one proxy a capture
-// covers (testdata/answers/answer-proxy-route-missing.json, which HTTP/2
-// delivered lowercased; net/http canonicalises a response's header names, so
-// either form matches). Its absence on a 404 means something other than Plex
-// answered. An intermediary that strips it on error responses, which no capture
-// covers, therefore turns every Plex 404 into a *StatusError with code 404 and
-// IsConfigError true: a configuration fault, never absence.
+// covers (testdata/answers/answer-proxy-route-missing.json, whose name HTTP/2
+// lowercased; net/http canonicalises, so either form matches). Its absence on
+// a 404 means something other than Plex answered. An intermediary rewriting it
+// moves the error class and never reports absence: stripping it makes a Plex
+// 404 a config-fault *StatusError, and adding it (answer-proxy-added-marker)
+// gives a non-Plex 404 the class its own call carries.
 const plexProtocolHeader = "X-Plex-Protocol"
 
 // callKind says what a request addressed, which decides what its 404 may mean.
@@ -529,7 +529,9 @@ func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (
 
 // FetchMetadataList is FetchMetadata under the large-listing read cap
 // (WithMaxListBodyBytes). It accepts only ListPath, every one of which a
-// key-validating builder produced, so a 404 for one is *UnknownAnswerError.
+// listing builder produced from a validated section key, so a 404 for one is
+// *UnknownAnswerError; the zero ListPath names nothing, so its 404 is
+// ErrRouteNotServed.
 func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([]T, error) {
 	var resp MC[struct {
 		Metadata []T `json:"Metadata"`
