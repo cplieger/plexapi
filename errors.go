@@ -3,15 +3,69 @@ package plexapi
 import (
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/cplieger/go/httpclient"
 )
 
-// ErrNotFound is returned when Plex answers 404 for an item lookup.
-var ErrNotFound = errors.New("not found")
+// UnknownAnswerError is returned when Plex's answer to a call addressing one
+// rating key does not say whether that key addresses an item: a 404, or a 200
+// whose envelope does not hold the asked key. It never means the item is gone.
+// A 404 says only that this server does not hold the key, and it names no
+// server: a missing item, an unserved route and a refresh of a missing key are
+// byte-identical on the wire (testdata/README.md names the recordings), and so
+// is another Plex server's answer behind a wrong base URL. Absence can only
+// come from a complete listing walk.
+type UnknownAnswerError struct {
+	// Method is the request method.
+	Method string
+	// Path is the server-relative request path.
+	Path string
+	// Code is the answer's status: 404, or 200 for an answer without the key.
+	Code int
+}
 
-// StatusError is returned for a non-200, non-404 Plex response, after any
-// transparent retries are exhausted.
+// Error implements the error interface.
+func (e *UnknownAnswerError) Error() string {
+	if e.Code == http.StatusOK {
+		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
+			"asked for, so whether the item exists is unknown", e.Method, e.Path)
+	}
+	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server does not hold that rating "+
+		"key, which is not the same as the item being gone: the answer names no server, so a "+
+		"base URL pointing at another Plex server, or a path a proxy rewrote, answers a by-key "+
+		"read the same way",
+		e.Method, e.Path, e.Code)
+}
+
+var _ httpclient.Transient = (*UnknownAnswerError)(nil)
+
+// IsTransient reports true: the answer said nothing about the item, so the
+// question can be asked again. The transport does not retry a 404, so this
+// classifies the error for the caller rather than driving a retry.
+func (*UnknownAnswerError) IsTransient() bool { return true }
+
+// IsUnknownAnswer reports whether err is (or wraps) an *UnknownAnswerError.
+func IsUnknownAnswer(err error) bool {
+	_, ok := errors.AsType[*UnknownAnswerError](err)
+	return ok
+}
+
+// ErrRouteNotServed is returned when Plex answers 404 for a call that addresses
+// no rating key, and does not tell its two causes apart: an endpoint this
+// server does not serve (a Plex Pass-gated statistics endpoint), or an object
+// the path names that the server does not hold
+// (testdata/answers/answer-stream-write-missing.json records a stream write
+// against a part this server does not hold). A missing or wrong token is a 401,
+// not this error. Returned wrapped with the method and path, so errors.Is
+// matches it.
+var ErrRouteNotServed = errors.New("route not served by this Plex server")
+
+// StatusError is returned for a non-200 Plex response other than a 404 Plex
+// itself wrote, after any transparent retries are exhausted. A 404 without the
+// X-Plex-Protocol header is one of these: something that is not the Plex server
+// answered. So is the 401 a missing or wrong token gets
+// (testdata/answers/answer-held-key-no-token.json).
 type StatusError struct {
 	Method string
 	Path   string
@@ -43,11 +97,6 @@ func IsConfigError(err error) bool {
 		return false
 	}
 	return se.Code >= 400 && se.Code < 500 && !se.IsTransient()
-}
-
-// IsNotFound reports whether err is (or wraps) the ErrNotFound sentinel.
-func IsNotFound(err error) bool {
-	return errors.Is(err, ErrNotFound)
 }
 
 // ResponseTooLargeError is returned when a response body exceeds the

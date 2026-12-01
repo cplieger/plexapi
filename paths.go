@@ -8,30 +8,54 @@ import (
 
 // Path builders own every modelled endpoint's wire grammar: its path, Plex's
 // literal filter operators, rating-key validation before any interpolation,
-// and through Path or ListPath the read cap it decodes under. A filter's `>=`
+// through Path or ListPath the read cap it decodes under, and what the path
+// addresses, which decides what its 404 means. A filter's `>=`
 // is one literal `>`, unencoded: Plex ignores a doubled (`>>=`) or encoded
 // operator and returns the UNFILTERED listing, which on a large server blows
 // the read cap; Go's url.Parse keeps the literal form.
 
 // Path is a server-relative endpoint path whose response decodes under the
-// general read cap (WithMaxBodyBytes). Construct one explicitly
-// (plexapi.Path("/x")) only for an endpoint no builder models.
-type Path string
+// general read cap (WithMaxBodyBytes). It carries what the path addresses, so a
+// 404 for a path a key-validating builder produced is *UnknownAnswerError and a
+// 404 for any other is ErrRouteNotServed. RawPath builds one for an endpoint no
+// builder models, and the zero value addresses nothing, so its 404 is
+// ErrRouteNotServed too.
+type Path struct {
+	path string
+	kind callKind
+}
+
+// RawPath returns a Path for an endpoint no builder models. A 404 for it is
+// ErrRouteNotServed, never an unknown answer: the library cannot know whether a
+// hand-built path addresses one item, and a caller reading that 404 as absence
+// is what rewrites live data.
+func RawPath(path string) Path { return Path{path: path, kind: callRoute} }
+
+// String returns the server-relative path.
+func (p Path) String() string { return p.path }
 
 // ListPath is a server-relative full-listing endpoint path whose response
 // decodes under the large-listing read cap (WithMaxListBodyBytes).
 // Produced by the listing builders (SectionItemsPath, SectionItemsPagePath,
-// RecentlyAddedPath, UpdatedSincePath); Client.FetchMetadataList accepts
-// only this type.
-type ListPath string
+// RecentlyAddedPath, UpdatedSincePath), each of which validates a section key,
+// so a 404 for one is an unknown answer; the zero value addresses nothing, so
+// its 404 is ErrRouteNotServed. Client.FetchMetadataList accepts only this
+// type.
+type ListPath struct {
+	path string
+	kind callKind
+}
+
+// String returns the server-relative path.
+func (p ListPath) String() string { return p.path }
 
 // SessionsPath returns the active-sessions endpoint path
 // (GET /status/sessions).
-func SessionsPath() Path { return "/status/sessions" }
+func SessionsPath() Path { return Path{path: "/status/sessions", kind: callRoute} }
 
 // SectionsPath returns the library-sections directory endpoint path
 // (GET /library/sections).
-func SectionsPath() Path { return "/library/sections" }
+func SectionsPath() Path { return Path{path: "/library/sections", kind: callRoute} }
 
 // HistoryPath returns the watch-history endpoint path filtered server-side
 // to entries viewed at or after sinceUnix, newest first. It is
@@ -39,16 +63,19 @@ func SectionsPath() Path { return "/library/sections" }
 // is the tripwire for the malformed-operator failure mode (Plex answering
 // with the FULL unfiltered history).
 func HistoryPath(sinceUnix int64) Path {
-	return Path(fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:desc&viewedAt>=%d", sinceUnix))
+	return Path{
+		path: fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:desc&viewedAt>=%d", sinceUnix),
+		kind: callRoute,
+	}
 }
 
 // SectionItemsPath returns the full-listing endpoint path for a library
 // section, validating the section key first.
 func SectionItemsPath(section RatingKey) (ListPath, error) {
 	if err := section.Validate(); err != nil {
-		return "", err
+		return ListPath{}, err
 	}
-	return ListPath("/library/sections/" + section.String() + "/all"), nil
+	return ListPath{path: "/library/sections/" + section.String() + "/all", kind: callByKey}, nil
 }
 
 // RecentlyAddedPath returns a section's listing path filtered server-side
@@ -57,10 +84,13 @@ func SectionItemsPath(section RatingKey) (ListPath, error) {
 // on a large section outgrows the general cap.
 func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
-		return "", err
+		return ListPath{}, err
 	}
-	return ListPath(fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc&addedAt>=%d",
-		section.String(), metadataType, sinceUnix)), nil
+	return ListPath{
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc&addedAt>=%d",
+			section.String(), metadataType, sinceUnix),
+		kind: callByKey,
+	}, nil
 }
 
 // UpdatedSincePath returns a section's listing path filtered server-side to
@@ -69,25 +99,29 @@ func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (Li
 // invalid section key, any other metadata type and a negative bound.
 func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
-		return "", err
+		return ListPath{}, err
 	}
 	if metadataType != MetadataTypeMovie && metadataType != MetadataTypeEpisode {
-		return "", fmt.Errorf("invalid metadata type %d for an updated-since listing", metadataType)
+		return ListPath{}, fmt.Errorf("invalid metadata type %d for an updated-since listing", metadataType)
 	}
 	if sinceUnix < 0 {
-		return "", fmt.Errorf("invalid updated-since bound %d", sinceUnix)
+		return ListPath{}, fmt.Errorf("invalid updated-since bound %d", sinceUnix)
 	}
 	return updatedSincePath(section, metadataType, sinceUnix), nil
 }
 
 func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
-	return ListPath(fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d",
-		section.String(), metadataType, sinceUnix))
+	return ListPath{
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d",
+			section.String(), metadataType, sinceUnix),
+		kind: callByKey,
+	}
 }
 
 func updatedSincePagePath(section RatingKey, metadataType int, sinceUnix int64, size int) ListPath {
-	return updatedSincePath(section, metadataType, sinceUnix) +
-		ListPath(fmt.Sprintf("&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", size))
+	p := updatedSincePath(section, metadataType, sinceUnix)
+	p.path += fmt.Sprintf("&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", size)
+	return p
 }
 
 // MetadataPath returns the metadata endpoint path for one library item,
@@ -95,27 +129,27 @@ func updatedSincePagePath(section RatingKey, metadataType int, sinceUnix int64, 
 // returns a movie, show, season, or episode depending on the key.
 func MetadataPath(key RatingKey) (Path, error) {
 	if err := key.Validate(); err != nil {
-		return "", err
+		return Path{}, err
 	}
-	return Path("/library/metadata/" + key.String()), nil
+	return Path{path: "/library/metadata/" + key.String(), kind: callByKey}, nil
 }
 
 // ChildrenPath returns the direct-children endpoint path for an item (a
 // show's seasons, a season's episodes), validating the key first.
 func ChildrenPath(key RatingKey) (Path, error) {
 	if err := key.Validate(); err != nil {
-		return "", err
+		return Path{}, err
 	}
-	return Path("/library/metadata/" + key.String() + "/children"), nil
+	return Path{path: "/library/metadata/" + key.String() + "/children", kind: callByKey}, nil
 }
 
 // AllLeavesPath returns the leaf-descendants endpoint path for an item
 // (every episode of a show), validating the key first.
 func AllLeavesPath(key RatingKey) (Path, error) {
 	if err := key.Validate(); err != nil {
-		return "", err
+		return Path{}, err
 	}
-	return Path("/library/metadata/" + key.String() + "/allLeaves"), nil
+	return Path{path: "/library/metadata/" + key.String() + "/allLeaves", kind: callByKey}, nil
 }
 
 // Page selects an offset window of a paged listing: Start is the offset of
@@ -140,10 +174,10 @@ func (p Page) validate() error {
 func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListPath, error) {
 	path, err := SectionItemsPath(section)
 	if err != nil {
-		return "", err
+		return ListPath{}, err
 	}
 	if err := page.validate(); err != nil {
-		return "", err
+		return ListPath{}, err
 	}
 	q := url.Values{}
 	if metadataType > 0 {
@@ -151,7 +185,8 @@ func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListP
 	}
 	q.Set("X-Plex-Container-Start", strconv.Itoa(page.Start))
 	q.Set("X-Plex-Container-Size", strconv.Itoa(page.Size))
-	return path + ListPath("?"+q.Encode()), nil
+	path.path += "?" + q.Encode()
+	return path, nil
 }
 
 // HistoryPagePath returns one page of watch history viewed at or after
@@ -160,12 +195,15 @@ func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListP
 // A general-cap Path for the reason given on HistoryPath.
 func HistoryPagePath(sinceUnix int64, page Page) (Path, error) {
 	if err := page.validate(); err != nil {
-		return "", err
+		return Path{}, err
 	}
 	return historyPagePath(sinceUnix, page), nil
 }
 
 func historyPagePath(sinceUnix int64, page Page) Path {
-	return Path(fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:asc&viewedAt>=%d&X-Plex-Container-Start=%d&X-Plex-Container-Size=%d",
-		sinceUnix, page.Start, page.Size))
+	return Path{
+		path: fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:asc&viewedAt>=%d&X-Plex-Container-Start=%d&X-Plex-Container-Size=%d",
+			sinceUnix, page.Start, page.Size),
+		kind: callRoute,
+	}
 }

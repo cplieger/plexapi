@@ -1,0 +1,10 @@
+{
+ "request": "GET /identity, valid token",
+ "pms": "1.43.7.11114",
+ "status": 200,
+ "headers": {
+  "Content-Type": "application/json",
+  "X-Plex-Protocol": "1.0"
+ },
+ "body": "{\"MediaContainer\":{\"size\":0,\"apiVersion\":\"1.2.4\",\"claimed\":true,\"machineIdentifier\":\"machine-id-0\",\"version\":\"1.43.7.11114-4b588ea35\"}}"
+}

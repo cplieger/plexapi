@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -363,6 +364,29 @@ func TestTVRefusesRedirects(t *testing.T) {
 				t.Errorf("the %d was followed: the admin token reached the redirect target", tt.status)
 			}
 		})
+	}
+}
+
+// TestMaxBodyBytesAtInt64Max pins the saturating probe limit: at the int64
+// maximum there is no byte past the cap to ask for, and a wrapping maxBytes+1
+// would make io.LimitReader read nothing, turning every live answer into an
+// empty body.
+func TestMaxBodyBytesAtInt64Max(t *testing.T) {
+	answer := loadAnswer(t, "answer-item-present")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(answer.Body))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "tok", WithMaxBodyBytes(math.MaxInt64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := c.Metadata(t.Context(), "677391")
+	if err != nil {
+		t.Fatalf("Metadata under WithMaxBodyBytes(math.MaxInt64) = %v", err)
+	}
+	if it.RatingKey != "677391" {
+		t.Errorf("RatingKey = %q, want 677391", it.RatingKey)
 	}
 }
 

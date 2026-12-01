@@ -71,9 +71,10 @@ func TestNewRejectsEmptyCAPEM(t *testing.T) {
 // TestTokenTravelsInHeaderOnly pins the token-confidentiality contract:
 // X-Plex-Token is a header, the URL never carries it.
 func TestTokenTravelsInHeaderOnly(t *testing.T) {
-	var gotToken, gotURI string
+	var gotToken, gotURI, gotAccept string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotToken = r.Header.Get("X-Plex-Token")
+		gotAccept = r.Header.Get("Accept")
 		gotURI = r.RequestURI
 		_, _ = w.Write([]byte(`{}`))
 	}))
@@ -89,8 +90,11 @@ func TestTokenTravelsInHeaderOnly(t *testing.T) {
 	if strings.Contains(gotURI, "test-token") {
 		t.Errorf("token leaked into URI %q", gotURI)
 	}
-	if accept := "application/json"; !strings.Contains(gotURI, "identity") {
-		t.Errorf("unexpected URI %q (accept=%s)", gotURI, accept)
+	if !strings.Contains(gotURI, "identity") {
+		t.Errorf("unexpected URI %q", gotURI)
+	}
+	if gotAccept != "application/json" {
+		t.Errorf("Accept header = %q, want application/json", gotAccept)
 	}
 }
 
@@ -145,12 +149,16 @@ func TestDoStatusMapping(t *testing.T) {
 		name   string
 		status int
 		body   string
+		marker bool
 		check  func(t *testing.T, err error)
 	}{
-		{name: "404 is ErrNotFound", status: 404, check: func(t *testing.T, err error) {
+		{name: "404 on a route is ErrRouteNotServed", status: 404, marker: true, check: func(t *testing.T, err error) {
 			t.Helper()
-			if !IsNotFound(err) {
-				t.Errorf("err = %v, want ErrNotFound", err)
+			if !errors.Is(err, ErrRouteNotServed) {
+				t.Fatalf("err = %v, want ErrRouteNotServed", err)
+			}
+			if !strings.Contains(err.Error(), "GET /x") {
+				t.Errorf("message %q does not name the call", err)
 			}
 		}},
 		{name: "401 is StatusError", status: 401, check: func(t *testing.T, err error) {
@@ -176,6 +184,9 @@ func TestDoStatusMapping(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tt.marker {
+					w.Header().Set(plexProtocolHeader, "1.0")
+				}
 				w.WriteHeader(tt.status)
 				_, _ = w.Write([]byte(tt.body))
 			}))

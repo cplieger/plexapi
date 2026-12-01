@@ -22,12 +22,15 @@ import (
 	"github.com/cplieger/go/xmlx"
 )
 
-// fixtureServer serves canned JSON per path prefix and records requests.
+// fixtureServer serves canned JSON per path prefix and records requests. It
+// sets X-Plex-Protocol on every answer, the 404 included, because the rule
+// that reads it must be exercised against an answer a Plex server wrote.
 func fixtureServer(t *testing.T, routes map[string]string) (*httptest.Server, *[]string) {
 	t.Helper()
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.RequestURI)
+		w.Header().Set(plexProtocolHeader, "1.0")
 		// Longest matching prefix wins: a bare "/" route would otherwise
 		// shadow everything on random map order.
 		best := ""
@@ -145,13 +148,48 @@ func TestMetadataPolymorphic(t *testing.T) {
 	}
 }
 
-func TestMetadataEmptyIsNotFound(t *testing.T) {
-	srv, _ := fixtureServer(t, map[string]string{
-		"/library/metadata/42": `{"MediaContainer":{"Metadata":[]}}`,
-	})
-	_, err := newTestClient(t, srv).Metadata(t.Context(), "42")
-	if !IsNotFound(err) {
-		t.Errorf("err = %v, want ErrNotFound for empty metadata", err)
+func TestMetadataKeylessAnswerIsUnknown(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ``},
+		{name: "null", body: `null`},
+		{name: "empty object", body: `{}`},
+		{name: "empty container", body: `{"MediaContainer":{}}`},
+		{name: "no rows", body: `{"MediaContainer":{"Metadata":[]}}`},
+		{name: "another key", body: `{"MediaContainer":{"Metadata":[{"ratingKey":"43"}]}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, _ := fixtureServer(t, map[string]string{"/library/metadata/42": tt.body})
+			_, err := newTestClient(t, srv).Metadata(t.Context(), "42")
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v, want *UnknownAnswerError", err)
+			}
+			ua, _ := errors.AsType[*UnknownAnswerError](err)
+			if ua.Code != http.StatusOK {
+				t.Errorf("Code = %d, want 200", ua.Code)
+			}
+			if !strings.Contains(err.Error(), "GET /library/metadata/42") {
+				t.Errorf("message %q does not name the call", err)
+			}
+			if strings.Contains(err.Error(), "token") {
+				t.Errorf("message %q blames a credential, which answers 404 and never this 200", err)
+			}
+		})
+	}
+}
+
+func TestMetadataAnswersWithTheAskedKey(t *testing.T) {
+	answer := loadAnswer(t, "answer-item-present")
+	srv, _ := fixtureServer(t, map[string]string{"/library/metadata/677391": answer.Body})
+	it, err := newTestClient(t, srv).Metadata(t.Context(), "677391")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.RatingKey != "677391" || it.Title != "2 Fast 2 Furious" {
+		t.Errorf("Metadata = %q %q, want the asked key's item", it.RatingKey, it.Title)
 	}
 }
 
@@ -188,6 +226,9 @@ func TestRefreshMetadataRejectsInvalidRatingKey(t *testing.T) {
 		{"path segment", "show/42"},
 		{"dot segment", "42/../1"},
 		{"space", "4 2"},
+		{"negative", "-1"},
+		{"signed", "+1"},
+		{"leading zero", "0042"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, want := MetadataPath(tc.key)
@@ -199,23 +240,6 @@ func TestRefreshMetadataRejectsInvalidRatingKey(t *testing.T) {
 	}
 	if len(uris) != 0 {
 		t.Fatalf("server received %q for invalid keys, want no request", uris)
-	}
-	// strconv.Atoi accepts a sign, so MetadataPath does too; RefreshMetadata
-	// answers exactly as it does.
-	for _, key := range []RatingKey{"-1", "+1"} {
-		t.Run("sign "+string(key[0]), func(t *testing.T) {
-			uris = nil
-			path, err := MetadataPath(key)
-			if err != nil {
-				t.Fatalf("MetadataPath(%q) = %v", key, err)
-			}
-			if err := c.RefreshMetadata(t.Context(), key); err != nil {
-				t.Fatalf("RefreshMetadata(%q) = %v", key, err)
-			}
-			if want := []string{string(path) + "/refresh"}; !slices.Equal(uris, want) {
-				t.Errorf("requests = %q, want %q", uris, want)
-			}
-		})
 	}
 }
 
@@ -272,41 +296,6 @@ func TestChildrenAndAllLeaves(t *testing.T) {
 	if !strings.Contains(joined, "/children") || !strings.Contains(joined, "/allLeaves") {
 		t.Errorf("requests = %v", *seen)
 	}
-}
-
-func TestItemExists(t *testing.T) {
-	tests := []struct {
-		name       string
-		status     int
-		wantExists bool
-		wantErr    bool
-	}{
-		{name: "200 exists", status: 200, wantExists: true},
-		{name: "404 does not", status: 404},
-		{name: "401 undetermined", status: 401, wantErr: true},
-		{name: "500 undetermined", status: 500, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tt.status)
-			}))
-			defer srv.Close()
-			got, err := newTestClient(t, srv, WithMaxAttempts(1)).ItemExists(t.Context(), "5")
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got != tt.wantExists {
-				t.Errorf("exists = %v, want %v", got, tt.wantExists)
-			}
-		})
-	}
-	t.Run("invalid key rejected", func(t *testing.T) {
-		c, _ := New("http://plex:32400", "tok")
-		if _, err := c.ItemExists(t.Context(), "abc"); err == nil {
-			t.Error("non-numeric key accepted")
-		}
-	})
 }
 
 func TestShowForEpisodeGUID(t *testing.T) {
@@ -527,15 +516,12 @@ func TestProvidersAndStatistics(t *testing.T) {
 }
 
 // TestStatisticsWithoutPlexPass pins graceful degradation: the endpoints
-// 404 without Plex Pass and surface as ErrNotFound.
+// 404 without Plex Pass and surface as ErrRouteNotServed.
 func TestStatisticsWithoutPlexPass(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
+	srv := answerServer(t, "answer-route-missing")
 	_, err := newTestClient(t, srv).StatisticsResources(t.Context(), 6)
-	if !IsNotFound(err) {
-		t.Errorf("err = %v, want ErrNotFound", err)
+	if !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("err = %v, want ErrRouteNotServed", err)
 	}
 }
 
@@ -873,8 +859,8 @@ func TestUpdateStatusAbsentFields(t *testing.T) {
 
 func TestUpdateStatusNotFound(t *testing.T) {
 	srv, _ := fixtureServer(t, map[string]string{})
-	if _, err := newTestClient(t, srv).UpdateStatus(t.Context()); !errors.Is(err, ErrNotFound) {
-		t.Errorf("UpdateStatus() on 404 = %v, want ErrNotFound", err)
+	if _, err := newTestClient(t, srv).UpdateStatus(t.Context()); !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("UpdateStatus() on 404 = %v, want ErrRouteNotServed", err)
 	}
 }
 

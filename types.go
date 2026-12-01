@@ -129,23 +129,39 @@ func (b *FlexBool) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// RatingKey is Plex's opaque numeric-string identifier for a library item
-// (movie, show, season, episode) or section. The type exists so keys are
-// validated once at the API boundary instead of being interpolated into URL
-// paths unchecked.
+// RatingKey is Plex's decimal-string identifier for a library item (movie,
+// show, season, episode) or section. The type exists so keys are validated
+// once at the API boundary instead of being interpolated into URL paths
+// unchecked, and so a key the caller asked for can be compared with the key
+// Plex answered with.
 type RatingKey string
 
 // String returns the key as a plain string.
 func (r RatingKey) String() string { return string(r) }
 
-// Validate reports whether the key is a non-empty numeric string. Anything
-// else indicates a programming error (a foreign identifier in a
-// rating-key slot) that must not reach URL construction.
+// Validate reports whether the key is a canonical Plex rating key: a
+// decimal from 1 to the int64 maximum, with no sign and no leading zero.
+// Anything else indicates a programming error (a foreign identifier in a
+// rating-key slot) that must not reach URL construction, and a
+// non-canonical form would also fail Metadata's comparison of the asked key
+// against the key Plex answers with.
 func (r RatingKey) Validate() error {
-	if _, err := strconv.Atoi(string(r)); err != nil {
-		return fmt.Errorf("invalid rating key %q", string(r))
+	if r == "" || r[0] == '0' {
+		return invalidKey(r)
+	}
+	for i := range len(r) {
+		if r[i] < '0' || r[i] > '9' {
+			return invalidKey(r)
+		}
+	}
+	if _, err := strconv.ParseInt(string(r), 10, 64); err != nil {
+		return invalidKey(r)
 	}
 	return nil
+}
+
+func invalidKey(r RatingKey) error {
+	return fmt.Errorf("invalid rating key %q", string(r))
 }
 
 // Item is Plex's polymorphic metadata item: episodes, seasons, shows,

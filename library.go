@@ -23,7 +23,7 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 	if err != nil {
 		return nil, err
 	}
-	return c.FetchMetadataList[Item](ctx, path)
+	return fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxListBody)
 }
 
 // SectionItemsPage returns one page of a section listing (see
@@ -42,7 +42,7 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, int64, er
 		Metadata  []Item `json:"Metadata"`
 		TotalSize int64  `json:"totalSize"`
 	}]
-	if err := c.do(ctx, http.MethodGet, string(path), c.maxListBody, &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, path.path, path.kind, c.maxListBody, &resp); err != nil {
 		return nil, 0, err
 	}
 	return resp.MediaContainer.Metadata, resp.MediaContainer.TotalSize, nil
@@ -70,7 +70,7 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 	if err != nil {
 		return nil, err
 	}
-	return c.FetchMetadataList[Item](ctx, path)
+	return fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxListBody)
 }
 
 // UpdatedSince walks a section's items of metadataType updated at or after
@@ -93,72 +93,65 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 
 // Metadata fetches one library item by rating key. The endpoint is
 // polymorphic: the same call returns a movie, show, season, or episode
-// Item depending on what the key addresses. Returns ErrNotFound when the
-// key no longer exists.
+// Item depending on what the key addresses. An answer that does not hold
+// the asked key, a 404 Plex wrote included, returns *UnknownAnswerError:
+// Plex's answer never says the item is gone. A 404 no Plex server wrote is a
+// *StatusError IsConfigError reports.
 func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 	path, err := MetadataPath(key)
 	if err != nil {
 		return nil, err
 	}
-	items, err := c.FetchMetadata[Item](ctx, path)
+	items, err := fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxBody)
 	if err != nil {
 		return nil, err
 	}
-	if len(items) == 0 {
-		return nil, ErrNotFound
+	// Plex answers a by-key read with one row, and the scan makes an answer
+	// holding other rows too prove it holds the asked key before it is read.
+	for i := range items {
+		if items[i].RatingKey == key.String() {
+			return &items[i], nil
+		}
 	}
-	return &items[0], nil
+	return nil, &UnknownAnswerError{Method: http.MethodGet, Path: path.path, Code: http.StatusOK}
 }
 
 // RefreshMetadata asks Plex to refresh one item's metadata
 // (PUT /library/metadata/{key}/refresh). The key is checked as MetadataPath
 // checks it before any request is built, and the PUT is sent at most once.
+// A 404 Plex wrote is *UnknownAnswerError and shows nothing about the item:
+// Plex answers a refresh of a missing key exactly as it answers an unserved
+// route. A 404 no Plex server wrote is a *StatusError IsConfigError reports.
 func (c *Client) RefreshMetadata(ctx context.Context, key RatingKey) error {
 	path, err := MetadataPath(key)
 	if err != nil {
 		return err
 	}
-	return c.put(ctx, string(path)+"/refresh")
+	return c.put(ctx, path.path+"/refresh", path.kind)
 }
 
 // Children returns an item's direct children (a show's seasons, a season's
-// episodes).
+// episodes). An item with no children answers with an empty slice and a nil
+// error, which is no evidence that the item is absent: a season genuinely
+// without episodes answers the same way.
 func (c *Client) Children(ctx context.Context, key RatingKey) ([]Item, error) {
 	path, err := ChildrenPath(key)
 	if err != nil {
 		return nil, err
 	}
-	return c.FetchMetadata[Item](ctx, path)
+	return fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxBody)
 }
 
 // AllLeaves returns an item's leaf descendants (every episode of a show).
+// An item with no leaves answers with an empty slice and a nil error, which is
+// no evidence that the item is absent: a show genuinely without episodes
+// answers the same way.
 func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 	path, err := AllLeavesPath(key)
 	if err != nil {
 		return nil, err
 	}
-	return c.FetchMetadata[Item](ctx, path)
-}
-
-// ItemExists reports whether the rating key currently addresses an item:
-// (true, nil) on 200, (false, nil) on a definitive 404. Any other failure
-// (auth, rate limit, 5xx, transport) returns an error — existence could not
-// be determined, and callers deciding "is this item stale?" must fail
-// closed on it. The body is discarded without decoding.
-func (c *Client) ItemExists(ctx context.Context, key RatingKey) (bool, error) {
-	path, err := MetadataPath(key)
-	if err != nil {
-		return false, err
-	}
-	err = c.do(ctx, http.MethodGet, string(path), c.maxBody, nil)
-	switch {
-	case err == nil:
-		return true, nil
-	case IsNotFound(err):
-		return false, nil
-	default:
-		return false, err
-	}
+	return fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxBody)
 }
 
 // ItemsByGUID returns every library item matching an external GUID
@@ -168,7 +161,7 @@ func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
 		return nil, nil
 	}
-	return c.FetchMetadata[Item](ctx, Path("/library/all?"+url.Values{"guid": {guid}}.Encode()))
+	return c.FetchMetadata[Item](ctx, RawPath("/library/all?"+url.Values{"guid": {guid}}.Encode()))
 }
 
 // ShowForEpisodeGUID resolves an episode GUID to the rating key of the show
@@ -184,7 +177,7 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 	show := ""
 	for i := range items {
 		gp := items[i].GrandparentRatingKey
-		if _, err := strconv.Atoi(gp); err != nil {
+		if err := RatingKey(gp).Validate(); err != nil {
 			return "", nil // malformed grandparent: refuse to guess
 		}
 		switch {
@@ -217,7 +210,7 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	var resp MC[struct {
 		TotalSize int64 `json:"totalSize"`
 	}]
-	if err := c.Get(ctx, string(path)+"?"+q.Encode(), &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, path.path+"?"+q.Encode(), path.kind, c.maxBody, &resp); err != nil {
 		return 0, err
 	}
 	return resp.MediaContainer.TotalSize, nil

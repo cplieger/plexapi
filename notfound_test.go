@@ -1,0 +1,552 @@
+package plexapi
+
+import (
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cplieger/go/httpclient"
+)
+
+// Every 404 flavour the library distinguishes, each driven by a recorded
+// answer from testdata/answers. The recordings show four different causes
+// behind one byte-identical PMS 404, and a credential fault behind a 401, so
+// no flavour reports absence; the absence matcher the package used to export
+// is gone, and this file compiles only while it stays gone.
+
+func TestByKey404IsUnknownAnswer(t *testing.T) {
+	srv := answerServer(t, "answer-item-missing")
+	_, err := newTestClient(t, srv).Metadata(t.Context(), "99999999")
+	if !IsUnknownAnswer(err) {
+		t.Fatalf("err = %v, want *UnknownAnswerError", err)
+	}
+	ua, _ := errors.AsType[*UnknownAnswerError](err)
+	if ua.Code != http.StatusNotFound {
+		t.Errorf("Code = %d, want 404", ua.Code)
+	}
+	if !httpclient.IsTransient(err) {
+		t.Error("the unknown answer is not transient: the question can be asked again")
+	}
+	if !strings.Contains(err.Error(), "GET /library/metadata/99999999") {
+		t.Errorf("message %q does not name the call", err)
+	}
+	if !strings.Contains(err.Error(), "this server does not hold that rating key") {
+		t.Errorf("message %q does not say what the answer means", err)
+	}
+	if !strings.Contains(err.Error(), "another Plex server") {
+		t.Errorf("message %q does not warn that a wrong base URL answers the same way", err)
+	}
+	if strings.Contains(err.Error(), "token") {
+		t.Errorf("message %q blames a credential, which answers 401 on a key this server holds", err)
+	}
+}
+
+func TestRoute404IsRouteNotServed(t *testing.T) {
+	srv := answerServer(t, "answer-route-missing")
+	var out map[string]any
+	err := newTestClient(t, srv).Get(t.Context(), "/this/route/does/not/exist", &out)
+	if !errors.Is(err, ErrRouteNotServed) {
+		t.Fatalf("err = %v, want ErrRouteNotServed", err)
+	}
+	if !strings.Contains(err.Error(), "GET /this/route/does/not/exist") {
+		t.Errorf("message %q does not name the call", err)
+	}
+	if httpclient.IsTransient(err) {
+		t.Error("an unserved route is not transient")
+	}
+	if IsConfigError(err) {
+		t.Error("a Plex answer is not a configuration fault")
+	}
+	if IsUnknownAnswer(err) {
+		t.Error("a route 404 says nothing about any item, so it is not an unknown answer")
+	}
+}
+
+func TestMarkerless404IsConfigFault(t *testing.T) {
+	srv := answerServer(t, "answer-wrong-base")
+	c := newTestClient(t, srv)
+	calls := []struct {
+		name string
+		call func() error
+	}{
+		{name: "by-key read", call: func() error { _, err := c.Metadata(t.Context(), "99999999"); return err }},
+		{name: "route read", call: func() error { var o map[string]any; return c.Get(t.Context(), "/identity", &o) }},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			se, ok := errors.AsType[*StatusError](err)
+			if !ok || se.Code != http.StatusNotFound {
+				t.Fatalf("err = %v, want *StatusError with code 404", err)
+			}
+			if !IsConfigError(err) {
+				t.Error("a 404 no Plex server wrote is a configuration fault")
+			}
+			if se.IsTransient() {
+				t.Error("a wrong base URL does not fix itself")
+			}
+			if IsUnknownAnswer(err) {
+				t.Error("an answer from something other than Plex is not an unknown Plex answer")
+			}
+		})
+	}
+}
+
+// TestRefreshPUT404IsUnknownAnswer pins that a refresh PUT's 404 shows
+// nothing about the item: PMS answers a refresh of a missing key exactly as
+// it answers an unserved route.
+func TestRefreshPUT404IsUnknownAnswer(t *testing.T) {
+	srv := answerServer(t, "answer-refresh-missing")
+	err := newTestClient(t, srv).RefreshMetadata(t.Context(), "99999999")
+	if !IsUnknownAnswer(err) {
+		t.Fatalf("err = %v, want *UnknownAnswerError", err)
+	}
+	ua, _ := errors.AsType[*UnknownAnswerError](err)
+	if ua.Code != http.StatusNotFound {
+		t.Errorf("Code = %d, want 404", ua.Code)
+	}
+}
+
+// TestProxied404KeepsItsKind reads the marker from the proxied capture, whose
+// name HTTP/2 delivered lowercased.
+func TestProxied404KeepsItsKind(t *testing.T) {
+	srv := answerServer(t, "answer-proxy-route-missing")
+	c := newTestClient(t, srv)
+	var out map[string]any
+	if err := c.Get(t.Context(), "/this/route/does/not/exist", &out); !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("Get through the proxy = %v, want ErrRouteNotServed", err)
+	}
+	if _, err := c.Metadata(t.Context(), "99999999"); !IsUnknownAnswer(err) {
+		t.Errorf("Metadata through the proxy = %v, want *UnknownAnswerError", err)
+	}
+
+	// The capture holds the marker under the name HTTP/2 delivered, which the
+	// test server writes to the wire verbatim; net/http canonicalises it on
+	// read, which is what makes the classification above case-insensitive.
+	t.Run("marker name as HTTP/2 delivered it", func(t *testing.T) {
+		answer := loadAnswer(t, "answer-proxy-route-missing")
+		if _, ok := answer.Headers["x-plex-protocol"]; !ok {
+			t.Errorf("headers = %v, want the lowercased marker the proxy capture recorded", answer.Headers)
+		}
+	})
+}
+
+// TestCredentialFaultIsNot404 pins the order Plex answers questions in: a key
+// this server does not hold answers 404 whatever token is sent, including none,
+// and a key it holds answers 401 without a usable one. So a by-key 404 carries
+// no credential meaning and no message may claim it does, and a route call's
+// credential fault does not arrive as ErrRouteNotServed.
+func TestCredentialFaultIsNot404(t *testing.T) {
+	t.Run("missing key with no token", func(t *testing.T) {
+		srv := answerServer(t, "answer-no-token")
+		if _, err := newTestClient(t, srv).Metadata(t.Context(), "99999999"); !IsUnknownAnswer(err) {
+			t.Errorf("err = %v, want *UnknownAnswerError", err)
+		}
+	})
+	t.Run("missing key with a wrong token", func(t *testing.T) {
+		srv := answerServer(t, "answer-missing-key-bad-token")
+		if _, err := newTestClient(t, srv).Metadata(t.Context(), "99999999"); !IsUnknownAnswer(err) {
+			t.Errorf("err = %v, want *UnknownAnswerError", err)
+		}
+	})
+	t.Run("held key with no token", func(t *testing.T) {
+		srv := answerServer(t, "answer-held-key-no-token")
+		_, err := newTestClient(t, srv).Metadata(t.Context(), "677391")
+		se, ok := errors.AsType[*StatusError](err)
+		if !ok || se.Code != http.StatusUnauthorized {
+			t.Fatalf("err = %v, want *StatusError with code 401", err)
+		}
+		if !IsConfigError(err) {
+			t.Error("a credential fault will not fix itself, so it is a configuration fault")
+		}
+		if IsUnknownAnswer(err) {
+			t.Error("a 401 says nothing about the item and must not read as an unknown answer")
+		}
+	})
+	t.Run("route call with no token", func(t *testing.T) {
+		srv := answerServer(t, "answer-route-no-token")
+		var out map[string]any
+		err := newTestClient(t, srv).Get(t.Context(), "/status/sessions", &out)
+		if !IsConfigError(err) {
+			t.Fatalf("err = %v, want a configuration fault", err)
+		}
+		if errors.Is(err, ErrRouteNotServed) {
+			t.Error("degrading on an unserved route must not swallow a credential fault")
+		}
+	})
+}
+
+// TestStreamWrite404IsRouteNotServed pins ErrRouteNotServed's second cause
+// against its recording: a stream write against a part this server does not
+// hold, which addresses no rating key and so says nothing about any item.
+func TestStreamWrite404IsRouteNotServed(t *testing.T) {
+	srv := answerServer(t, "answer-stream-write-missing")
+	err := newTestClient(t, srv).SetAudioStream(t.Context(), StreamSelection{PartID: 99999999, StreamID: 1})
+	if !errors.Is(err, ErrRouteNotServed) {
+		t.Fatalf("err = %v, want ErrRouteNotServed", err)
+	}
+	if !strings.Contains(err.Error(), "PUT /library/parts/99999999") {
+		t.Errorf("message %q does not name the call", err)
+	}
+	if IsUnknownAnswer(err) {
+		t.Error("a stream write addresses a media part, not a rating key")
+	}
+}
+
+// TestPlexPassEndpointsDegrade pins the contract an exporter degrades on: a
+// Plex-Pass-gated or unimplemented endpoint answers ErrRouteNotServed.
+func TestPlexPassEndpointsDegrade(t *testing.T) {
+	srv := answerServer(t, "answer-route-missing")
+	c := newTestClient(t, srv)
+	calls := []struct {
+		name string
+		call func() error
+	}{
+		{name: "StatisticsResources", call: func() error { _, err := c.StatisticsResources(t.Context(), 6); return err }},
+		{name: "StatisticsBandwidth", call: func() error { _, err := c.StatisticsBandwidth(t.Context(), 6); return err }},
+		{name: "UpdateStatus", call: func() error { _, err := c.UpdateStatus(t.Context()); return err }},
+		{name: "Get prefs", call: func() error { var o map[string]any; return c.Get(t.Context(), "/:/prefs", &o) }},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(); !errors.Is(err, ErrRouteNotServed) {
+				t.Errorf("err = %v, want ErrRouteNotServed", err)
+			}
+		})
+	}
+}
+
+// TestIdentityRoute404IsFatalShaped pins the startup check that reads a 404
+// on the identity route as "reached a server that is not Plex's API".
+func TestIdentityRoute404IsFatalShaped(t *testing.T) {
+	srv := answerServer(t, "answer-route-missing")
+	_, err := newTestClient(t, srv).Identity(t.Context())
+	if !errors.Is(err, ErrRouteNotServed) {
+		t.Fatalf("err = %v, want ErrRouteNotServed", err)
+	}
+	if IsUnknownAnswer(err) {
+		t.Error("the identity route addresses no item, so its 404 is not an unknown answer")
+	}
+}
+
+// TestIdentityRoute200Decodes is the success arm of the startup check above,
+// driven by the recorded answer: a real Plex 200 on the identity route decodes
+// and returns no error, so only a 404 makes that check fatal.
+func TestIdentityRoute200Decodes(t *testing.T) {
+	srv := answerServer(t, "answer-identity")
+	var got MC[ServerIdentity]
+	if err := newTestClient(t, srv).Get(t.Context(), "/identity", &got); err != nil {
+		t.Fatalf("Get /identity against the recorded answer: %v", err)
+	}
+	if got.MediaContainer.MachineIdentifier != "machine-id-0" {
+		t.Errorf("MachineIdentifier = %q, want the recording's machine-id-0", got.MediaContainer.MachineIdentifier)
+	}
+	if got.MediaContainer.Version != "1.43.7.11114-4b588ea35" {
+		t.Errorf("Version = %q, want the recording's 1.43.7.11114-4b588ea35", got.MediaContainer.Version)
+	}
+}
+
+// TestMalformedKeySendsNothing pins that a non-canonical key is refused with
+// an error before any request, never read as absence.
+func TestMalformedKeySendsNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("a malformed key reached the server: %s %s", r.Method, r.RequestURI)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+	for _, key := range []RatingKey{"0", "007", "-7", "abc"} {
+		t.Run(string(key), func(t *testing.T) {
+			calls := []struct {
+				name string
+				call func() error
+			}{
+				{name: "Metadata", call: func() error { _, err := c.Metadata(t.Context(), key); return err }},
+				{name: "Children", call: func() error { _, err := c.Children(t.Context(), key); return err }},
+				{name: "AllLeaves", call: func() error { _, err := c.AllLeaves(t.Context(), key); return err }},
+				{name: "RefreshMetadata", call: func() error { return c.RefreshMetadata(t.Context(), key) }},
+				{name: "SectionItems", call: func() error { _, err := c.SectionItems(t.Context(), key); return err }},
+			}
+			for _, tc := range calls {
+				t.Run(tc.name, func(t *testing.T) {
+					err := tc.call()
+					if err == nil || !strings.Contains(err.Error(), "invalid rating key") {
+						t.Errorf("err = %v, want an invalid-rating-key rejection", err)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestEveryBuilder404Class pins the 404 class of every exported path builder,
+// through the generic fetchers a consumer uses with its own decode type: the
+// class follows the builder behind the path, never the fetcher or the method
+// that sent it. The census subtest fails when paths.go grows a builder with no
+// row, because an unpinned by-key builder is one edit away from reporting its
+// 404 as an unserved route, which is what invites a consumer to read it as
+// absence.
+func TestEveryBuilder404Class(t *testing.T) {
+	rows := []struct {
+		name      string
+		call      func(t *testing.T, c *Client) error
+		wantByKey bool
+	}{
+		{name: "RawPath", call: func(t *testing.T, c *Client) error {
+			_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath("/this/route/does/not/exist"))
+			return err
+		}},
+		{name: "SessionsPath", call: func(t *testing.T, c *Client) error {
+			_, err := c.FetchMetadata[consumerItem](t.Context(), SessionsPath())
+			return err
+		}},
+		{name: "SectionsPath", call: func(t *testing.T, c *Client) error {
+			_, err := c.FetchDirectory[consumerSection](t.Context(), SectionsPath())
+			return err
+		}},
+		{name: "HistoryPath", call: func(t *testing.T, c *Client) error {
+			_, err := c.FetchMetadata[consumerItem](t.Context(), HistoryPath(1700000000))
+			return err
+		}},
+		{name: "HistoryPagePath", call: func(t *testing.T, c *Client) error {
+			p, err := HistoryPagePath(1700000000, Page{Size: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.FetchMetadata[consumerItem](t.Context(), p)
+			return err
+		}},
+		{name: "MetadataPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+			p, err := MetadataPath("99999999")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.FetchMetadata[consumerItem](t.Context(), p)
+			return err
+		}},
+		{name: "ChildrenPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+			p, err := ChildrenPath("99999999")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.FetchDirectory[consumerSection](t.Context(), p)
+			return err
+		}},
+		{name: "AllLeavesPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+			p, err := AllLeavesPath("99999999")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.FetchMetadata[consumerItem](t.Context(), p)
+			return err
+		}},
+		{name: "SectionItemsPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+			p, err := SectionItemsPath("99999999")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
+			return err
+		}},
+		{name: "SectionItemsPagePath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+			p, err := SectionItemsPagePath("99999999", MetadataTypeEpisode, Page{Size: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
+			return err
+		}},
+		{name: "RecentlyAddedPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+			p, err := RecentlyAddedPath("99999999", MetadataTypeEpisode, 1700000000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
+			return err
+		}},
+		{name: "UpdatedSincePath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+			p, err := UpdatedSincePath("99999999", MetadataTypeEpisode, 1700000000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
+			return err
+		}},
+	}
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			answer := "answer-route-missing"
+			if row.wantByKey {
+				answer = "answer-item-missing"
+			}
+			err := row.call(t, newTestClient(t, answerServer(t, answer)))
+			if row.wantByKey {
+				if !IsUnknownAnswer(err) {
+					t.Fatalf("err = %v, want *UnknownAnswerError", err)
+				}
+				if errors.Is(err, ErrRouteNotServed) {
+					t.Error("a by-key 404 reported as an unserved route invites a consumer to read it as absence")
+				}
+				return
+			}
+			if !errors.Is(err, ErrRouteNotServed) {
+				t.Fatalf("err = %v, want ErrRouteNotServed", err)
+			}
+			if IsUnknownAnswer(err) {
+				t.Error("a path addressing no rating key says nothing about any item")
+			}
+		})
+	}
+
+	t.Run("every exported builder has a row", func(t *testing.T) {
+		covered := make(map[string]bool, len(rows))
+		for _, row := range rows {
+			covered[row.name] = true
+		}
+		for _, name := range exportedPathBuilders(t) {
+			if !covered[name] {
+				t.Errorf("%s produces a path descriptor whose 404 class no row pins", name)
+			}
+		}
+	})
+}
+
+// exportedPathBuilders reads every non-test file in the package for an
+// exported function returning a Path or a ListPath, so the table above is
+// checked against the builders that exist rather than against a list typed
+// into the test or the contents of one file.
+func exportedPathBuilders(t *testing.T) []string {
+	t.Helper()
+	sources, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, source := range sources {
+		if strings.HasSuffix(source, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Type.Results == nil {
+				continue
+			}
+			for _, res := range fn.Type.Results.List {
+				if id, ok := res.Type.(*ast.Ident); ok && (id.Name == "Path" || id.Name == "ListPath") {
+					names = append(names, fn.Name.Name)
+					break
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		t.Fatal("no exported path builder found in the package")
+	}
+	return names
+}
+
+// TestZeroDescriptor404IsRouteNotServed pins the fail-closed reading of a
+// descriptor no builder produced: a zero Path or ListPath addresses no rating
+// key, so its 404 can never come back as an answer about an item.
+func TestZeroDescriptor404IsRouteNotServed(t *testing.T) {
+	c := newTestClient(t, answerServer(t, "answer-route-missing"))
+	if _, err := c.FetchMetadata[consumerItem](t.Context(), Path{}); !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("zero Path = %v, want ErrRouteNotServed", err)
+	}
+	if _, err := c.FetchMetadataList[consumerItem](t.Context(), ListPath{}); !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("zero ListPath = %v, want ErrRouteNotServed", err)
+	}
+}
+
+// TestMarkerCountsByPresence pins how the classifier reads Plex's marker: any
+// non-empty value is Plex's answer, so a protocol version the recordings do
+// not cover keeps its 404 classified by the call instead of turning every one
+// into a configuration fault. The server below is that rule, not a recording:
+// no capture holds a value other than 1.0.
+func TestMarkerCountsByPresence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(plexProtocolHeader, "2.7")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv)
+
+	if _, err := c.Metadata(t.Context(), "99999999"); !IsUnknownAnswer(err) {
+		t.Errorf("by-key read = %v, want *UnknownAnswerError", err)
+	}
+	var out map[string]any
+	if err := c.Get(t.Context(), "/this/route/does/not/exist", &out); !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("route read = %v, want ErrRouteNotServed", err)
+	}
+}
+
+// keylessAnswerServer serves one 200 whose envelope does not hold the asked
+// rating key, with the marker PMS sets on every answer it writes.
+func keylessAnswerServer(body string) func(t *testing.T) *httptest.Server {
+	return func(t *testing.T) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set(plexProtocolHeader, "1.0")
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+}
+
+func recordedAnswerServer(name string) func(t *testing.T) *httptest.Server {
+	return func(t *testing.T) *httptest.Server {
+		t.Helper()
+		return answerServer(t, name)
+	}
+}
+
+// TestNoAnswerReadsAsAbsent is the regression test for the data-loss path: no
+// answer a caller can get from a by-key read may come back as "the item is
+// gone". Each row returns a non-nil error of a class whose documented meaning
+// is not absence.
+func TestNoAnswerReadsAsAbsent(t *testing.T) {
+	answers := []struct {
+		name   string
+		server func(t *testing.T) *httptest.Server
+	}{
+		{name: "recorded missing key", server: recordedAnswerServer("answer-item-missing")},
+		{name: "recorded unserved route", server: recordedAnswerServer("answer-route-missing")},
+		{name: "recorded refresh of a missing key", server: recordedAnswerServer("answer-refresh-missing")},
+		{name: "recorded stream write to a missing part", server: recordedAnswerServer("answer-stream-write-missing")},
+		{name: "recorded request with no token", server: recordedAnswerServer("answer-no-token")},
+		{name: "recorded request with a wrong token", server: recordedAnswerServer("answer-missing-key-bad-token")},
+		{name: "recorded 401 on a held key", server: recordedAnswerServer("answer-held-key-no-token")},
+		{name: "recorded proxied 404", server: recordedAnswerServer("answer-proxy-route-missing")},
+		{name: "recorded 404 from another site", server: recordedAnswerServer("answer-wrong-base")},
+		{name: "empty body", server: keylessAnswerServer("")},
+		{name: "null", server: keylessAnswerServer("null")},
+		{name: "empty object", server: keylessAnswerServer("{}")},
+		{name: "empty container", server: keylessAnswerServer(`{"MediaContainer":{}}`)},
+		{name: "no rows", server: keylessAnswerServer(`{"MediaContainer":{"Metadata":[]}}`)},
+		{name: "another key", server: keylessAnswerServer(`{"MediaContainer":{"Metadata":[{"ratingKey":"43"}]}}`)},
+	}
+	for _, tt := range answers {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestClient(t, tt.server(t))
+			it, err := c.Metadata(t.Context(), "99999999")
+			if err == nil {
+				t.Fatalf("Metadata = %+v, nil error: a caller reads that as an answer", it)
+			}
+			_, isStatus := errors.AsType[*StatusError](err)
+			if !IsUnknownAnswer(err) && !errors.Is(err, ErrRouteNotServed) && !isStatus {
+				t.Errorf("err = %v (%T), want one of *UnknownAnswerError, ErrRouteNotServed, *StatusError", err, err)
+			}
+		})
+	}
+}

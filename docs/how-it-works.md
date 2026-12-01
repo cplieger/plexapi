@@ -30,7 +30,7 @@ The token grants full access to the server. On every request the client applies 
 
 - It sends the token only in the `X-Plex-Token` header, never in a query string.
 - It rejects an absolute or scheme-relative request path before it builds the request, because resolving one would point the request at another host.
-- It checks that a rating key is a number before it goes into a URL.
+- It checks that a rating key is a plain decimal number before it goes into a URL.
 - It reduces a transport error to its cause, so error text never holds a full request URL.
 
 The built-in transport also refuses every redirect, because Go forwards custom headers on a cross-origin redirect.
@@ -58,12 +58,11 @@ Watch history uses the general cap on purpose, in `WalkHistory` too. If Plex ign
 - `Sections` lists every library section. Filter by `Section.Type`, comparing with `SectionTypeMovie` or `SectionTypeShow`.
 - `SectionItems(key)` lists every item in a section, with rating keys, titles, years and GUIDs.
 - `RecentlyAdded(key, type, sinceUnix)` lists a section's items of one metadata type added since a time, newest first. Plex keeps `addedAt` when a file is upgraded, so an upgraded item does not show here. `UpdatedSince` finds it.
-- `Metadata(key)` returns one item. The same call returns a movie, show, season or episode, depending on the key. It returns `ErrNotFound` when the key no longer exists.
-- `RefreshMetadata(key)` sends `PUT /library/metadata/<key>/refresh` once, asking Plex to refresh one item's metadata. A key that is not a number returns `MetadataPath`'s error and sends nothing.
+- `Metadata(key)` returns one item. The same call returns a movie, show, season or episode, depending on the key. It returns the item only when the answer's envelope holds the key you asked for. An empty body, `null`, `{}`, an envelope with no rows and a row carrying another key are all `*UnknownAnswerError`, and so is a 404: Plex's answer never says the item is gone.
+- `RefreshMetadata(key)` sends `PUT /library/metadata/<key>/refresh` once, asking Plex to refresh one item's metadata. A malformed key returns `MetadataPath`'s error and sends nothing. A 404 is `*UnknownAnswerError`, because Plex answers a refresh of a key it does not hold exactly as it answers a route it does not serve.
 - `Children(key)` returns a show's seasons or a season's episodes. `AllLeaves(key)` returns every episode of a show.
-- `ItemExists(key)` returns true on a 200 and false on a 404. Any other failure returns an error, such as an auth error, a rate limit, a 5xx or a network error. A caller deciding whether an item is gone never mistakes an unknown answer for "gone".
 - `ItemsByGUID(guid)` returns every item matching an external ID such as `imdb://tt0903747` or `plex://episode/<hash>`. An unknown GUID returns an empty slice.
-- `ShowForEpisodeGUID(guid)` returns the rating key of the show that holds an episode. It returns `""` when nothing matches, when the matches belong to different shows, or when a match carries a malformed show key, because it refuses to guess.
+- `ShowForEpisodeGUID(guid)` returns the rating key of the show that holds an episode. It returns `""` when nothing matches, when the matches belong to different shows, or when a match carries a show key that is not a rating key, because it refuses to guess.
 - `SectionItemsPage(key, type, page)` returns one page of a section and the section's `totalSize`. A `Page` names the offset of the first row (`Start`) and the number of rows (`Size`). `type` 0 is unfiltered, as in `CountSectionItems`. `MetadataTypeMovie` (1) and `MetadataTypeEpisode` (4) select a movie section's movies and a show section's episodes.
 - `WalkSectionItems(key, type, page, wait)` reads a whole section and `UpdatedSince(key, type, sinceUnix, size, wait)` reads the items changed since a time, a few items per request. [Walking a large listing](walks.md) covers both.
 - `CountSectionItems(key, type)` returns the number of items in a section, filtered to one metadata type, or unfiltered when `type` is 0. It reads the `totalSize` field of a one-item page, because Plex leaves the total-size header empty on type-filtered queries.
@@ -74,11 +73,11 @@ Watch history uses the general cap on purpose, in `WalkHistory` too. If Plex ign
 - `History(sinceUnix)` returns watch history since a time, newest first, filtered by the server.
 - `WalkHistory(sinceUnix, page, wait)` returns an iterator over watch history since a time, oldest first, one page at a time. Plays recorded during the walk come after the read position, so earlier pages do not shift. It ends, fails and calls `wait` as [`WalkSectionItems`](walks.md#paging-by-offset) does. Each `HistoryEntry` holds the rating key, account ID, view time and history key as Plex sent them. A rating key can be empty and a missing view time reads as 0, so your code decides which rows to use. A history key longer than 512 bytes is left empty.
 - `Activities()` returns the server's running background tasks, such as a library scan or credits detection. `Progress` is a percentage, -1 when Plex cannot tell and nil when absent. `LibrarySectionID` is the section the task works on, empty for a server-wide task.
-- `UpdateStatus()` returns the server's last update check and the releases it found, with their state. It returns `ErrNotFound` when the server has no updater. Download links are left out, because Plex puts the server token in them.
+- `UpdateStatus()` returns the server's last update check and the releases it found, with their state. It returns `ErrRouteNotServed` when the server has no updater. Download links are left out, because Plex puts the server token in them.
 - `Identity()` returns the server name, machine ID, version, platform, Plex Pass status and active transcode count.
 - `Accounts()` returns the server's local accounts, the IDs history entries refer to. `AdminAccount()` returns the owner, which is always account ID 1.
 - `Providers()` returns duration and storage totals per library.
-- `StatisticsResources(timespan)` and `StatisticsBandwidth(timespan)` return CPU, memory and bandwidth samples. They need Plex Pass and return `ErrNotFound` without it, so a caller can skip them cleanly.
+- `StatisticsResources(timespan)` and `StatisticsBandwidth(timespan)` return CPU, memory and bandwidth samples. They need Plex Pass and return `ErrRouteNotServed` without it, so a caller can skip them cleanly.
 
 History, recently-added and updated-since filters write Plex's comparison with one literal, unencoded `>`, as in `viewedAt>=1700000000`. Plex ignores a doubled or URL-encoded operator and returns the full unfiltered set, so the tests pin the literal form.
 
@@ -99,12 +98,15 @@ The answer is XML, read under the 10 MB cap and checked by xmlx against fixed si
 The path builders own every endpoint path the typed calls use, the rating-key check and the literal filter operator:
 
 - `SessionsPath()`, `SectionsPath()` and `HistoryPath(sinceUnix)` return a `Path`.
+- `RawPath(path)` returns a `Path` for an endpoint no builder models.
 - `MetadataPath(key)`, `ChildrenPath(key)` and `AllLeavesPath(key)` check the key, then return a `Path`.
 - `HistoryPagePath(sinceUnix, page)` checks the page, then returns a `Path` for one page of history, oldest first.
 - `SectionItemsPath(key)`, `SectionItemsPagePath(key, type, page)` and `RecentlyAddedPath(key, type, sinceUnix)` check their arguments, then return a `ListPath`.
-- `UpdatedSincePath(key, type, sinceUnix)` returns the `ListPath` of a section's items updated at or after a time, oldest change first. It refuses a key that is not a number, a type other than `MetadataTypeMovie` or `MetadataTypeEpisode`, and a negative time.
+- `UpdatedSincePath(key, type, sinceUnix)` returns the `ListPath` of a section's items updated at or after a time, oldest change first. It refuses a malformed key, a type other than `MetadataTypeMovie` or `MetadataTypeEpisode`, and a negative time.
 
 A `Path` decodes under the general cap and a `ListPath` under the list cap. `FetchMetadata[T]` and `FetchDirectory[T]` accept a `Path`, and `FetchMetadataList[T]` accepts only a `ListPath`, so using the wrong cap is a compile error. They decode the response into your own type `T` over the same transport. Use them when your tool has its own data model, instead of building paths by hand.
+
+Each value also carries what its path addresses, so a 404 for it reads the same way whichever call sent it. A path from a builder that validated a rating key, which is every `ListPath` and `MetadataPath`, `ChildrenPath` and `AllLeavesPath`, answers `*UnknownAnswerError`. A path from `RawPath`, from the other builders and from `Get` answers `ErrRouteNotServed`. Checking that a decoded row holds the key you asked for stays yours, because `T` is your type; classifying the 404 does not.
 
 The three are generic methods, which Go 1.27 added, and Go does not allow a generic method in an interface. If you mock the client, wrap them in non-generic methods of your own.
 
@@ -118,16 +120,21 @@ The three are generic methods, which Go 1.27 added, and Go does not allow a gene
 - `FlexBool` reads a flag Plex sends as `true`/`false`, `0`/`1` or the same values quoted. Any other value reads as false with `Valid()` false, and never fails the decode, because one malformed session field would otherwise lose the whole answer. It only decodes, so encoding one writes `{}`.
 - `Item.AddedAt` and `Item.UpdatedAt` are Unix seconds, 0 when Plex leaves them out. An upgraded file keeps its `AddedAt` and moves its `UpdatedAt`.
 - Fields that can be missing are pointers that stay nil when Plex leaves them out: `Item.LastViewedAt` and `Item.ViewCount`, `Part.Size`, `Section.ScannedAt`, and the `TranscodeHwRequested` and `TranscodeHwFullPipeline` flags on `TranscodeSession`. A part with no size is never read as a zero-byte file. `LastViewedAt` and `ViewCount` are the watch state of the account whose token made the request.
-- `RatingKey` is an item or section key, checked to be a number.
+- `RatingKey` is an item or section key, checked to be a decimal from 1 to the int64 maximum, with no sign and no leading zero.
 - `Page` selects one page of a paged listing. `Start` is the offset of the first row and `Size` the number of rows, more than 0.
 - `Media`, `Part` and `Stream` are an item's media files, their parts and their audio, video and subtitle tracks. `Part.File` is the file's path as the server sees it, and two episodes stored in one file share it. `Stream.Key` is `/library/streams/<id>` for a subtitle Plex read from a sidecar file and empty for a track inside the media file. Plex gives no sidecar's path.
 - `Section`, `ServerIdentity`, `Account`, `SharedServer` and the statistics types match their calls above.
 
-Every `id` on `Media`, `Part` and `Stream` is a `FlexInt`, because `/status/sessions` sends those IDs quoted while the library endpoints send them bare. Convert with `int(part.ID)` to build a `StreamSelection`. The test fixtures for those shapes were checked against Plex Media Server 1.43.3.
+Every `id` on `Media`, `Part` and `Stream` is a `FlexInt`, because `/status/sessions` sends those IDs quoted while the library endpoints send them bare. Convert with `int(part.ID)` to build a `StreamSelection`. `testdata/README.md` names the server version each recorded answer came from.
 
 ## Errors
 
-- `ErrNotFound` is returned when the server answers 404. `IsNotFound(err)` matches it. The plex.tv client returns a `*StatusError` for a 404 instead.
-- `*StatusError` carries `Method`, `Path`, `Status` and `Code` for any other non-200 answer, after retries run out. `IsTransient()` reports the statuses the GET retry rule above retries, and `httpclient.IsTransient` gives the same verdict for an error that wraps it.
+On a read that names a rating key, plexapi reports the item absent only when Plex said so, and Plex never says so. A missing item, an unserved route and a refresh of a missing key come back from the server as the same 404, with the same `X-Plex-Protocol: 1.0` header and the same 85-byte body, byte for byte, and that answer names no server, so another Plex server behind a wrong base URL writes it too. `testdata/answers/` holds the recordings. So no error below means "this item is gone", and a caller that decides a key is stale reads that from a complete listing walk, `WalkSectionItems`, never from one answer. A GUID search (`ItemsByGUID`, `ShowForEpisodeGUID`) is not a by-key read: it returns the matches Plex listed, and no match is a search result, never a verdict that an item is gone.
+
+A credential fault is not one of those answers. Plex answers the existence question first: a key the server holds answers 401 without a usable token, and a key it does not hold answers 404 whatever token you send, including none. The recordings pin both.
+
+- `*UnknownAnswerError` is returned when a call addressing one rating key gets an answer that says nothing about that key: a 404 from Plex, or a 200 whose envelope does not hold the key you asked for. It carries `Method`, `Path` and `Code`, 404 or 200. `IsUnknownAnswer(err)` matches it, and `IsTransient()` reports true, because the question can be asked again. The message for the 404 says what that answer does mean, that this server does not hold the key, and that a base URL pointing at another Plex server or a path a proxy rewrote answers the same way; the message for the 200 says only that the key was missing from the envelope.
+- `ErrRouteNotServed` is returned when Plex answers 404 for a call that addresses no rating key, and does not tell its two causes apart: a route this server does not serve, such as a Plex Pass statistics endpoint on a server without Plex Pass; or an object the path names that the server does not hold, which is what a 404 for a stream write (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`) on an unknown media part carries. A missing or wrong token is a 401, so code that degrades on this error does not swallow a credential fault. It comes back wrapped with the method and path, so `errors.Is(err, plexapi.ErrRouteNotServed)` matches it. `Get` and a `RawPath` are route calls; `FetchMetadata`, `FetchMetadataList` and `FetchDirectory` are route calls only when the path you pass them came from no key-validating builder, the zero `Path` and `ListPath` included.
+- `*StatusError` carries `Method`, `Path`, `Status` and `Code` for every other non-200 answer, after retries run out, for the 401 a missing or wrong token gets, and for a 404 that carries no `X-Plex-Protocol` header: something that is not your Plex server answered that one. `IsTransient()` reports the statuses the GET retry rule above retries, and `httpclient.IsTransient` gives the same verdict for an error that wraps it. The plex.tv client returns a `*StatusError` for a 404 too.
 - `*ResponseTooLargeError` carries `Path` and `Limit` for a body over its cap.
-- `IsConfigError(err)` reports a 4xx answer other than 408 and 429. That is a configuration or authorization problem that will not fix itself. A false result does not mean the error is transient. `ErrNotFound`, `*ResponseTooLargeError` and a rejected rating key also fail again on a retry.
+- `IsConfigError(err)` reports a 4xx answer other than 408 and 429, the 401 of a missing or wrong token and a 404 without the header included. That is a configuration or authorization problem that will not fix itself. A false result does not mean the error is transient. `ErrRouteNotServed`, `*ResponseTooLargeError` and a rejected rating key also fail again on a retry.

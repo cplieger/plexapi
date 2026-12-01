@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -312,11 +313,48 @@ func (c *Client) resolvePath(path string) (string, error) {
 	return c.baseURL.ResolveReference(ref).String(), nil
 }
 
+// plexProtocolHeader is the header Plex Media Server sets on every answer it
+// writes, 404s included, direct and behind Caddy, the one proxy a capture
+// covers (testdata/answers/answer-proxy-route-missing.json, which HTTP/2
+// delivered lowercased; net/http canonicalises a response's header names, so
+// either form matches). Its absence on a 404 means something other than Plex
+// answered. An intermediary that strips it on error responses, which no capture
+// covers, therefore turns every Plex 404 into a *StatusError with code 404 and
+// IsConfigError true: a configuration fault, never absence.
+const plexProtocolHeader = "X-Plex-Protocol"
+
+// callKind says what a request addressed, which decides what its 404 may mean.
+// A Path or ListPath a key-validating builder produced (MetadataPath,
+// SectionItemsPath and the others in paths.go) carries callByKey; RawPath,
+// every other builder and Client.Get carry callRoute, which is the zero value,
+// so a descriptor no builder produced addresses no key and its 404 can never
+// report an item absent.
+type callKind int
+
+const (
+	callRoute callKind = iota
+	callByKey
+)
+
+// notFoundError classifies a 404 for the call that got it. The marker decides by
+// presence alone and its value is never read, so a 404 carrying a value no
+// recording covers stays classified by the call.
+func notFoundError(kind callKind, method, path, status string, h http.Header) error {
+	if h.Get(plexProtocolHeader) == "" {
+		return &StatusError{Method: method, Path: path, Status: status, Code: http.StatusNotFound}
+	}
+	if kind == callByKey {
+		return &UnknownAnswerError{Method: method, Path: path, Code: http.StatusNotFound}
+	}
+	return fmt.Errorf("plex %s %s: %w", method, path, ErrRouteNotServed)
+}
+
 // do issues one authenticated request and decodes the JSON body into
-// result (skipped when result is nil or the body is empty). 404 maps to
-// ErrNotFound, other non-200s to *StatusError; bodies are capped at
-// maxBytes with the overflow reported as *ResponseTooLargeError.
-func (c *Client) do(ctx context.Context, method, path string, maxBytes int64, result any) error {
+// result (skipped when result is nil or the body is empty). A 404 is
+// classified by notFoundError against the call kind, other non-200s map to
+// *StatusError; bodies are capped at maxBytes with the overflow reported as
+// *ResponseTooLargeError.
+func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	ctx, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -340,7 +378,7 @@ func (c *Client) do(ctx context.Context, method, path string, maxBytes int64, re
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		httpclient.DrainClose(resp.Body)
-		return ErrNotFound
+		return notFoundError(kind, method, path, resp.Status, resp.Header)
 	case resp.StatusCode != http.StatusOK:
 		httpclient.DrainClose(resp.Body)
 		return &StatusError{Method: method, Path: path, Status: resp.Status, Code: resp.StatusCode}
@@ -360,7 +398,14 @@ func (c *Client) do(ctx context.Context, method, path string, maxBytes int64, re
 // endpoints answer 200 with no payload. Trailing non-whitespace after the
 // JSON value stays an error, matching json.Unmarshal's contract.
 func (c *Client) decodeBody(method, path string, body io.Reader, maxBytes int64, result any) error {
-	cr := &countingReader{r: io.LimitReader(body, maxBytes+1)}
+	// The probe reads one byte past the cap to detect an over-cap body. At the
+	// int64 maximum there is no next byte to ask for, and maxBytes+1 would wrap
+	// negative, which io.LimitReader reads as "no bytes at all".
+	limit := maxBytes
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	cr := &countingReader{r: io.LimitReader(body, limit)}
 	dec := json.NewDecoder(cr)
 	decErr := dec.Decode(result)
 
@@ -425,42 +470,45 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 // Get fetches a server-relative path and decodes the JSON response into
 // result. It is the escape hatch for endpoints without a typed method; the
 // same hardening (path guard, redirect refusal, retries, body cap) applies.
+// A 404 Plex wrote is ErrRouteNotServed: the library cannot know whether the
+// caller's path addresses one item, so the caller owns the keyed-answer
+// check.
 func (c *Client) Get(ctx context.Context, path string, result any) error {
-	return c.do(ctx, http.MethodGet, path, c.maxBody, result)
+	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
 }
 
 // put issues a PUT (no body) and discards the response. Never retried.
-func (c *Client) put(ctx context.Context, path string) error {
-	return c.do(ctx, http.MethodPut, path, c.maxBody, nil)
+func (c *Client) put(ctx context.Context, path string, kind callKind) error {
+	return c.do(ctx, http.MethodPut, path, kind, c.maxBody, nil)
 }
 
 // FetchMetadata fetches a general-cap endpoint and decodes the
 // {"MediaContainer":{"Metadata":[...]}} envelope into the caller-owned item
-// type T. Compose it with the path builders (HistoryPath, MetadataPath,
-// ...); use FetchMetadataList for the ListPath builders (SectionItemsPath,
-// RecentlyAddedPath).
+// type T; FetchMetadataList takes the ListPath builders. The path's builder
+// classifies a 404: one that validated a rating key gives *UnknownAnswerError,
+// RawPath and the rest give ErrRouteNotServed. Checking that a row holds the
+// asked key stays the caller's, since T is the caller's type.
 //
-// A generic METHOD (Go 1.27): the type parameter is the caller's item type,
-// so a consumer that wants to mock this surface wraps it in a non-generic
-// method of its own (see plex-language-sync's internal/plex adapter).
+// A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {
-	return fetchMetadata[T](ctx, c, string(path), c.maxBody)
+	return fetchMetadata[T](ctx, c, path.path, path.kind, c.maxBody)
 }
 
 // FetchMetadataList is FetchMetadata under the large-listing read cap
-// (WithMaxListBodyBytes). It accepts only ListPath.
+// (WithMaxListBodyBytes). It accepts only ListPath, every one of which a
+// key-validating builder produced, so a 404 for one is *UnknownAnswerError.
 func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([]T, error) {
-	return fetchMetadata[T](ctx, c, string(path), c.maxListBody)
+	return fetchMetadata[T](ctx, c, path.path, path.kind, c.maxListBody)
 }
 
 // FetchDirectory fetches a general-cap endpoint and decodes the
 // {"MediaContainer":{"Directory":[...]}} envelope (library sections) into
-// the caller-owned type T.
+// the caller-owned type T. A 404 classifies as on FetchMetadata.
 func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, error) {
 	var resp MC[struct {
 		Directory []T `json:"Directory"`
 	}]
-	if err := c.do(ctx, http.MethodGet, string(path), c.maxBody, &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, path.path, path.kind, c.maxBody, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.Directory, nil
@@ -468,11 +516,11 @@ func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, err
 
 // fetchMetadata is the cap-parameterized core behind FetchMetadata and
 // FetchMetadataList.
-func fetchMetadata[T any](ctx context.Context, c *Client, path string, maxBytes int64) ([]T, error) {
+func fetchMetadata[T any](ctx context.Context, c *Client, path string, kind callKind, maxBytes int64) ([]T, error) {
 	var resp MC[struct {
 		Metadata []T `json:"Metadata"`
 	}]
-	if err := c.do(ctx, http.MethodGet, path, maxBytes, &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, kind, maxBytes, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.Metadata, nil

@@ -128,19 +128,28 @@ func TestFlexBoolReuseResets(t *testing.T) {
 
 func TestRatingKeyValidate(t *testing.T) {
 	tests := []struct {
+		name    string
 		key     RatingKey
 		wantErr bool
 	}{
-		{key: "123"},
-		{key: "0"},
-		{key: "-1"}, // numeric; Plex never issues it but Atoi accepts
-		{key: "", wantErr: true},
-		{key: "abc", wantErr: true},
-		{key: "12/../etc", wantErr: true},
-		{key: "12 34", wantErr: true},
+		{name: "decimal", key: "123"},
+		{name: "one", key: "1"},
+		{name: "int64 max", key: "9223372036854775807"},
+		{name: "empty", key: "", wantErr: true},
+		{name: "zero", key: "0", wantErr: true},
+		{name: "leading zero", key: "007", wantErr: true},
+		{name: "signed plus", key: "+7", wantErr: true},
+		{name: "signed minus", key: "-7", wantErr: true},
+		{name: "trailing space", key: "7 ", wantErr: true},
+		{name: "decimal point", key: "7.0", wantErr: true},
+		{name: "arabic-indic digit", key: "٧", wantErr: true},
+		{name: "letters", key: "abc", wantErr: true},
+		{name: "path traversal", key: "12/../etc", wantErr: true},
+		{name: "embedded space", key: "12 34", wantErr: true},
+		{name: "past int64 max", key: "9223372036854775808", wantErr: true},
 	}
 	for _, tt := range tests {
-		t.Run(string(tt.key), func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			if err := tt.key.Validate(); (err != nil) != tt.wantErr {
 				t.Errorf("Validate(%q) = %v, wantErr %v", tt.key, err, tt.wantErr)
 			}

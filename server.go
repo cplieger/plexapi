@@ -65,7 +65,7 @@ func (c *Client) Providers(ctx context.Context) (*MediaProviders, error) {
 
 // StatisticsResources returns host CPU/memory samples from the Plex Pass
 // endpoint /statistics/resources over the trailing timespan bucket. The
-// endpoint 404s (ErrNotFound) without Plex Pass; callers degrade
+// endpoint 404s (ErrRouteNotServed) without Plex Pass; callers degrade
 // gracefully.
 func (c *Client) StatisticsResources(ctx context.Context, timespan int) ([]StatisticsResource, error) {
 	var resp MC[struct {
@@ -78,7 +78,7 @@ func (c *Client) StatisticsResources(ctx context.Context, timespan int) ([]Stati
 }
 
 // StatisticsBandwidth returns bandwidth samples from the Plex Pass endpoint
-// /statistics/bandwidth. 404s (ErrNotFound) without Plex Pass.
+// /statistics/bandwidth. 404s (ErrRouteNotServed) without Plex Pass.
 func (c *Client) StatisticsBandwidth(ctx context.Context, timespan int) ([]StatisticsBandwidth, error) {
 	var resp MC[struct {
 		StatisticsBandwidth []StatisticsBandwidth `json:"StatisticsBandwidth"`
@@ -146,7 +146,7 @@ func contextSectionID(raw json.RawMessage) string {
 }
 
 // UpdateStatus returns the server's update check (GET /updater/status).
-// ErrNotFound when the server does not expose the updater.
+// ErrRouteNotServed when the server does not expose the updater.
 func (c *Client) UpdateStatus(ctx context.Context) (*UpdateStatus, error) {
 	var resp MC[UpdateStatus]
 	if err := c.Get(ctx, "/updater/status", &resp); err != nil {
