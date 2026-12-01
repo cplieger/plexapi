@@ -41,6 +41,14 @@
 // the same body, naming no server. Decide that a key is gone from a complete
 // listing walk ([Client.WalkSectionItems]), never from one answer.
 //
+// A walk reports what a section listed, and cannot say which server answered
+// or whether the section was mounted: no listing answer carries the server's
+// identity, so another Plex server behind a wrong base URL walks its own
+// section, and a section whose storage is unmounted lists zero rows with a 200,
+// ending the walk with no error. Pin the server with [Client.Identity]'s
+// MachineIdentifier, and read a section that walks empty, or far shorter than
+// before, as a fault to investigate rather than as items that went away.
+//
 // # Wire model
 //
 // [MC] is Plex's MediaContainer envelope, [Item] the polymorphic metadata item

@@ -25,7 +25,12 @@ Steps:
 - `IsNotFound` is deleted. Match `IsUnknownAnswer`, `errors.Is(err, ErrRouteNotServed)` or
   `IsConfigError`, whichever the call site means.
 - `ItemExists` is deleted. No Plex answer proves a key is gone, so decide absence from a complete
-  listing walk with `WalkSectionItems`.
+  listing walk with `WalkSectionItems`. The walk is evidence, not proof: it reports what the section
+  listed, and no listing answer carries the server's identity, so another Plex server behind a wrong
+  base URL walks its own section, and a section whose storage is unmounted lists zero rows with a 200
+  and ends the walk with no error. Pin the server with `Identity`'s `machineIdentifier`, and read a
+  section that walks empty, or far shorter than before, as a fault to investigate rather than as
+  items that went away.
 - A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
 - A route or feature 404 from Plex is `ErrRouteNotServed`, wrapped with the method and path. A Plex
@@ -50,3 +55,7 @@ Steps:
   answers with an empty slice and a nil error, which is no evidence that the item is absent. A
   caller that turned an empty row set into its own absence sentinel is making the inference this
   release removed from the library.
+- `Client.ShowForEpisodeGUID` refuses an answer it will not read. A match whose
+  `grandparentRatingKey` is not a canonical rating key returns an error, where it previously
+  answered `("", nil)` like "the GUID matched nothing". It still answers `("", nil)` for no match
+  and for matches that disagree on their show.

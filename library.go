@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"net/http"
 	"net/url"
@@ -167,8 +168,10 @@ func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 // ShowForEpisodeGUID resolves an episode GUID to the rating key of the show
 // currently containing it. Returns ("", nil) when the GUID matches nothing
 // or when matches disagree on their show (an ambiguous GUID that must not
-// drive a decision); a non-nil error means the lookup could not be
-// completed.
+// drive a decision). A match whose grandparentRatingKey is not a canonical
+// rating key is refused with an error, because the library will not guess
+// which show such an answer named. A non-nil error means the lookup could not
+// be completed; no outcome of this call means a show is gone.
 func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (string, error) {
 	items, err := c.ItemsByGUID(ctx, episodeGUID)
 	if err != nil {
@@ -178,7 +181,8 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 	for i := range items {
 		gp := items[i].GrandparentRatingKey
 		if err := RatingKey(gp).Validate(); err != nil {
-			return "", nil // malformed grandparent: refuse to guess
+			return "", fmt.Errorf("plex %s %s: answer's grandparentRatingKey: %w",
+				http.MethodGet, "/library/all", err)
 		}
 		switch {
 		case show == "":

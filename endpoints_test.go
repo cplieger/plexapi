@@ -308,8 +308,6 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"9"}]}}`},
 		{name: "ambiguous yields empty", want: "", body: `{"MediaContainer":{"Metadata":[
 			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"8"}]}}`},
-		{name: "malformed grandparent yields empty", want: "", body: `{"MediaContainer":{"Metadata":[
-			{"grandparentRatingKey":"nope"}]}}`},
 		{name: "no matches yields empty", want: "", body: `{"MediaContainer":{"Metadata":[]}}`},
 	}
 	for _, tt := range tests {
@@ -324,6 +322,22 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			}
 			if !strings.Contains((*seen)[0], "guid=plex%3A%2F%2Fepisode%2Fabc") {
 				t.Errorf("request = %q, want encoded guid param", (*seen)[0])
+			}
+		})
+	}
+	for _, gp := range []string{"nope", "0", "007", "-7", "9223372036854775808"} {
+		t.Run("refused grandparent "+gp, func(t *testing.T) {
+			body := `{"MediaContainer":{"Metadata":[{"grandparentRatingKey":"` + gp + `"}]}}`
+			srv, _ := fixtureServer(t, map[string]string{"/library/all": body})
+			got, err := newTestClient(t, srv).ShowForEpisodeGUID(t.Context(), "plex://episode/abc")
+			if err == nil {
+				t.Fatalf("show = %q, want an error for a key the library will not read", got)
+			}
+			if got != "" {
+				t.Errorf("show = %q with an error, want %q", got, "")
+			}
+			if !strings.Contains(err.Error(), "grandparentRatingKey") || !strings.Contains(err.Error(), gp) {
+				t.Errorf("err = %q, want it to name grandparentRatingKey and %q", err, gp)
 			}
 		})
 	}
