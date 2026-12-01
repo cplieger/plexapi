@@ -27,14 +27,19 @@ type StreamSelection struct {
 // REQUESTING TOKEN's user, and a library read returns the reading token's own
 // selection. Selecting for another user requires that user's token — use
 // ForToken. Mutations are applied at most once (never retried).
+//
+// A 404 Plex wrote is *UnknownAnswerError: the path names a media part, so the
+// answer says this server does not hold that part, the write did not happen,
+// and nothing about the part being gone. It is not [ErrRouteNotServed], so a
+// caller degrading on an unserved route does not swallow a failed write.
 func (c *Client) SetAudioStream(ctx context.Context, sel StreamSelection) error {
-	return c.put(ctx, fmt.Sprintf("/library/parts/%d?audioStreamID=%d&allParts=1", sel.PartID, sel.StreamID), callRoute)
+	return c.put(ctx, fmt.Sprintf("/library/parts/%d?audioStreamID=%d&allParts=1", sel.PartID, sel.StreamID), callByObject)
 }
 
 // SetSubtitleStream selects the subtitle stream for a media part. Same
-// user-scoping contract as SetAudioStream.
+// user-scoping and 404 contract as SetAudioStream.
 func (c *Client) SetSubtitleStream(ctx context.Context, sel StreamSelection) error {
-	return c.put(ctx, fmt.Sprintf("/library/parts/%d?subtitleStreamID=%d&allParts=1", sel.PartID, sel.StreamID), callRoute)
+	return c.put(ctx, fmt.Sprintf("/library/parts/%d?subtitleStreamID=%d&allParts=1", sel.PartID, sel.StreamID), callByObject)
 }
 
 // DisableSubtitles turns subtitles off for a media part (stream ID 0).

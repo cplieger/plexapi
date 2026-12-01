@@ -12,9 +12,9 @@ The error surface after this release:
 
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
-| 404 with `X-Plex-Protocol`, on a call that validated a rating key | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient | this server does not hold that key, which is not the same as the item or section the key names being gone |
+| 404 with `X-Plex-Protocol`, on a call whose path names an object (a validated rating key, or a stream write's media part) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient | this server does not hold what the request named, which is not the same as that item, section or media part being gone |
 | 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
-| 404 with `X-Plex-Protocol`, on any other call | `ErrRouteNotServed`, wrapped with the method and path | a route this server does not serve, or an object the path names that it does not hold; neither is the object being gone, because the answer names no server |
+| 404 with `X-Plex-Protocol`, on a call whose path names no object | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
 | 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered |
 
@@ -34,11 +34,16 @@ Steps:
 - A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
 - A route or feature 404 from Plex is `ErrRouteNotServed`, wrapped with the method and path. A Plex
-  Pass-gated statistics endpoint on a server without Plex Pass, a server with no updater, a 404 on
-  the server-identity call (`Identity`, which reads `/`) and a stream write against a part the
-  server does not hold all match it. A
+  Pass-gated statistics endpoint on a server without Plex Pass, a server with no updater and a 404
+  on the server-identity call (`Identity`, which reads `/`) match it. A
   missing or wrong token does not: that is a 401, so degrading on `ErrRouteNotServed` does not
-  swallow a credential fault.
+  swallow a credential fault. Nor does a call whose path names an object: that answers
+  `*UnknownAnswerError`, so a degradation arm cannot swallow a failed read or write.
+- A stream write's 404 (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`) is
+  `*UnknownAnswerError` with code 404, not `ErrRouteNotServed`. The path names a media part, so the
+  answer means this server does not hold that part and the write did not happen; it is not evidence
+  that the part is gone, and code that degraded quietly on these writes now has to report the
+  failed write.
 - `Path` and `ListPath` are no longer string types. Build one with a path builder, or with
   `RawPath("/x")` for an endpoint no builder models; `plexapi.Path("/x")` no longer compiles, and
   `string(path)` becomes `path.String()`.
@@ -60,7 +65,8 @@ Steps:
   `*UnknownAnswerError`, which `IsTransient` reports true. A hand-built
   `RawPath("/library/metadata/" + key)` still works and still owns its own key check, and its 404
   is `ErrRouteNotServed` with `IsTransient` false, since `RawPath` tells the library nothing about
-  what the path addresses. Neither error is absence: both name no server, so another Plex server
+  what the path names. A keyless 200 from `FetchMetadataByKey` is not transient, because Plex
+  answered completely and the identical request decodes the identical rows. Neither error is absence: both name no server, so another Plex server
   behind a wrong base URL, or a path a proxy rewrote, answers such a read the same way, and a
   caller that reads either as "the item is gone" has rebuilt the eviction this release removes.
 - `Client.Metadata` returns the item only when the answer holds the asked rating key, so an empty

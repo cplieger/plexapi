@@ -15,10 +15,10 @@ import (
 // the read cap; Go's url.Parse keeps the literal form.
 
 // Path is a server-relative endpoint path whose response decodes under the
-// general read cap (WithMaxBodyBytes). It carries what the path addresses, so a
+// general read cap (WithMaxBodyBytes). It carries what the path names, so a
 // 404 for a path a key-validating builder produced is *UnknownAnswerError and a
 // 404 for any other is ErrRouteNotServed. RawPath builds one for an endpoint no
-// builder models, and the zero value addresses nothing, so its 404 is
+// builder models, and the zero value names nothing, so its 404 is
 // ErrRouteNotServed too.
 type Path struct {
 	path string
@@ -27,8 +27,8 @@ type Path struct {
 
 // RawPath returns a Path for an endpoint no builder models. A 404 for it is
 // ErrRouteNotServed, never an unknown answer: the library cannot know whether a
-// hand-built path addresses one item, and a caller reading that 404 as absence
-// is what rewrites live data.
+// hand-built path names one item, and a caller reading that 404 as absence is
+// what rewrites live data.
 func RawPath(path string) Path { return Path{path: path, kind: callRoute} }
 
 // String returns the server-relative path.
@@ -38,8 +38,8 @@ func (p Path) String() string { return p.path }
 // decodes under the large-listing read cap (WithMaxListBodyBytes).
 // Produced by the listing builders (SectionItemsPath, SectionItemsPagePath,
 // RecentlyAddedPath, UpdatedSincePath), each of which validates a section key,
-// so a 404 for one is an unknown answer; the zero value addresses nothing, so
-// its 404 is ErrRouteNotServed. Client.FetchMetadataList accepts only this
+// so a 404 for one is an unknown answer; the zero value names nothing, so its
+// 404 is ErrRouteNotServed. Client.FetchMetadataList accepts only this
 // type.
 type ListPath struct {
 	path string
@@ -75,7 +75,7 @@ func SectionItemsPath(section RatingKey) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
 	}
-	return ListPath{path: "/library/sections/" + section.String() + "/all", kind: callByKey}, nil
+	return ListPath{path: "/library/sections/" + section.String() + "/all", kind: callByObject}, nil
 }
 
 // RecentlyAddedPath returns a section's listing path filtered server-side
@@ -89,7 +89,7 @@ func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (Li
 	return ListPath{
 		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc&addedAt>=%d",
 			section.String(), metadataType, sinceUnix),
-		kind: callByKey,
+		kind: callByObject,
 	}, nil
 }
 
@@ -114,7 +114,7 @@ func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) List
 	return ListPath{
 		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d",
 			section.String(), metadataType, sinceUnix),
-		kind: callByKey,
+		kind: callByObject,
 	}
 }
 
@@ -136,7 +136,7 @@ func metadataPath(key RatingKey) (Path, error) {
 	if err := key.Validate(); err != nil {
 		return Path{}, err
 	}
-	return Path{path: "/library/metadata/" + key.String(), kind: callByKey}, nil
+	return Path{path: "/library/metadata/" + key.String(), kind: callByObject}, nil
 }
 
 // ChildrenPath returns the direct-children endpoint path for an item (a
@@ -145,7 +145,7 @@ func ChildrenPath(key RatingKey) (Path, error) {
 	if err := key.Validate(); err != nil {
 		return Path{}, err
 	}
-	return Path{path: "/library/metadata/" + key.String() + "/children", kind: callByKey}, nil
+	return Path{path: "/library/metadata/" + key.String() + "/children", kind: callByObject}, nil
 }
 
 // AllLeavesPath returns the leaf-descendants endpoint path for an item
@@ -154,7 +154,7 @@ func AllLeavesPath(key RatingKey) (Path, error) {
 	if err := key.Validate(); err != nil {
 		return Path{}, err
 	}
-	return Path{path: "/library/metadata/" + key.String() + "/allLeaves", kind: callByKey}, nil
+	return Path{path: "/library/metadata/" + key.String() + "/allLeaves", kind: callByObject}, nil
 }
 
 // Page selects an offset window of a paged listing: Start is the offset of

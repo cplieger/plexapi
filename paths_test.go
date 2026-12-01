@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"encoding/pem"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -334,6 +335,64 @@ func TestFetchCapClasses(t *testing.T) {
 	}
 	if _, err := c.FetchMetadataList[consumerItem](t.Context(), list); err != nil {
 		t.Errorf("FetchMetadataList under the raised list cap: %v", err)
+	}
+}
+
+// TestLibraryCallCapClasses pins the same split on the typed library calls: a
+// section listing reads under the list cap and every other read under the
+// general cap, so the cap a call decodes under follows its descriptor's type
+// rather than the call site.
+func TestLibraryCallCapClasses(t *testing.T) {
+	payload := `{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"1","title":"` +
+		strings.Repeat("x", 200) + `"}]}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(payload))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxBodyBytes(16), WithMaxListBodyBytes(1<<20))
+
+	listings := []struct {
+		name string
+		call func() error
+	}{
+		{name: "SectionItems", call: func() error { _, err := c.SectionItems(t.Context(), "1"); return err }},
+		{name: "RecentlyAdded", call: func() error {
+			_, err := c.RecentlyAdded(t.Context(), "1", MetadataTypeMovie, 0)
+			return err
+		}},
+		{name: "SectionItemsPage", call: func() error {
+			_, _, err := c.SectionItemsPage(t.Context(), "1", 0, Page{Size: 1})
+			return err
+		}},
+	}
+	for _, tc := range listings {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(); err != nil {
+				t.Errorf("under the raised list cap: %v", err)
+			}
+		})
+	}
+
+	general := []struct {
+		name string
+		call func() error
+	}{
+		{name: "Children", call: func() error { _, err := c.Children(t.Context(), "1"); return err }},
+		{name: "AllLeaves", call: func() error { _, err := c.AllLeaves(t.Context(), "1"); return err }},
+		{name: "CountSectionItems", call: func() error {
+			_, err := c.CountSectionItems(t.Context(), "1", 0)
+			return err
+		}},
+		{name: "Metadata", call: func() error { _, err := c.Metadata(t.Context(), "1"); return err }},
+		{name: "History", call: func() error { _, err := c.History(t.Context(), 0); return err }},
+	}
+	for _, tc := range general {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if _, ok := errors.AsType[*ResponseTooLargeError](err); !ok {
+				t.Errorf("err = %v (%T), want *ResponseTooLargeError under the tiny general cap", err, err)
+			}
+		})
 	}
 }
 

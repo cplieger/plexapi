@@ -26,7 +26,7 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 	if err != nil {
 		return nil, err
 	}
-	return fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxListBody)
+	return c.FetchMetadataList[Item](ctx, path)
 }
 
 // SectionItemsPage returns one page of a section listing (see
@@ -45,7 +45,7 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, int64, er
 		Metadata  []Item `json:"Metadata"`
 		TotalSize int64  `json:"totalSize"`
 	}]
-	if err := c.do(ctx, http.MethodGet, path.path, path.kind, c.maxListBody, &resp); err != nil {
+	if err := c.doList(ctx, path, &resp); err != nil {
 		return nil, 0, err
 	}
 	return resp.MediaContainer.Metadata, resp.MediaContainer.TotalSize, nil
@@ -75,7 +75,7 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 	if err != nil {
 		return nil, err
 	}
-	return fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxListBody)
+	return c.FetchMetadataList[Item](ctx, path)
 }
 
 // UpdatedSince walks a section's items of metadataType updated at or after
@@ -130,7 +130,7 @@ func (c *Client) Children(ctx context.Context, key RatingKey) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxBody)
+	return c.FetchMetadata[Item](ctx, path)
 }
 
 // AllLeaves returns an item's leaf descendants (every episode of a show).
@@ -142,7 +142,7 @@ func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fetchMetadata[Item](ctx, c, path.path, path.kind, c.maxBody)
+	return c.FetchMetadata[Item](ctx, path)
 }
 
 // ItemsByGUID returns every library item matching an external GUID
@@ -201,11 +201,12 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 // optionally filtered to one metadata type (metadataType > 0 adds ?type=N;
 // 0 means unfiltered). It requests a single item and reads the container's
 // totalSize body field — the X-Plex-Container-Total-Size header is used
-// nowhere because it is not populated for type-filtered queries. The count is
+// nowhere because it is not populated for type-filtered queries. One row is no
+// listing, so the answer decodes under the general cap. The count is
 // what the section listed, not what the server holds: the answer names no
 // server, and a section whose storage is unmounted counts 0 with a 200.
 func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metadataType int) (int64, error) {
-	path, err := SectionItemsPath(section)
+	listing, err := SectionItemsPath(section)
 	if err != nil {
 		return 0, err
 	}
@@ -215,11 +216,12 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	}
 	q.Set("X-Plex-Container-Start", "0")
 	q.Set("X-Plex-Container-Size", "1")
+	count := Path{path: listing.path + "?" + q.Encode(), kind: listing.kind}
 
 	var resp MC[struct {
 		TotalSize int64 `json:"totalSize"`
 	}]
-	if err := c.do(ctx, http.MethodGet, path.path+"?"+q.Encode(), path.kind, c.maxBody, &resp); err != nil {
+	if err := c.doPath(ctx, count, &resp); err != nil {
 		return 0, err
 	}
 	return resp.MediaContainer.TotalSize, nil

@@ -27,12 +27,12 @@
 //
 // # Error model
 //
-// An [UnknownAnswerError] answers a call addressing one rating key whose
-// answer said nothing about that key: a 404, or a 200 whose envelope does not
-// hold the asked key. [ErrRouteNotServed], wrapped with the method and path,
-// answers a 404 for a call addressing no rating key: a route the server does
-// not serve, or an object its path names that the server does not hold, which
-// the answer does not tell apart. A [StatusError] answers every other non-200,
+// An [UnknownAnswerError] answers a call whose path named an object whose
+// answer said nothing about it: a 404, or a 200 whose envelope does not hold
+// the asked rating key. The named object is an item, a section or, on a stream
+// write, a media part. [ErrRouteNotServed], wrapped with the method and path,
+// answers a 404 for a call whose path names no object: this server does not
+// serve that route. A [StatusError] answers every other non-200,
 // the 401 a missing or wrong token gets and a 404 no Plex server wrote (no
 // X-Plex-Protocol header), the last two of which [IsConfigError] reports. An
 // [ErrAmbiguousGUID], wrapped the same way, answers a GUID search whose
@@ -56,8 +56,8 @@
 //
 // [MC] is Plex's MediaContainer envelope, [Item] the polymorphic metadata item
 // and [FlexInt] a numeric field Plex sends as a number or a quoted string. A
-// path builder carries its endpoint's path, read cap and what the path
-// addresses, which decides whether a 404 for it is an [UnknownAnswerError] or
+// path builder carries its endpoint's path, read cap and what the path names,
+// which decides whether a 404 for it is an [UnknownAnswerError] or
 // [ErrRouteNotServed], and [Client.FetchMetadata], [Client.FetchMetadataList]
 // and [Client.FetchDirectory] decode it into a caller-owned type, with
 // [Client.FetchMetadataByKey] reading one item by key under the keyed-answer

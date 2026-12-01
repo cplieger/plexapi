@@ -39,7 +39,7 @@ func TestByKey404IsUnknownAnswer(t *testing.T) {
 	if !strings.Contains(err.Error(), "GET /library/metadata/99999999") {
 		t.Errorf("message %q does not name the call", err)
 	}
-	if !strings.Contains(err.Error(), "this server does not hold that key") {
+	if !strings.Contains(err.Error(), "this server does not hold what the request named") {
 		t.Errorf("message %q does not say what the answer means", err)
 	}
 	if !strings.Contains(err.Error(), "another Plex server") {
@@ -172,10 +172,11 @@ func TestHandBuiltSingleItemPath404IsRouteNotServed(t *testing.T) {
 	}
 }
 
-// TestUnknownAnswerNamesBothSubjects pins the message against every call that
-// names a rating key: a section listing's key names a section, so an operator
-// whose section key is wrong must not read a sentence about an item.
-func TestUnknownAnswerNamesBothSubjects(t *testing.T) {
+// TestUnknownAnswerNamesEverySubject pins the message against every call whose
+// path names an object: a section listing's key names a section and a stream
+// write names a media part, so an operator whose section key is wrong must not
+// read a sentence about an item.
+func TestUnknownAnswerNamesEverySubject(t *testing.T) {
 	srv := answerServer(t, "answer-item-missing")
 	_, err := newTestClient(t, srv).SectionItems(t.Context(), "99999999")
 	if !IsUnknownAnswer(err) {
@@ -184,8 +185,8 @@ func TestUnknownAnswerNamesBothSubjects(t *testing.T) {
 	if !strings.Contains(err.Error(), "GET /library/sections/99999999/all") {
 		t.Errorf("message %q does not name the call", err)
 	}
-	if !strings.Contains(err.Error(), "item or section") {
-		t.Errorf("message %q names only an item as the key's subject", err)
+	if !strings.Contains(err.Error(), "item, section or media part") {
+		t.Errorf("message %q does not name every subject a 404 can address", err)
 	}
 }
 
@@ -324,25 +325,51 @@ func TestCredentialFaultIsNot404(t *testing.T) {
 	})
 }
 
-// TestStreamWrite404IsRouteNotServed pins ErrRouteNotServed's second cause
-// against its recording: a stream write against a part this server does not
-// hold, which addresses no rating key and so says nothing about any item.
-func TestStreamWrite404IsRouteNotServed(t *testing.T) {
-	srv := answerServer(t, "answer-stream-write-missing")
-	err := newTestClient(t, srv).SetAudioStream(t.Context(), StreamSelection{PartID: 99999999, StreamID: 1})
-	if !errors.Is(err, ErrRouteNotServed) {
-		t.Fatalf("err = %v, want ErrRouteNotServed", err)
+// TestStreamWrite404IsUnknownAnswer pins the class of a write whose path names
+// an object, against its recording: a stream write against a part this server
+// does not hold is an unknown answer, so a caller degrading on an unserved
+// route never swallows the failed write, and nothing says the part is gone.
+func TestStreamWrite404IsUnknownAnswer(t *testing.T) {
+	writes := []struct {
+		name string
+		call func(*Client) error
+	}{
+		{name: "SetAudioStream", call: func(c *Client) error {
+			return c.SetAudioStream(t.Context(), StreamSelection{PartID: 99999999, StreamID: 1})
+		}},
+		{name: "SetSubtitleStream", call: func(c *Client) error {
+			return c.SetSubtitleStream(t.Context(), StreamSelection{PartID: 99999999, StreamID: 1})
+		}},
+		{name: "DisableSubtitles", call: func(c *Client) error {
+			return c.DisableSubtitles(t.Context(), 99999999)
+		}},
 	}
-	if !strings.Contains(err.Error(), "PUT /library/parts/99999999") {
-		t.Errorf("message %q does not name the call", err)
-	}
-	if IsUnknownAnswer(err) {
-		t.Error("a stream write addresses a media part, not a rating key")
+	for _, tc := range writes {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call(newTestClient(t, answerServer(t, "answer-stream-write-missing")))
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v, want *UnknownAnswerError", err)
+			}
+			ua, _ := errors.AsType[*UnknownAnswerError](err)
+			if ua.Code != http.StatusNotFound {
+				t.Errorf("Code = %d, want 404", ua.Code)
+			}
+			if errors.Is(err, ErrRouteNotServed) {
+				t.Error("a failed write reported as an unserved route is degraded away by an exporter's arm")
+			}
+			if !strings.Contains(err.Error(), "PUT /library/parts/99999999") {
+				t.Errorf("message %q does not name the call", err)
+			}
+			if !strings.Contains(err.Error(), "media part") {
+				t.Errorf("message %q does not name what the path named", err)
+			}
+		})
 	}
 }
 
 // TestPlexPassEndpointsDegrade pins the contract an exporter degrades on: a
-// Plex-Pass-gated or unimplemented endpoint answers ErrRouteNotServed.
+// Plex-Pass-gated or unimplemented endpoint answers ErrRouteNotServed, the
+// error's one cause now that a path naming an object answers its own class.
 func TestPlexPassEndpointsDegrade(t *testing.T) {
 	srv := answerServer(t, "answer-route-missing")
 	c := newTestClient(t, srv)
@@ -544,7 +571,7 @@ func TestEveryBuilder404Class(t *testing.T) {
 				t.Fatalf("err = %v, want ErrRouteNotServed", err)
 			}
 			if IsUnknownAnswer(err) {
-				t.Error("a path addressing no rating key says nothing about any item")
+				t.Error("a path naming no object says nothing about any item")
 			}
 		})
 	}

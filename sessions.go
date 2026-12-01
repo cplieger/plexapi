@@ -3,7 +3,6 @@ package plexapi
 import (
 	"context"
 	"iter"
-	"net/http"
 )
 
 // Sessions returns the currently playing sessions (GET /status/sessions).
@@ -31,7 +30,7 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 			TotalSize int64        `json:"totalSize"`
 		}]
 		path := historyPagePath(sinceUnix, p) // walkPages validated the page
-		if err := c.do(ctx, http.MethodGet, path.path, path.kind, c.maxBody, &resp); err != nil {
+		if err := c.doPath(ctx, path, &resp); err != nil {
 			return nil, 0, err
 		}
 		entries := make([]HistoryEntry, 0, len(resp.MediaContainer.Metadata))

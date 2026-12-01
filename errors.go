@@ -8,12 +8,13 @@ import (
 	"github.com/cplieger/go/httpclient"
 )
 
-// UnknownAnswerError is returned when Plex's answer to a call that named a
-// rating key does not say whether this server holds it: a 404, or a 200 whose
-// envelope does not hold the asked key. The key names one item or one section,
-// Path says which, and neither is reported gone. A 404 says only that this
-// server does not hold the key, and it names no server: a missing item, an
-// unserved route and a refresh of a missing key are byte-identical on the wire
+// UnknownAnswerError is returned when Plex's answer to a call whose path named
+// an object does not say whether this server holds it: a 404, or a 200 whose
+// envelope does not hold the asked rating key. The named object is an item, a
+// section or, on a stream write, a media part; Path says which, and none of
+// them is reported gone. A 404 says only that this server does not hold what
+// the request named, and it names no server: a missing item, an unserved route
+// and a refresh of a missing key are byte-identical on the wire
 // (testdata/README.md names the recordings), as is another Plex server's
 // answer behind a wrong base URL. Absence comes only from a complete walk.
 type UnknownAnswerError struct {
@@ -21,7 +22,8 @@ type UnknownAnswerError struct {
 	Method string
 	// Path is the server-relative request path.
 	Path string
-	// Code is the answer's status: 404, or 200 for an answer without the key.
+	// Code is the answer's status: 404, or 200 for a by-key read whose answer
+	// did not hold the key.
 	Code int
 }
 
@@ -32,10 +34,10 @@ func (e *UnknownAnswerError) Error() string {
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
 			"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
 	}
-	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server does not hold that key, "+
-		"which is not the same as the item or section the key names being gone: the answer names "+
-		"no server, so a base URL pointing at another Plex server, or a path a proxy rewrote, "+
-		"answers a read naming a key the same way",
+	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server does not hold what the "+
+		"request named, which is not the same as that item, section or media part being gone: "+
+		"the answer names no server, so a base URL pointing at another Plex server, or a path a "+
+		"proxy rewrote, answers the same request the same way",
 		e.Method, e.Path, e.Code)
 }
 
@@ -57,14 +59,14 @@ func IsUnknownAnswer(err error) bool {
 	return ok
 }
 
-// ErrRouteNotServed is returned when Plex answers 404 for a call that addresses
-// no rating key, and does not tell its two causes apart: an endpoint this
-// server does not serve (a Plex Pass-gated statistics endpoint), or an object
-// the path names that the server does not hold (a stream write against an
-// unknown media part; testdata/README.md records one). Neither is the object
-// being gone: the answer names no server, so another Plex server behind a wrong
-// base URL answers a hand-built by-key read the same way. A missing or wrong
-// token is a 401. Returned wrapped with method and path, so errors.Is matches it.
+// ErrRouteNotServed is returned when Plex answers 404 for a call whose path
+// names no object: this server does not serve that route, a Plex Pass-gated
+// statistics endpoint being the one a caller degrades on. A call naming an
+// object gets *UnknownAnswerError instead, so a degradation arm matching this
+// error swallows no failed read or write. It is no evidence that anything is
+// gone: the answer names no server, so another Plex server behind a wrong base
+// URL answers a hand-built by-key read the same way. A missing or wrong token
+// is a 401. Returned wrapped with method and path, so errors.Is matches it.
 var ErrRouteNotServed = errors.New("route not served by this Plex server")
 
 // ErrAmbiguousGUID is returned when one episode GUID matches library items

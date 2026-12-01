@@ -324,16 +324,18 @@ func (c *Client) resolvePath(path string) (string, error) {
 const plexProtocolHeader = "X-Plex-Protocol"
 
 // callKind says what a request addressed, which decides what its 404 may mean.
-// A Path or ListPath a key-validating builder produced (SectionItemsPath,
-// ChildrenPath and the others in paths.go) carries callByKey; RawPath,
-// every other builder and Client.Get carry callRoute, which is the zero value,
-// so a descriptor no builder produced addresses no key and its 404 can never
-// report an item absent.
+// A path that names an object the server either holds or does not carries
+// callByObject: a Path or ListPath a key-validating builder produced
+// (SectionItemsPath, ChildrenPath and the others in paths.go), and the stream
+// writes, whose path names a media part. RawPath, every other builder and
+// Client.Get carry callRoute, which is the zero value, so a descriptor no
+// builder produced names no object; a route's 404 reports an unserved route,
+// and no 404 of either kind can report an object absent.
 type callKind int
 
 const (
 	callRoute callKind = iota
-	callByKey
+	callByObject
 )
 
 // notFoundError classifies a 404 for the call that got it. The marker decides by
@@ -343,10 +345,23 @@ func notFoundError(kind callKind, method, path, status string, h http.Header) er
 	if h.Get(plexProtocolHeader) == "" {
 		return &StatusError{Method: method, Path: path, Status: status, Code: http.StatusNotFound}
 	}
-	if kind == callByKey {
+	if kind == callByObject {
 		return &UnknownAnswerError{Method: method, Path: path, Code: http.StatusNotFound}
 	}
 	return fmt.Errorf("plex %s %s: %w", method, path, ErrRouteNotServed)
+}
+
+// doPath issues the GET of a general-cap descriptor and doList that of a
+// list-cap descriptor. The two are the only places a descriptor's read cap is
+// chosen, so the rule that a Path decodes under WithMaxBodyBytes and a ListPath
+// under WithMaxListBodyBytes (docs/how-it-works.md, "Read caps") is applied
+// once rather than at each call site.
+func (c *Client) doPath(ctx context.Context, path Path, result any) error {
+	return c.do(ctx, http.MethodGet, path.path, path.kind, c.maxBody, result)
+}
+
+func (c *Client) doList(ctx context.Context, path ListPath, result any) error {
+	return c.do(ctx, http.MethodGet, path.path, path.kind, c.maxListBody, result)
 }
 
 // do issues one authenticated request and decodes the JSON body into
@@ -491,7 +506,13 @@ func (c *Client) put(ctx context.Context, path string, kind callKind) error {
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {
-	return fetchMetadata[T](ctx, c, path.path, path.kind, c.maxBody)
+	var resp MC[struct {
+		Metadata []T `json:"Metadata"`
+	}]
+	if err := c.doPath(ctx, path, &resp); err != nil {
+		return nil, err
+	}
+	return resp.MediaContainer.Metadata, nil
 }
 
 // FetchMetadataByKey reads one library item by rating key into the
@@ -510,7 +531,13 @@ func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (
 // (WithMaxListBodyBytes). It accepts only ListPath, every one of which a
 // key-validating builder produced, so a 404 for one is *UnknownAnswerError.
 func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([]T, error) {
-	return fetchMetadata[T](ctx, c, path.path, path.kind, c.maxListBody)
+	var resp MC[struct {
+		Metadata []T `json:"Metadata"`
+	}]
+	if err := c.doList(ctx, path, &resp); err != nil {
+		return nil, err
+	}
+	return resp.MediaContainer.Metadata, nil
 }
 
 // FetchDirectory fetches a general-cap endpoint and decodes the
@@ -520,22 +547,10 @@ func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, err
 	var resp MC[struct {
 		Directory []T `json:"Directory"`
 	}]
-	if err := c.do(ctx, http.MethodGet, path.path, path.kind, c.maxBody, &resp); err != nil {
+	if err := c.doPath(ctx, path, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.Directory, nil
-}
-
-// fetchMetadata is the cap-parameterized core behind FetchMetadata and
-// FetchMetadataList.
-func fetchMetadata[T any](ctx context.Context, c *Client, path string, kind callKind, maxBytes int64) ([]T, error) {
-	var resp MC[struct {
-		Metadata []T `json:"Metadata"`
-	}]
-	if err := c.do(ctx, http.MethodGet, path, kind, maxBytes, &resp); err != nil {
-		return nil, err
-	}
-	return resp.MediaContainer.Metadata, nil
 }
 
 // fetchByKey is the core behind FetchMetadataByKey and Client.Metadata: it
@@ -549,7 +564,7 @@ func fetchByKey[T any](ctx context.Context, c *Client, key RatingKey) (*T, error
 	if err != nil {
 		return nil, err
 	}
-	rows, err := fetchMetadata[json.RawMessage](ctx, c, path.path, path.kind, c.maxBody)
+	rows, err := c.FetchMetadata[json.RawMessage](ctx, path)
 	if err != nil {
 		return nil, err
 	}
