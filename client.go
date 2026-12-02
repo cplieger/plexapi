@@ -324,31 +324,34 @@ func (c *Client) resolvePath(path string) (string, error) {
 const plexProtocolHeader = "X-Plex-Protocol"
 
 // callKind says what a request addressed, which decides what its 404 may mean.
-// A path that names an object the server either holds or does not carries
-// callByObject: a Path or ListPath a key-validating builder produced
-// (SectionItemsPath, ChildrenPath and the others in paths.go), and the stream
-// writes, whose path names a media part. RawPath, every other builder and
-// Client.Get carry callRoute, which is the zero value, so a descriptor no
-// builder produced names no object; a route's 404 reports an unserved route,
-// and no 404 of either kind can report an object absent.
+// callByObject is a path naming an object the server either holds or does not:
+// one a key-validating builder produced (paths.go), and the stream writes,
+// whose path names a media part. callRoute is stamped by each builder whose
+// path names no object and by Client.Get. callUnclassified is the zero value,
+// so a descriptor nothing classified falls to the unknown answer, the only
+// class that can neither lose data nor claim a feature is unserved. No 404 of
+// any kind reports an object absent.
 type callKind int
 
 const (
-	callRoute callKind = iota
+	callUnclassified callKind = iota
+	callRoute
 	callByObject
 )
 
 // notFoundError classifies a 404 for the call that got it. The marker decides by
 // presence alone and its value is never read, so a 404 carrying a value no
-// recording covers stays classified by the call.
+// recording covers stays classified by the call. Only a stamped route call
+// reports an unserved route: everything else falls to the unknown answer rather
+// than to the class a degradation arm swallows.
 func notFoundError(kind callKind, method, path, status string, h http.Header) error {
 	if h.Get(plexProtocolHeader) == "" {
 		return &StatusError{Method: method, Path: path, Status: status, Code: http.StatusNotFound}
 	}
-	if kind == callByObject {
-		return &UnknownAnswerError{Method: method, Path: path, Code: http.StatusNotFound}
+	if kind == callRoute {
+		return fmt.Errorf("plex %s %s: %w", method, path, ErrRouteNotServed)
 	}
-	return fmt.Errorf("plex %s %s: %w", method, path, ErrRouteNotServed)
+	return &UnknownAnswerError{Method: method, Path: path, Code: http.StatusNotFound}
 }
 
 // doPath issues the GET of a general-cap descriptor and doList that of a
@@ -485,11 +488,11 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 // Get fetches a server-relative path and decodes the JSON response into
 // result. It is the escape hatch for endpoints without a typed method; the
 // same hardening (path guard, redirect refusal, retries, body cap) applies.
-// A 404 Plex wrote is ErrRouteNotServed: the library cannot know whether the
-// caller's path addresses one item, so the caller owns the keyed-answer
-// check, and a caller that degrades quietly on ErrRouteNotServed swallows
-// that 404 too. Read one object by key through [Client.Metadata] or
-// [Client.FetchMetadataByKey] instead, as [RawPath] says.
+// It sends a route call, so a 404 Plex wrote is ErrRouteNotServed and the
+// Plex Pass-gated endpoints a caller degrades on reach that arm. A path
+// naming one object is therefore the one read such an arm still swallows:
+// read by key through [Client.Metadata] or [Client.FetchMetadataByKey], which
+// own the keyed-answer check, or through [RawPath], which stays unclassified.
 func (c *Client) Get(ctx context.Context, path string, result any) error {
 	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
 }
@@ -501,10 +504,10 @@ func (c *Client) put(ctx context.Context, path string, kind callKind) error {
 
 // FetchMetadata fetches a general-cap endpoint and decodes the
 // {"MediaContainer":{"Metadata":[...]}} envelope into the caller-owned item
-// type T; FetchMetadataList takes the ListPath builders. The path's builder
-// classifies a 404: one that validated a rating key gives *UnknownAnswerError,
-// RawPath and the rest give ErrRouteNotServed. Its rows are a listing, never
-// one item's answer, which [Client.FetchMetadataByKey] reads.
+// type T; FetchMetadataList takes the ListPath builders. The path classifies a
+// 404: a key-validating builder's and an unclassified [RawPath] both give
+// *UnknownAnswerError, a route builder's gives ErrRouteNotServed. Its rows are
+// a listing, never one item's answer, which [Client.FetchMetadataByKey] reads.
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {
@@ -532,8 +535,8 @@ func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (
 // FetchMetadataList is FetchMetadata under the large-listing read cap
 // (WithMaxListBodyBytes). It accepts only ListPath, every one of which a
 // listing builder produced from a validated section key, so a 404 for one is
-// *UnknownAnswerError; the zero ListPath names nothing, so its 404 is
-// ErrRouteNotServed.
+// *UnknownAnswerError; the zero ListPath classifies nothing, so its 404 is an
+// unknown answer too.
 func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([]T, error) {
 	var resp MC[struct {
 		Metadata []T `json:"Metadata"`

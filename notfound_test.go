@@ -155,22 +155,17 @@ func TestKeyedReadIntoCallerType(t *testing.T) {
 	})
 }
 
-// TestHandBuiltSingleItemPath404IsRouteNotServed pins the escape hatch's
-// fail-closed class: RawPath tells the library nothing about what its path
-// addresses, so a 404 for a single-item path built by hand is an unserved
-// route, never an answer about the item, and the caller owns the key check it
-// took on.
-func TestHandBuiltSingleItemPath404IsRouteNotServed(t *testing.T) {
+// TestHandBuiltPathReturnsNoRowsWithItsError pins that the escape hatch's 404
+// reaches no caller as rows. Its class is pinned by
+// TestUnclassifiedDescriptor404IsUnknownAnswer.
+func TestHandBuiltPathReturnsNoRowsWithItsError(t *testing.T) {
 	rows, err := newTestClient(t, answerServer(t, "answer-item-missing")).
 		FetchMetadata[consumerItem](t.Context(), RawPath("/library/metadata/99999999"))
-	if !errors.Is(err, ErrRouteNotServed) {
-		t.Fatalf("err = %v, want ErrRouteNotServed", err)
+	if err == nil {
+		t.Fatalf("rows = %+v, nil error: a caller reads that as an answer", rows)
 	}
 	if rows != nil {
 		t.Errorf("rows = %+v with an error, want none", rows)
-	}
-	if IsUnknownAnswer(err) {
-		t.Error("a hand-built path's 404 must not read as an answer about the item it names")
 	}
 }
 
@@ -401,9 +396,56 @@ func TestStreamWrite404IsUnknownAnswer(t *testing.T) {
 	}
 }
 
+// TestWrite404IsNotTransient pins the method half of the transience verdict.
+// IsTransient is what a generic retry wrapper reads, so a write whose outcome
+// is unknown and whose effect may already have landed must not report "worth
+// another attempt"; only a read's 404 does, and re-reading the key or part is
+// what a caller does with that budget.
+func TestWrite404IsNotTransient(t *testing.T) {
+	writes := []struct {
+		name   string
+		answer string
+		call   func(*Client) error
+	}{
+		{name: "RefreshMetadata", answer: "answer-refresh-missing", call: func(c *Client) error {
+			return c.RefreshMetadata(t.Context(), "99999999")
+		}},
+		{name: "SetAudioStream", answer: "answer-stream-write-missing", call: func(c *Client) error {
+			return c.SetAudioStream(t.Context(), StreamSelection{PartID: 99999999, StreamID: 1})
+		}},
+		{name: "SetSubtitleStream", answer: "answer-stream-write-missing", call: func(c *Client) error {
+			return c.SetSubtitleStream(t.Context(), StreamSelection{PartID: 99999999, StreamID: 1})
+		}},
+		{name: "DisableSubtitles", answer: "answer-stream-write-missing", call: func(c *Client) error {
+			return c.DisableSubtitles(t.Context(), 99999999)
+		}},
+	}
+	for _, tc := range writes {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call(newTestClient(t, answerServer(t, tc.answer)))
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v, want *UnknownAnswerError", err)
+			}
+			if httpclient.IsTransient(err) {
+				t.Error("a write's 404 reported transient tells a retry wrapper to re-send a mutation whose effect may already have landed")
+			}
+		})
+	}
+
+	t.Run("a read's 404 stays transient", func(t *testing.T) {
+		_, err := newTestClient(t, answerServer(t, "answer-item-missing")).Metadata(t.Context(), "99999999")
+		if !httpclient.IsTransient(err) {
+			t.Error("a read's 404 can change: a remounted section, a finished scan or a corrected base URL answers differently")
+		}
+	})
+}
+
 // TestPlexPassEndpointsDegrade pins the contract an exporter degrades on: a
 // Plex-Pass-gated or unimplemented endpoint answers ErrRouteNotServed, the
-// error's one cause now that a path naming an object answers its own class.
+// class a degradation arm matches. A call whose path names an object, and an
+// unclassified one, answer *UnknownAnswerError instead
+// (TestUnclassifiedDescriptor404IsUnknownAnswer), so the arm swallows only a
+// path [Client.Get] or a route builder stamped as a route.
 func TestPlexPassEndpointsDegrade(t *testing.T) {
 	srv := answerServer(t, "answer-route-missing")
 	c := newTestClient(t, srv)
@@ -494,14 +536,21 @@ func TestMalformedKeySendsNothing(t *testing.T) {
 // rows for the 404 class each path carries, and
 // TestNoExportedBuilderAddressesOneItem for what each path addresses.
 type builder404Row struct {
-	name      string
-	call      func(t *testing.T, c *Client) error
-	wantByKey bool
+	name string
+	call func(t *testing.T, c *Client) error
+	// wantUnknownAnswer is the class the path's kind carries: by-key and
+	// unclassified descriptors answer *UnknownAnswerError, a stamped route
+	// answers ErrRouteNotServed.
+	wantUnknownAnswer bool
+	// answer names the recording to replay when the default, chosen from
+	// wantUnknownAnswer, would not match what the row's path addresses. The
+	// two 404 captures are byte-identical and differ only in provenance.
+	answer string
 }
 
 func builder404Rows() []builder404Row {
 	return []builder404Row{
-		{name: "RawPath", call: func(t *testing.T, c *Client) error {
+		{name: "RawPath", wantUnknownAnswer: true, answer: "answer-route-missing", call: func(t *testing.T, c *Client) error {
 			_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath("/this/route/does/not/exist"))
 			return err
 		}},
@@ -525,7 +574,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadata[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "ChildrenPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+		{name: "ChildrenPath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
 			p, err := ChildrenPath("99999999")
 			if err != nil {
 				t.Fatal(err)
@@ -533,7 +582,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchDirectory[consumerSection](t.Context(), p)
 			return err
 		}},
-		{name: "AllLeavesPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+		{name: "AllLeavesPath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
 			p, err := AllLeavesPath("99999999")
 			if err != nil {
 				t.Fatal(err)
@@ -541,7 +590,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadata[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "SectionItemsPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+		{name: "SectionItemsPath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
 			p, err := SectionItemsPath("99999999")
 			if err != nil {
 				t.Fatal(err)
@@ -549,7 +598,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "SectionItemsPagePath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+		{name: "SectionItemsPagePath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
 			p, err := SectionItemsPagePath("99999999", MetadataTypeEpisode, Page{Size: 100})
 			if err != nil {
 				t.Fatal(err)
@@ -557,7 +606,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "RecentlyAddedPath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+		{name: "RecentlyAddedPath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
 			p, err := RecentlyAddedPath("99999999", MetadataTypeEpisode, 1700000000)
 			if err != nil {
 				t.Fatal(err)
@@ -565,7 +614,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "UpdatedSincePath", wantByKey: true, call: func(t *testing.T, c *Client) error {
+		{name: "UpdatedSincePath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
 			p, err := UpdatedSincePath("99999999", MetadataTypeEpisode, 1700000000)
 			if err != nil {
 				t.Fatal(err)
@@ -579,25 +628,27 @@ func builder404Rows() []builder404Row {
 // TestEveryBuilder404Class pins the 404 class of every exported path builder:
 // the class follows the builder behind the path, never the fetcher or the
 // method that sent it. The census subtest fails when paths.go grows a builder
-// with no row, because an unpinned by-key builder is one edit away from
-// reporting its 404 as an unserved route, which is what invites a consumer to
-// read it as absence.
+// with no row, so a builder that stamps no call kind is caught: it falls to
+// the unclassified arm, and a row claiming a route then goes red.
 func TestEveryBuilder404Class(t *testing.T) {
 	rows := builder404Rows()
 
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			answer := "answer-route-missing"
-			if row.wantByKey {
-				answer = "answer-item-missing"
+			answer := row.answer
+			if answer == "" {
+				answer = "answer-route-missing"
+				if row.wantUnknownAnswer {
+					answer = "answer-item-missing"
+				}
 			}
 			err := row.call(t, newTestClient(t, answerServer(t, answer)))
-			if row.wantByKey {
+			if row.wantUnknownAnswer {
 				if !IsUnknownAnswer(err) {
 					t.Fatalf("err = %v, want *UnknownAnswerError", err)
 				}
 				if errors.Is(err, ErrRouteNotServed) {
-					t.Error("a by-key 404 reported as an unserved route invites a consumer to read it as absence")
+					t.Error("a 404 reported as an unserved route is degraded away, which invites a consumer to read it as absence")
 				}
 				return
 			}
@@ -722,16 +773,46 @@ func exportedPathBuilders(t *testing.T) []string {
 	return names
 }
 
-// TestZeroDescriptor404IsRouteNotServed pins the fail-closed reading of a
-// descriptor no builder produced: a zero Path or ListPath addresses no rating
-// key, so its 404 can never come back as an answer about an item.
-func TestZeroDescriptor404IsRouteNotServed(t *testing.T) {
-	c := newTestClient(t, answerServer(t, "answer-route-missing"))
-	if _, err := c.FetchMetadata[consumerItem](t.Context(), Path{}); !errors.Is(err, ErrRouteNotServed) {
-		t.Errorf("zero Path = %v, want ErrRouteNotServed", err)
+// TestUnclassifiedDescriptor404IsUnknownAnswer pins the call kind's fail-closed
+// zero value: a descriptor no builder classified, a hand-built RawPath or a
+// zero Path or ListPath, gets the unknown answer. That is the only class that
+// can neither be read as absence nor be swallowed by a degradation arm, so a
+// hand-built by-key read cannot reach a caller through the arm a Plex
+// Pass-gated endpoint degrades on, and a builder added without a kind cannot
+// inherit that arm.
+func TestUnclassifiedDescriptor404IsUnknownAnswer(t *testing.T) {
+	c := newTestClient(t, answerServer(t, "answer-item-missing"))
+	descriptors := []struct {
+		name string
+		call func() error
+	}{
+		{name: "RawPath naming one item", call: func() error {
+			_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath("/library/metadata/99999999"))
+			return err
+		}},
+		{name: "RawPath naming a route", call: func() error {
+			_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath("/this/route/does/not/exist"))
+			return err
+		}},
+		{name: "zero Path", call: func() error {
+			_, err := c.FetchMetadata[consumerItem](t.Context(), Path{})
+			return err
+		}},
+		{name: "zero ListPath", call: func() error {
+			_, err := c.FetchMetadataList[consumerItem](t.Context(), ListPath{})
+			return err
+		}},
 	}
-	if _, err := c.FetchMetadataList[consumerItem](t.Context(), ListPath{}); !errors.Is(err, ErrRouteNotServed) {
-		t.Errorf("zero ListPath = %v, want ErrRouteNotServed", err)
+	for _, tc := range descriptors {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v, want *UnknownAnswerError", err)
+			}
+			if errors.Is(err, ErrRouteNotServed) {
+				t.Error("an unclassified 404 on a degradation arm swallows a read meaning this server does not hold that key")
+			}
+		})
 	}
 }
 

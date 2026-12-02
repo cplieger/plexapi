@@ -12,9 +12,9 @@ The error surface after this release:
 
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
-| 404 with `X-Plex-Protocol`, on a call whose path names an object (a validated rating key, or a stream write's media part) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient | this server does not hold what the request named, which is not the same as that item, section or media part being gone |
+| 404 with `X-Plex-Protocol`, on a call whose path names an object (a validated rating key, or a stream write's media part), or on a call the library could not classify (`RawPath`, a zero descriptor) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read and not on a write | this server does not hold what the request named, which is not the same as that item, section or media part being gone |
 | 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
-| 404 with `X-Plex-Protocol`, on a call whose path names no object | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
+| 404 with `X-Plex-Protocol`, on a call the library classified as a route (`Get`, and a builder whose endpoint names no object) | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
 | 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered |
 
@@ -39,11 +39,13 @@ Steps:
   missing or wrong token does not: that is a 401, so degrading on `ErrRouteNotServed` does not
   swallow a credential fault. Nor does a modelled call whose path names an object: that answers
   `*UnknownAnswerError`, so a degradation arm cannot swallow a modelled read or write whose path
-  names an item, a section or a media part. Every other call is a route call and a degradation arm
-  does swallow its 404, the modelled ones included: `Identity`, `Accounts`, `Providers`,
+  names an item, a section or a media part. Nor does a call the library could not classify: a
+  `RawPath` and a zero descriptor answer `*UnknownAnswerError` too, so a hand-built by-key read can
+  no longer reach a degradation arm. A route call is one the library stamped as a route, and a
+  degradation arm does swallow its 404: `Identity`, `Accounts`, `Providers`,
   `UpdateStatus` and anything else through `Get`, `Sections`, `Sessions`, `History`, `WalkHistory`,
-  and the GUID search (`ItemsByGUID`, `ShowForEpisodeGUID`), which `library.go` builds with
-  `RawPath`. A hand-built `RawPath` naming one object is swallowed for the same reason, which is why
+  and the GUID search (`ItemsByGUID`, `ShowForEpisodeGUID`), whose path filters a listing and names
+  no object. A by-key path handed to `Get` is swallowed for the same reason, which is why
   a by-key read belongs on `Metadata` or `FetchMetadataByKey`. The GUID search has no keyed form to
   move to, so a consumer that degrades on `ErrRouteNotServed` cannot keep a failed search apart from
   "no match", which is where `ShowForEpisodeGUID`'s old `("", nil)` put the data-loss risk. Report
@@ -53,8 +55,9 @@ Steps:
   `*UnknownAnswerError` with code 404, not `ErrRouteNotServed`. The path names a media part, so the
   answer means this server does not hold that part and the write did not happen; it is not evidence
   that the part is gone, and code that degraded quietly on these writes now has to report the
-  failed write. Its `IsTransient` true licenses re-asking which streams the part has, not
-  re-sending the write: the library sends a PUT once per call.
+  failed write. Its `IsTransient` is false, so a generic retry wrapper does not re-send a write
+  whose outcome is unknown; re-read which streams the part has instead. `RefreshMetadata`'s 404
+  reports the same way, for the same reason.
 - `Path` and `ListPath` are no longer string types. Build one with a path builder, or with
   `RawPath("/x")` for an endpoint no builder models; `plexapi.Path("/x")` no longer compiles, and
   `string(path)` becomes `path.String()`.
@@ -73,10 +76,11 @@ Steps:
   and answer `*UnknownAnswerError` when no row does. `FetchMetadataByKey` replaces the deleted
   path builder one for one, so `FetchMetadata[T](ctx, plexapi.MetadataPath(key))` becomes
   `FetchMetadataByKey[T](ctx, key)` and returns `*T` instead of a row slice; its 404 is the by-key
-  `*UnknownAnswerError`, which `IsTransient` reports true. A hand-built
+  `*UnknownAnswerError`, which `IsTransient` reports true on a read. A hand-built
   `RawPath("/library/metadata/" + key)` still works and still owns its own key check, and its 404
-  is `ErrRouteNotServed` with `IsTransient` false, since `RawPath` tells the library nothing about
-  what the path names. A keyless 200 from `FetchMetadataByKey` is not transient, because Plex
+  is now that same `*UnknownAnswerError`: `RawPath` tells the library nothing about what the path
+  names, so the descriptor stays unclassified and fails closed onto the one class a caller can
+  neither read as absence nor degrade away. A keyless 200 from `FetchMetadataByKey` is not transient, because Plex
   answered completely and the identical request decodes the identical rows. Neither error is absence: both name no server, so another Plex server
   behind a wrong base URL, or a path a proxy rewrote, answers such a read the same way, and a
   caller that reads either as "the item is gone" has rebuilt the eviction this release removes.
@@ -103,6 +107,17 @@ Steps:
   caller acting on no match was acting on an answer it must not act on. `("", nil)` now means only
   that no match named a show, either because nothing matched or because what matched is not an
   episode, and neither error says a show is gone: every match Plex listed exists.
+- A `RawPath`, and a zero `Path` or `ListPath`, answer `*UnknownAnswerError` on a 404, not
+  `ErrRouteNotServed`. The call kind a descriptor carries has no route default: a descriptor
+  nothing classified fails closed onto the unknown answer, the only class that can neither lose data
+  nor claim a feature is unserved. If you used `RawPath` to reach a route you degrade on quietly,
+  call it through `Get`, which sends a route call.
+- A write's 404 reports `IsTransient` false. `RefreshMetadata`, `SetAudioStream`,
+  `SetSubtitleStream` and `DisableSubtitles` still answer `*UnknownAnswerError` with code 404, but
+  the flag a generic retry wrapper reads now says the request is not worth re-sending: the write
+  did not land and its outcome is unknown, and the library sends a PUT once per call. Re-read what
+  the key or part holds, with `Metadata` or a stream read, and decide from that. A read's 404 is
+  still transient.
 - `*ResponseTooLargeError` carries a `Method` beside `Path` and `Limit`, so an over-cap read names
   the call that blew the cap. A composite literal without field names
   (`&plexapi.ResponseTooLargeError{"/x", 5}`) no longer compiles; name the fields.

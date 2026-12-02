@@ -8,14 +8,14 @@ import (
 	"github.com/cplieger/go/httpclient"
 )
 
-// UnknownAnswerError is returned when Plex's answer to a call whose path named
-// an object does not say whether this server holds it: a 404, or a 200 whose
-// envelope does not hold the asked rating key. The object is an item, a section
-// or, on a stream write, a media part; Path says which, and none is reported
-// gone. A 404 says only that this server does not hold what was named, and it
-// names no server: a missing item, an unserved route, a refresh of a missing
-// key and another Plex server's answer behind a wrong base URL are identical on
-// the wire (testdata/README.md). Absence comes only from a complete walk.
+// UnknownAnswerError is returned when Plex's answer does not say whether this
+// server holds what the request named: a 404, or a 200 whose envelope lacks the
+// asked rating key. It answers a call whose path named an object (an item, a
+// section or a stream write's media part) and any call the library could not
+// classify ([RawPath], a zero descriptor). A 404 names no server, so a missing
+// item, an unserved route, a refresh of a missing key and another Plex server's
+// answer behind a wrong base URL are identical on the wire
+// (testdata/README.md). Nothing here is absence: only a complete walk is.
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string
@@ -42,15 +42,20 @@ func (e *UnknownAnswerError) Error() string {
 
 var _ httpclient.Transient = (*UnknownAnswerError)(nil)
 
-// IsTransient follows the cause, not the type. A 404 is transient: a remounted
-// section, a finished scan or a corrected base URL can change the answer, and
-// the transport never retries a 404, so a caller bounds those attempts. On a
-// write it licenses re-asking, not re-writing: the write did not land, and the
-// library sends a mutation once per call. A 200 is not transient: Plex answered
-// completely, so the identical request decodes the identical rows. Neither
-// answer is evidence of absence, nor is a false here: check which server
-// answered ([Client.Identity]) and read absence from a complete walk.
-func (e *UnknownAnswerError) IsTransient() bool { return e.Code != http.StatusOK }
+// IsTransient follows the cause and the method. A read's 404 is transient: a
+// remounted section, a finished scan or a corrected base URL can change the
+// answer, and the transport never retries a 404, so a caller bounds those
+// attempts. A write's 404 is not: the outcome is unknown, and a retry wrapper
+// acts on this verdict, so nothing may re-send the mutation; re-read the key
+// or part instead. A 200 is not either: Plex answered completely, so the
+// identical request decodes the identical rows. No answer and no false here is
+// absence: check which server answered ([Client.Identity]), then walk.
+func (e *UnknownAnswerError) IsTransient() bool {
+	if e.Code != http.StatusNotFound {
+		return false
+	}
+	return e.Method == http.MethodGet || e.Method == http.MethodHead
+}
 
 // IsUnknownAnswer reports whether err is (or wraps) an *UnknownAnswerError.
 func IsUnknownAnswer(err error) bool {
@@ -58,14 +63,14 @@ func IsUnknownAnswer(err error) bool {
 	return ok
 }
 
-// ErrRouteNotServed is returned when Plex answers 404 for a call whose path
-// names no object: this server does not serve that route, a Plex Pass-gated
-// statistics endpoint being the one a caller degrades on. A modelled call
-// naming an object answers *UnknownAnswerError instead; a hand-built [RawPath]
-// naming one is the read such a degradation arm does swallow, so read by key
-// through [Client.FetchMetadataByKey]. It is no evidence anything is gone, the
-// answer names no server, and a missing or wrong token is a 401. Returned
-// wrapped with method and path, so errors.Is matches it.
+// ErrRouteNotServed is returned when Plex answers 404 for a call the library
+// classified as a route, whose path names no object: this server does not serve
+// it, a Plex Pass-gated statistics endpoint being the one a caller degrades on.
+// A call naming an object and an unclassified one ([RawPath], a zero
+// descriptor) answer *UnknownAnswerError, so no hand-built by-key read reaches
+// a degradation arm; a by-key path handed to [Client.Get] still does, so read
+// by key through [Client.FetchMetadataByKey]. Nothing is reported gone, the
+// answer names no server, and a bad token is a 401. Wrapped, so errors.Is matches.
 var ErrRouteNotServed = errors.New("route not served by this Plex server")
 
 // ErrAmbiguousGUID is returned when one episode GUID matches library items

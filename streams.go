@@ -27,8 +27,8 @@ type StreamSelection struct {
 // REQUESTING TOKEN's user, a read returns the reading token's own selection,
 // and selecting for another user takes that user's token (ForToken). The PUT
 // is sent at most once. A 404 Plex wrote is *UnknownAnswerError, not
-// [ErrRouteNotServed]: its path names a media part, so the write did not
-// land, and transient there licenses re-asking the part, not re-writing it.
+// [ErrRouteNotServed]: its path names a media part, so the write did not land.
+// It reports not transient: the outcome is unknown, so re-ask the part.
 func (c *Client) SetAudioStream(ctx context.Context, sel StreamSelection) error {
 	return c.put(ctx, fmt.Sprintf("/library/parts/%d?audioStreamID=%d&allParts=1", sel.PartID, sel.StreamID), callByObject)
 }

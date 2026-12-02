@@ -108,13 +108,13 @@ func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 }
 
 // RefreshMetadata asks Plex to refresh one item's metadata
-// (PUT /library/metadata/{key}/refresh). The key is checked as Metadata
-// checks it before any request is built, and the PUT is sent at most once.
-// A 404 Plex wrote is *UnknownAnswerError and shows nothing about the item:
-// Plex answers a refresh of a missing key exactly as it answers an unserved
-// route. That error reports transient, which licenses re-reading the key
-// ([Client.Metadata]), not re-sending the refresh. A 404 no Plex server wrote
-// is a *StatusError IsConfigError reports.
+// (PUT /library/metadata/{key}/refresh). The key is checked as Metadata checks
+// it before any request is built, and the PUT is sent at most once. A 404 Plex
+// wrote is *UnknownAnswerError and shows nothing about the item: Plex answers a
+// refresh of a missing key exactly as an unserved route. It reports not
+// transient, since the outcome is unknown and nothing may re-send it on that
+// verdict; re-read the key ([Client.Metadata]). A 404 no Plex server wrote is a
+// *StatusError IsConfigError reports.
 func (c *Client) RefreshMetadata(ctx context.Context, key RatingKey) error {
 	path, err := metadataPath(key)
 	if err != nil {
@@ -154,12 +154,13 @@ func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
 		return nil, nil
 	}
-	return c.FetchMetadata[Item](ctx, RawPath(itemsByGUIDPath(guid)))
+	return c.FetchMetadata[Item](ctx, Path{path: itemsByGUIDPath(guid), kind: callRoute})
 }
 
 // itemsByGUIDPath is the GUID search's path. ShowForEpisodeGUID builds it too,
 // so its errors name the search that got the answer rather than the bare
-// endpoint every GUID shares.
+// endpoint every GUID shares. The path filters a listing and names no object,
+// so the search sends a route call.
 func itemsByGUIDPath(guid string) string {
 	return "/library/all?" + url.Values{"guid": {guid}}.Encode()
 }

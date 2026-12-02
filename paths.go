@@ -17,22 +17,22 @@ import (
 // Path is a server-relative endpoint path whose response decodes under the
 // general read cap (WithMaxBodyBytes). It carries what the path names, so a
 // 404 for a path a key-validating builder produced is *UnknownAnswerError and a
-// 404 for any other is ErrRouteNotServed. RawPath builds one for an endpoint no
-// builder models, and the zero value names nothing, so its 404 is
-// ErrRouteNotServed too.
+// 404 for a path a route builder produced is ErrRouteNotServed. RawPath builds
+// one for an endpoint no builder models, and the zero value classifies
+// nothing, so both fail closed onto *UnknownAnswerError.
 type Path struct {
 	path string
 	kind callKind
 }
 
-// RawPath returns a Path for an endpoint no builder models. A 404 for it is
-// ErrRouteNotServed, never an unknown answer: the library cannot know whether a
-// hand-built path names one item, and a caller reading that 404 as absence is
-// what rewrites live data. A caller that degrades quietly on ErrRouteNotServed,
-// as a Plex Pass-gated endpoint's caller does, swallows this 404 too, so read
-// one object by key through [Client.Metadata] or [Client.FetchMetadataByKey],
-// which classify it and own the key check this type hands over.
-func RawPath(path string) Path { return Path{path: path, kind: callRoute} }
+// RawPath returns a Path for an endpoint no builder models. The library cannot
+// know whether a hand-built path names one object, so the descriptor stays
+// unclassified and its 404 is *UnknownAnswerError: the one class that neither
+// reads as absence nor lands on the arm a caller degrades on quietly. Read one
+// object by key through [Client.Metadata] or [Client.FetchMetadataByKey], which
+// own the key check this type hands over; reach a route a caller degrades on
+// through [Client.Get], which sends a route call.
+func RawPath(path string) Path { return Path{path: path, kind: callUnclassified} }
 
 // String returns the server-relative path.
 func (p Path) String() string { return p.path }
@@ -41,8 +41,8 @@ func (p Path) String() string { return p.path }
 // decodes under the large-listing read cap (WithMaxListBodyBytes).
 // Produced by the listing builders (SectionItemsPath, SectionItemsPagePath,
 // RecentlyAddedPath, UpdatedSincePath), each of which validates a section key,
-// so a 404 for one is an unknown answer; the zero value names nothing, so its
-// 404 is ErrRouteNotServed. Client.FetchMetadataList accepts only this
+// so a 404 for one is an unknown answer; the zero value classifies nothing, so
+// its 404 is an unknown answer too. Client.FetchMetadataList accepts only this
 // type.
 type ListPath struct {
 	path string
@@ -134,7 +134,7 @@ func updatedSincePagePath(section RatingKey, metadataType int, sinceUnix int64, 
 // holds the asked key, and a fetcher decoding straight into the caller's rows
 // would read an empty body or another key as zero rows. [Client.Metadata] and
 // [Client.FetchMetadataByKey] build it and scan for the key; RawPath is the
-// knowing escape hatch, whose 404 is ErrRouteNotServed.
+// knowing escape hatch, whose 404 is the same unknown answer.
 func metadataPath(key RatingKey) (Path, error) {
 	if err := key.Validate(); err != nil {
 		return Path{}, err
