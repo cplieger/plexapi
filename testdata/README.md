@@ -1,12 +1,14 @@
 # Recorded answers
 
-Each JSON file here is one answer from a real Plex Media Server, recorded with `curl` and a read-only `GET`. The token went in the `X-Plex-Token` header only, so no URL or answer carried it. The `PMS` column owns the server version each answer came from; a test comment that names a version (`endpoints_test.go`, `types_test.go`) reads it from here.
+Each JSON file here is one recorded HTTP answer. The `PMS` column owns its origin: the Plex Media Server version the answer came from, or the record that the origin was not Plex at all. Most captures are read-only `GET`s against a real Plex server, and the tables say where that does not hold: `answers/` holds two `PUT` captures and two answers no Plex server wrote. Where a capture sent a token at all, it went in the `X-Plex-Token` header, so no URL and no answer carried one.
+
+A test comment naming a version reads it from these tables only where it cites this file: `TestUpdatedSinceRecordedAnswer` in `endpoints_test.go` and `TestDecodeUpgradedFilePair` in `types_test.go`. The comments on `TestSessionsDecodesSessionGraph` and `TestIdentityAndAdminAccount` name Plex 1.43.3, a version no row here carries, because they record a live wire-shape check against a running server rather than a fixture.
 
 The files in this directory are bodies only. The files in `answers/` are whole answers, with the status and the headers the rule reads.
 
 ## Bodies
 
-Recorded on 2026-10-17, 2026-10-18 and 2026-10-19.
+Recorded with `curl` and a read-only `GET` on 2026-10-17, 2026-10-18 and 2026-10-19.
 
 | File | PMS | Request | What it pins |
 | --- | --- | --- | --- |
