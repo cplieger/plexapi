@@ -12,7 +12,7 @@ import (
 // server holds what the request named: a 404, or a 200 whose envelope lacks the
 // asked rating key. It answers a call whose path named an object (an item, a
 // section or a stream write's media part), which its message names, and a call
-// the library could not classify ([RawPath], a zero descriptor), which it cannot
+// the library could not classify ([RawPath]), which it cannot
 // name. A 404 names no server, so a missing item, an unserved route, a refresh
 // of a missing key and another Plex server's answer behind a wrong base URL are
 // identical on the wire (testdata/README.md). Nothing here is absence.
@@ -77,8 +77,8 @@ func IsUnknownAnswer(err error) bool {
 // ErrRouteNotServed is returned when Plex answers 404 for a call the library
 // classified as a route, whose path names no object: this server does not serve
 // it, a Plex Pass-gated statistics endpoint being the one a caller degrades on.
-// A call naming an object and an unclassified one ([RawPath], a zero
-// descriptor) answer *UnknownAnswerError, so no hand-built by-key read reaches
+// A call naming an object and an unclassified one ([RawPath])
+// answer *UnknownAnswerError, so no hand-built by-key read reaches
 // a degradation arm; a by-key path handed to [Client.Get] still does, so read
 // by key through [Client.FetchMetadataByKey]. Nothing is reported gone, the
 // answer names no server, and a bad token is a 401. Wrapped, so errors.Is matches.

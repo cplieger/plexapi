@@ -372,12 +372,19 @@ func (c *Client) doList(ctx context.Context, path ListPath, result any) error {
 	return c.do(ctx, http.MethodGet, path.path, path.kind, c.maxListBody, result)
 }
 
-// do issues one authenticated request and decodes the JSON body into
-// result (skipped when result is nil or the body is empty). A 404 is
-// classified by notFoundError against the call kind, other non-200s map to
-// *StatusError; bodies are capped at maxBytes with the overflow reported as
-// *ResponseTooLargeError.
+// do issues one authenticated request and decodes the JSON body into result
+// (skipped when result is nil or the body is empty). A 404 is classified by
+// notFoundError against the call kind, other non-200s map to *StatusError, and
+// bodies are capped at maxBytes with the overflow reported as
+// *ResponseTooLargeError. An empty path is refused before anything is sent: it
+// resolves to the base URL, whose 200 holds no rows, so a zero descriptor would
+// decode as an empty result with a nil error.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
+	if path == "" {
+		return fmt.Errorf("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
+			"so nothing was sent: build the path with a path builder or RawPath", method)
+	}
+
 	ctx, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -540,8 +547,8 @@ func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (
 // FetchMetadataList is FetchMetadata under the large-listing read cap
 // (WithMaxListBodyBytes). It accepts only ListPath, every one of which a
 // listing builder produced from a validated section key, so a 404 for one is
-// *UnknownAnswerError; the zero ListPath classifies nothing, so its 404 is an
-// unknown answer too.
+// *UnknownAnswerError; a zero ListPath carries no path and is refused before
+// any request.
 func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([]T, error) {
 	var resp MC[struct {
 		Metadata []T `json:"Metadata"`

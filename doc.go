@@ -31,16 +31,15 @@
 // answer said nothing about it: a 404, or a 200 whose envelope does not hold
 // the asked rating key. The named object is an item, a section or, on a stream
 // write, a media part. It answers a call the library could not classify too
-// ([RawPath], a zero descriptor), which is how the kind's zero value fails
-// closed, and its IsTransient is true only for a read's 404, since a write's
-// outcome is unknown. [ErrRouteNotServed], wrapped with the method and path,
-// answers a 404 for a call the library classified as a route, whose path names
-// no object: this server does not
-// serve that route. A [StatusError] answers every other non-200,
-// the 401 a missing or wrong token gets and a 404 no Plex server wrote (no
-// X-Plex-Protocol header), the last two of which [IsConfigError] reports. An
-// [ErrAmbiguousGUID], wrapped the same way, answers a GUID search whose
-// matches sit under more than one show, and a [ResponseTooLargeError] an
+// ([RawPath]), which is how the kind's zero value fails closed, and its
+// IsTransient is true only for a read's 404, since a write's outcome is
+// unknown. [ErrRouteNotServed], wrapped with the method and path, answers a
+// 404 for a call the library classified as a route, whose path names no
+// object: this server does not serve that route. A [StatusError] answers every
+// other non-200, the 401 a missing or wrong token gets and a 404 no Plex server
+// wrote (no X-Plex-Protocol header), the last two of which [IsConfigError]
+// reports. An [ErrAmbiguousGUID], wrapped the same way, answers a GUID search
+// whose matches sit under more than one show, and a [ResponseTooLargeError] an
 // answer over the read cap its call decodes under.
 //
 // No error reports absence, because no Plex answer marks it: a missing item, an
@@ -53,9 +52,9 @@
 // identity, so another Plex server behind a wrong base URL walks its own
 // section, and a section whose storage is unmounted lists zero rows with a 200,
 // ending the walk with no error, whatever its totalSize says. Pin the server
-// with [Client.Identity]'s
-// MachineIdentifier, and read a section that walks empty, or far shorter than
-// before, as a fault to investigate rather than as items that went away.
+// with [Client.Identity]'s MachineIdentifier, and read a section that walks
+// empty, or far shorter than before, as a fault to investigate rather than as
+// items that went away.
 //
 // # Wire model
 //
@@ -66,9 +65,9 @@
 // [ErrRouteNotServed], and [Client.FetchMetadata], [Client.FetchMetadataList]
 // and [Client.FetchDirectory] decode it into a caller-owned type, with
 // [Client.FetchMetadataByKey] reading one item by key under the keyed-answer
-// check. [RawPath]
-// builds an unclassified path for an endpoint no builder models, and
-// [Client.Get] is the route-call escape hatch for one with no typed method.
-// docs/how-it-works.md covers every
-// option, cap and error.
+// check. [RawPath] builds an unclassified path for an endpoint no builder
+// models, [Client.Get] is the route-call escape hatch for one with no typed
+// method, and a zero descriptor carries no path, which every call refuses
+// before it sends anything. docs/how-it-works.md covers every option, cap and
+// error.
 package plexapi

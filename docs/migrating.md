@@ -14,7 +14,7 @@ The error surface after this release:
 | --- | --- | --- |
 | 404 with `X-Plex-Protocol`, on a call whose path names an object (a validated rating key, or a stream write's media part) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read and not on a write | this server does not hold the item, section or media part the request named, which is not the same as that object being gone |
 | 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
-| 404 with `X-Plex-Protocol`, on a call the library could not classify (`RawPath`, a zero descriptor) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read | this server does not hold or does not serve what the request named, and no builder classified the call, so whether that is an object or a route is unknown too |
+| 404 with `X-Plex-Protocol`, on a call the library could not classify (`RawPath`) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read | this server does not hold or does not serve what the request named, and no builder classified the call, so whether that is an object or a route is unknown too |
 | 404 with `X-Plex-Protocol`, on a call the library classified as a route (`Get`, and a builder whose endpoint names no object) | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
 | 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered |
@@ -41,7 +41,7 @@ Steps:
   swallow a credential fault. Nor does a modelled call whose path names an object: that answers
   `*UnknownAnswerError`, so a degradation arm cannot swallow a modelled read or write whose path
   names an item, a section or a media part. Nor does a call the library could not classify: a
-  `RawPath` and a zero descriptor answer `*UnknownAnswerError` too, so a hand-built by-key read can
+  `RawPath` answers `*UnknownAnswerError` too, so a hand-built by-key read can
   no longer reach a degradation arm. A route call is one the library stamped as a route, and a
   degradation arm does swallow its 404: `Identity`, `Accounts`, `Providers`,
   `UpdateStatus` and anything else through `Get`, `Sections`, `Sessions`, `History`, `WalkHistory`,
@@ -108,14 +108,18 @@ Steps:
   caller acting on no match was acting on an answer it must not act on. `("", nil)` now means only
   that no match named a show, either because nothing matched or because what matched is not an
   episode, and neither error says a show is gone: every match Plex listed exists.
-- A `RawPath`, and a zero `Path` or `ListPath`, answer `*UnknownAnswerError` on a 404, not
-  `ErrRouteNotServed`. The call kind a descriptor carries has no route default: a descriptor
-  nothing classified fails closed onto the unknown answer, the only class that can neither lose data
-  nor claim a feature is unserved. Its message names no subject, because no builder said what the
-  path addressed. On a read that error reports `IsTransient` true, so a generic retry
-  wrapper re-asks a permanently unserved route until your attempt budget is spent. If you used
-  `RawPath` to reach a route you degrade on quietly, or must not re-ask, call it through `Get`,
-  which sends a route call.
+- A `RawPath` answers `*UnknownAnswerError` on a 404, not `ErrRouteNotServed`. The call kind a
+  descriptor carries has no route default: a descriptor nothing classified fails closed onto the
+  unknown answer, the only class that can neither lose data nor claim a feature is unserved. Its
+  message names no subject, because no builder said what the path addressed. On a read that error
+  reports `IsTransient` true, so a generic retry wrapper re-asks a permanently unserved route until
+  your attempt budget is spent. If you used `RawPath` to reach a route you degrade on quietly, or
+  must not re-ask, call it through `Get`, which sends a route call.
+- A zero `Path` or `ListPath`, and an empty path handed to `Get`, are refused with an error before
+  anything is sent. An empty path resolves to the server root, the route `Identity` reads, which
+  answers 200 with an envelope holding no rows, so such a call used to decode as zero rows with a
+  nil error: absence-shaped silence from an unset field or a missed map lookup. Build the path with
+  a path builder or with `RawPath`.
 - A write's 404 reports `IsTransient` false. `RefreshMetadata`, `SetAudioStream`,
   `SetSubtitleStream` and `DisableSubtitles` still answer `*UnknownAnswerError` with code 404, but
   the flag a generic retry wrapper reads now says the request is not worth re-sending: the write

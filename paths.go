@@ -18,8 +18,9 @@ import (
 // general read cap (WithMaxBodyBytes). It carries what the path names, so a
 // 404 for a path a key-validating builder produced is *UnknownAnswerError and a
 // 404 for a path a route builder produced is ErrRouteNotServed. RawPath builds
-// one for an endpoint no builder models, and the zero value classifies
-// nothing, so both fail closed onto *UnknownAnswerError.
+// one for an endpoint no builder models, classifying nothing, so its 404 fails
+// closed onto *UnknownAnswerError. The zero value carries no path, which every
+// call refuses before sending anything.
 type Path struct {
 	path string
 	kind callKind
@@ -42,9 +43,9 @@ func (p Path) String() string { return p.path }
 // decodes under the large-listing read cap (WithMaxListBodyBytes).
 // Produced by the listing builders (SectionItemsPath, SectionItemsPagePath,
 // RecentlyAddedPath, UpdatedSincePath), each of which validates a section key,
-// so a 404 for one is an unknown answer; the zero value classifies nothing, so
-// its 404 is an unknown answer too. Client.FetchMetadataList accepts only this
-// type.
+// so a 404 for one is an unknown answer; the zero value carries no path, which
+// every call refuses before sending anything. Client.FetchMetadataList accepts
+// only this type.
 type ListPath struct {
 	path string
 	kind callKind

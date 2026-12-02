@@ -781,10 +781,59 @@ func exportedPathBuilders(t *testing.T) []string {
 	return names
 }
 
+// TestZeroDescriptorSendsNothing pins that a zero Path or ListPath, and an
+// empty path handed to Get, are refused before anything is sent. An empty path
+// resolves to the base URL, the route Client.Identity reads, which a live Plex
+// answers 200 with an envelope holding no rows, so classifying such a call
+// instead of refusing it would hand a caller zero rows with a nil error from
+// an unset field rather than from any answer. The server below answers every
+// request the way that root route does, and fails the test if one arrives.
+func TestZeroDescriptorSendsNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("an empty descriptor path reached the server: %s %s", r.Method, r.RequestURI)
+		w.Header().Set(plexProtocolHeader, "1.0")
+		_, _ = w.Write([]byte(`{"MediaContainer":{"size":0}}`))
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv)
+	calls := []struct {
+		name string
+		call func() error
+	}{
+		{name: "FetchMetadata", call: func() error {
+			_, err := c.FetchMetadata[consumerItem](t.Context(), Path{})
+			return err
+		}},
+		{name: "FetchDirectory", call: func() error {
+			_, err := c.FetchDirectory[consumerSection](t.Context(), Path{})
+			return err
+		}},
+		{name: "FetchMetadataList", call: func() error {
+			_, err := c.FetchMetadataList[consumerItem](t.Context(), ListPath{})
+			return err
+		}},
+		{name: "Get", call: func() error {
+			var out map[string]any
+			return c.Get(t.Context(), "", &out)
+		}},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if err == nil || !strings.Contains(err.Error(), "empty request path") {
+				t.Fatalf("err = %v, want a refusal naming the empty request path", err)
+			}
+			if IsUnknownAnswer(err) || errors.Is(err, ErrRouteNotServed) {
+				t.Errorf("err = %v, want a refusal rather than an answer's class", err)
+			}
+		})
+	}
+}
+
 // TestUnclassifiedDescriptor404IsUnknownAnswer pins the call kind's fail-closed
-// zero value: a descriptor no builder classified, a hand-built RawPath or a
-// zero Path or ListPath, gets the unknown answer. That is the only class that
-// can neither be read as absence nor be swallowed by a degradation arm, so a
+// zero value: a descriptor no builder classified, a hand-built RawPath, gets
+// the unknown answer. That is the only class that can neither be read as
+// absence nor be swallowed by a degradation arm, so a
 // hand-built by-key read cannot reach a caller through the arm a Plex
 // Pass-gated endpoint degrades on, and a builder added without a kind cannot
 // inherit that arm. Its message names no subject either: nothing classified
@@ -801,14 +850,6 @@ func TestUnclassifiedDescriptor404IsUnknownAnswer(t *testing.T) {
 		}},
 		{name: "RawPath naming a route", call: func() error {
 			_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath("/this/route/does/not/exist"))
-			return err
-		}},
-		{name: "zero Path", call: func() error {
-			_, err := c.FetchMetadata[consumerItem](t.Context(), Path{})
-			return err
-		}},
-		{name: "zero ListPath", call: func() error {
-			_, err := c.FetchMetadataList[consumerItem](t.Context(), ListPath{})
 			return err
 		}},
 	}
