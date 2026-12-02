@@ -1,0 +1,208 @@
+# Upgrading
+
+One section per release, newest first. Each entry names what to change before the upgrade compiles
+and behaves.
+
+## v3.0.0 to v3.1.0
+
+Plex has no answer that means "this item is gone", so the library stopped claiming it had one. Match
+the new errors, read none of them as absence, and rebuild every hand-made path value.
+
+The error surface after this release:
+
+| Answer from the server | What you get | What it means |
+| --- | --- | --- |
+| 404 with `X-Plex-Protocol`, on a call whose path names an object (a validated rating key, or a stream write's media part) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read and not on a write | this server does not hold the item, section or media part the request named, which is not the same as that object being gone |
+| 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
+| 404 with `X-Plex-Protocol`, on a call the library could not classify (`RawPath`) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read | this server does not hold or does not serve what the request named, and no builder classified the call, so whether that is an object or a route is unknown too |
+| 404 with `X-Plex-Protocol`, on a call the library classified as a route (`Get`, `GetInto`, and a builder whose endpoint names no object) | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
+| 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
+| 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered, or an intermediary stripped the header off a Plex 404 (below) |
+
+Steps:
+
+- `ErrNotFound` is deleted. A 404 on a call addressing a rating key is `*UnknownAnswerError`, which
+  `IsUnknownAnswer` reports and which never means the item is gone.
+- `IsNotFound` is deleted. Match `IsUnknownAnswer`, `errors.Is(err, ErrRouteNotServed)` or
+  `IsConfigError`, whichever the call site means.
+- `ItemExists` is deleted. No Plex answer proves a key is gone, so decide absence from a complete
+  listing walk with `WalkSectionItems`. The walk is evidence, not proof: it reports what the section
+  listed, and no listing answer carries the server's identity, so another Plex server behind a wrong
+  base URL walks its own section, and a section whose storage is unmounted lists zero rows with a 200
+  and ends the walk with no error, whatever that answer's `totalSize` says. `Sections`, where such
+  a walk starts, answers the same way for a real empty library: a 200 whose envelope lists no
+  `Directory` row is zero sections with a nil error. An answer carrying no `MediaContainer`
+  envelope at all, which an empty body, `null` and `{}` are, is different: it holds no section list,
+  so `Sections` returns `*UnknownAnswerError` with code 200 rather than an empty slice, and every
+  page of the walk below it answers that way too, closing the
+  door a wrong base URL or a non-Plex JSON origin would otherwise use to empty an index rebuilt from
+  it. Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before,
+  as a fault to investigate rather than as items that went away.
+- A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
+  which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
+  An intermediary that strips the header moves the class the other way: a genuine Plex route 404
+  then reads as that configuration fault instead of `ErrRouteNotServed`, so a degradation arm stops
+  matching and a Plex Pass-gated endpoint looks like an operator fault. Caddy forwards the header in
+  the recording the library ships; if a degradation arm stops firing behind a proxy, check that the
+  answer still carries it before reading the error as a misconfigured base URL.
+- A route or feature 404 from Plex is `ErrRouteNotServed`, wrapped with the method and path. A Plex
+  Pass-gated statistics endpoint on a server without Plex Pass, a server with no updater and a 404
+  on the server-identity call (`Identity`, which reads `/`) match it. A
+  missing or wrong token does not: that is a 401, so degrading on `ErrRouteNotServed` does not
+  swallow a credential fault. Nor does a modelled call whose path names an object: that answers
+  `*UnknownAnswerError`, so a degradation arm cannot swallow a modelled read or write whose path
+  names an item, a section or a media part. Nor does a call the library could not classify: a
+  `RawPath` answers `*UnknownAnswerError` too, so a hand-built by-key read can
+  no longer reach a degradation arm. A route call is one the library stamped as a route, and a
+  degradation arm does swallow its 404: `Identity`, `Accounts`, `Providers`,
+  `UpdateStatus` and anything else through `Get` or `GetInto`, `Sections`, `Sessions`, `History`, `WalkHistory`,
+  and the GUID search (`ItemsByGUID`, `ShowForEpisodeGUID`), whose path filters a listing and names
+  no object. A by-key path handed to `Get` or `GetInto` is swallowed for the same reason, which is why
+  a by-key read belongs on `Metadata` or `FetchMetadataByKey`. The GUID search has no keyed form to
+  move to, so a consumer that degrades on `ErrRouteNotServed` cannot keep a failed search apart from
+  "no match", which is where `ShowForEpisodeGUID`'s old `("", nil)` put the data-loss risk. Report
+  that error instead of degrading on it, and pin the server with `Identity`'s `machineIdentifier`
+  before acting on an empty match set.
+- A stream write's 404 (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`) is
+  `*UnknownAnswerError` with code 404, not `ErrRouteNotServed`. The path names a media part, so the
+  answer means this server does not hold that part, which leaves the write's outcome unknown; it is
+  not evidence that the part is gone, and code that degraded quietly on these writes now has to
+  report the failure. Its `IsTransient` is false, so a generic retry wrapper does not re-send a write
+  whose outcome is unknown; re-read which streams the part has instead. `RefreshMetadata`'s 404
+  reports the same way, for the same reason.
+- `Path` and `ListPath` are no longer string types. Build one with a path builder, or with
+  `RawPath("/x")` for an endpoint no builder models; `plexapi.Path("/x")` no longer compiles, and
+  `string(path)` becomes `path.String()`.
+- `Client.Sections` and `Client.FetchDirectory` now require the `MediaContainer` envelope the
+  directory rows live in, and so does every other read: `SectionItems`,
+  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `CountSectionItems`,
+  `Children`, `AllLeaves`, `ItemsByGUID`, `ShowForEpisodeGUID`, `Sessions`, `History`,
+  `WalkHistory`, `Metadata`, `FetchMetadata`, `FetchMetadataList`, `FetchMetadataByKey`,
+  `Accounts`, `AdminAccount`, `Activities`, `StatisticsResources`, `StatisticsBandwidth`,
+  `Identity`, `Providers` and `UpdateStatus`. A 200
+  carrying no envelope at all, an empty body, `null` or `{}`, is
+  `*UnknownAnswerError` with code 200, where it previously decoded as zero rows with a nil
+  error, and as a count of 0 for `CountSectionItems`. A row list holding no rows is unchanged: an
+  envelope present with an empty or absent `Directory` or `Metadata` is a server that holds nothing
+  and stays an empty slice. The split matters because a listing walk is the only absence evidence
+  this release leaves, so neither the walk nor the `Sections` call it starts from may let a wrong
+  base URL or a non-Plex JSON origin answering `{}` read as a library that lost its content. That
+  `*UnknownAnswerError` is not transient: the same origin answers the same way.
+- The seven reads that are not a listing take the same rule, so the envelope check covers every
+  read with a typed decode target, which is every typed read and `GetInto`. `Accounts`, `Activities`, `StatisticsResources` and `StatisticsBandwidth` returned an
+  empty slice with a nil error on an envelope-less 200 and now return `*UnknownAnswerError` with
+  code 200, so "no system accounts", "no running activities" and "no resource or bandwidth samples"
+  can no longer be read off a wrong base URL; `AdminAccount` reports it wrapped, as it wraps every
+  `Accounts` error. `Identity`, `Providers` and `UpdateStatus` return one value out of the
+  envelope and returned that value's zero with a nil error; they now return `*UnknownAnswerError`
+  with code 200 and a nil value. `Identity` matters most: the step above tells you to pin the
+  server with its `machineIdentifier`, and an envelope-less answer used to hand back `""`, which
+  compares equal to the next such answer and unequal to the real server. An envelope that did
+  arrive is still a complete answer, so a bare `{"MediaContainer":{}}` keeps answering the value
+  with its fields zero. Two reads sit outside the check: `Client.Get`, whose entry is below, and
+  the plex.tv `TV.SharedServers` call, whose XML answer plex.tv sends as an empty body in place
+  of an empty `<MediaContainer/>`, so an empty body there still yields zero shared servers with a
+  nil error, unchanged by this release.
+- `Client.GetInto[T]` is new, and it is where an enveloped read of an endpoint the typed surface
+  does not model belongs: `GetInto(ctx, path, &mc)` with `var mc plexapi.MC[T]` decodes
+  `{"MediaContainer":...}` into `T` and returns `*UnknownAnswerError` with code 200 on an answer
+  carrying no envelope at all, whatever `T` is. Its target is typed, so the check is the
+  compiler's and no answer shape can walk past it.
+- `Client.Get` takes no envelope check, and its documentation now says what it does: it decodes
+  what the server sent into the result you hand it and judges no answer's shape, so verifying a
+  payload arrived at all is yours. Plex answers 200 with no payload on real endpoints, and such
+  an answer decodes nothing and returns a nil error, leaving your result at the value it already
+  held. Move an enveloped read to `GetInto`; keep `Get` for an answer you decode into a shape of
+  your own. A result holding a `plexapi.MC[T]`, directly or embedded, is not special to `Get`
+  either, so a `Get` that used to be refused on an envelope-less answer is no longer refused:
+  change the call, not the result type.
+- `plex-exporter` reads `/:/prefs` through `Get` into a `plexapi.MC[...]`. That call moves to
+  `GetInto(ctx, "/:/prefs", &mc)` to keep the envelope check; left on `Get` it reads an
+  envelope-less answer as zero settings with a nil error.
+- `Client.CountSectionItems` answers the section-listing builder's errors now. Its 404 was
+  `ErrNotFound` and is `*UnknownAnswerError`, because the path names the section it counts, so
+  match it with `IsUnknownAnswer` rather than reading a count of 0 from it; a 200 carrying no
+  envelope is that error too, where it previously counted 0.
+- `RawListPath("/x")` is new: the list-cap half of `RawPath`. A hand-built listing read through
+  `RawPath` decodes under the general cap and a genuinely large listing then fails with
+  `*ResponseTooLargeError`, which no caller can fix from outside the library. `RawListPath` returns
+  a `ListPath`, so `FetchMetadataList` accepts it and the answer decodes under
+  `WithMaxListBodyBytes`. It classifies nothing, as `RawPath` does not, so its 404 is
+  `*UnknownAnswerError` and an empty path or one resolving to the server root is refused before
+  anything is sent.
+- A 404 from `FetchMetadata`, `FetchMetadataList` or `FetchDirectory` now follows the path's
+  builder. A path that validated a rating key, which is every `ListPath` and both `ChildrenPath`
+  and `AllLeavesPath`, answers `*UnknownAnswerError`; match it with
+  `IsUnknownAnswer`, not `errors.Is(err, ErrRouteNotServed)`.
+- `MetadataPath` is gone from the public surface, so
+  `FetchMetadata[T](ctx, plexapi.MetadataPath(key))` no longer compiles. An answer to a
+  single-item read is an answer only when it holds the asked rating key, and a fetcher that
+  decodes straight into your row type cannot check that, so handing it a single-item path let an
+  empty body, `{}` or a row carrying another key decode as zero rows, which is the absence a
+  caller must never infer. Read one item with `Client.Metadata`, or with
+  `Client.FetchMetadataByKey[T](ctx, key)` when you own the row type: both take the rating key,
+  build the single-item path themselves, validate the key, decode only the row that carries it,
+  and answer `*UnknownAnswerError` when no row does. `FetchMetadataByKey` replaces the deleted
+  path builder one for one, so `FetchMetadata[T](ctx, plexapi.MetadataPath(key))` becomes
+  `FetchMetadataByKey[T](ctx, key)` and returns `*T` instead of a row slice; its 404 is the by-key
+  `*UnknownAnswerError`, which `IsTransient` reports true on a read. A hand-built
+  `RawPath("/library/metadata/" + key)` still works and still owns its own key check, and its 404
+  is now that same `*UnknownAnswerError`: `RawPath` tells the library nothing about what the path
+  names, so the descriptor stays unclassified and fails closed onto the one class a caller can
+  neither read as absence nor degrade away. A keyless 200 from `FetchMetadataByKey` is not transient, because Plex
+  answered completely and the identical request decodes the identical rows. Neither error is absence: both name no server, so another Plex server
+  behind a wrong base URL, or a path a proxy rewrote, answers such a read the same way, and a
+  caller that reads either as "the item is gone" has rebuilt the eviction this release removes.
+- `Client.Metadata` returns the item only when the answer holds the asked rating key, so an empty
+  body, `null`, `{}`, an empty envelope, no rows or another key all answer `*UnknownAnswerError`
+  with code 200 instead of a nil error. That answer is not transient: Plex answered completely, so
+  the identical request decodes the identical rows. It is not absence either, because another Plex
+  server behind a wrong base URL answers a by-key read the same way, so check which server answered
+  with `Identity`'s `machineIdentifier` before re-asking, and decide absence from a complete walk.
+  A 404 on the same call is transient, and your own attempt budget bounds how often you re-ask.
+- A rating key must be the canonical decimal form, 1 to the int64 maximum: `0`, `007`, `+7` and
+  `-7` are refused before any request, where they previously reached a URL.
+- `Client.Children` and `Client.AllLeaves` are unchanged in behaviour, and their doc comments now
+  say what the empty answer they can return does not mean: an item with no children or no leaves
+  answers with an empty slice and a nil error, which is no evidence that the item is absent. A
+  caller that turned an empty row set into its own absence sentinel is making the inference this
+  release removed from the library.
+- `Client.ItemsByGUID` and `Client.ShowForEpisodeGUID` refuse an empty GUID with an error before any
+  request, where `ItemsByGUID("")` previously returned `(nil, nil)` and `ShowForEpisodeGUID("")`
+  `("", nil)`. A search that names nothing to match has no honest row set: zero rows read at a
+  caller exactly like a GUID the library holds no item for, so an unset GUID field bought an answer
+  that looks like absence. Check the field before searching, and report the error.
+- `Client.ShowForEpisodeGUID` refuses every answer it will not read. A match whose
+  `grandparentRatingKey` is set but is not a canonical rating key returns an error, and matches
+  that disagree on their show return `ErrAmbiguousGUID`; both errors are wrapped with the method
+  and the path the search used, the `?guid=` query included, so two lookups no longer produce the
+  same text. Both previously
+  answered `("", nil)`, which reads at a caller exactly like "the GUID matched nothing", so a
+  caller acting on no match was acting on an answer it must not act on. `("", nil)` now means only
+  that no match named a show, either because nothing matched or because what matched is not an
+  episode, and neither error says a show is gone: every match Plex listed exists.
+- A `RawPath` answers `*UnknownAnswerError` on a 404, not `ErrRouteNotServed`. The call kind a
+  descriptor carries has no route default: a descriptor nothing classified fails closed onto the
+  unknown answer, the only class that can neither lose data nor claim a feature is unserved. Its
+  message names no subject, because no builder said what the path addressed. On a read that error
+  reports `IsTransient` true, so a generic retry wrapper re-asks a permanently unserved route until
+  your attempt budget is spent. If you used `RawPath` to reach a route you degrade on quietly, or
+  must not re-ask, call it through `Get` or `GetInto`, which send a route call.
+- A zero `Path` or `ListPath`, and an empty path handed to `Get` or `GetInto`, are refused with an error before
+  anything is sent. An empty path resolves to the server root, the route `Identity` reads, which
+  answers 200 with an envelope holding no rows, so such a call used to decode as zero rows with a
+  nil error: absence-shaped silence from an unset field or a missed map lookup. The row-returning
+  fetchers refuse any `RawPath` that resolves to the root the same way, `"/"`, `"."` and `"./"`
+  included, judged by the resolved target rather than the spelling. Build the path with a path
+  builder or with `RawPath`, and read the root through `Identity`.
+- A write's 404 reports `IsTransient` false. `RefreshMetadata`, `SetAudioStream`,
+  `SetSubtitleStream` and `DisableSubtitles` still answer `*UnknownAnswerError` with code 404, but
+  the flag a generic retry wrapper reads now says the request is not worth re-sending: the write's
+  outcome is unknown, and the library sends a PUT once per call. The verdict
+  keys on whether the method is a write, so every method RFC 9110 calls safe is a read and anything
+  else, an unset method included, is a write. Re-read what
+  the key or part holds, with `Metadata` or a stream read, and decide from that. A read's 404 is
+  still transient.
+- `*ResponseTooLargeError` carries a `Method` beside `Path` and `Limit`, so an over-cap read names
+  the call that blew the cap. A composite literal without field names
+  (`&plexapi.ResponseTooLargeError{"/x", 5}`) no longer compiles; name the fields.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -312,11 +313,134 @@ func (c *Client) resolvePath(path string) (string, error) {
 	return c.baseURL.ResolveReference(ref).String(), nil
 }
 
-// do issues one authenticated request and decodes the JSON body into
-// result (skipped when result is nil or the body is empty). 404 maps to
-// ErrNotFound, other non-200s to *StatusError; bodies are capped at
-// maxBytes with the overflow reported as *ResponseTooLargeError.
-func (c *Client) do(ctx context.Context, method, path string, maxBytes int64, result any) error {
+// plexProtocolHeader is the header Plex Media Server sets on every answer it
+// writes, 404s included, direct and behind Caddy, the one proxy a capture
+// covers (testdata/answers/answer-proxy-route-missing.json, whose name HTTP/2
+// lowercased; net/http canonicalises, so either form matches). Its absence on
+// a 404 means something other than Plex answered. An intermediary rewriting it
+// moves the error class and never reports absence: stripping it makes a Plex
+// 404 a config-fault *StatusError, and adding it (answer-proxy-added-marker)
+// gives a non-Plex 404 the class its own call carries.
+const plexProtocolHeader = "X-Plex-Protocol"
+
+// callKind says what a request addressed, which decides what its 404 may mean and
+// whether that error names a subject. callByObject is a path naming an object the
+// server either holds or does not: one a key-validating builder produced (paths.go),
+// and the stream writes, whose path names a media part. callRoute is stamped by each
+// builder whose path names no object and by Client.Get. callUnclassified is the zero
+// value, so a descriptor nothing classified falls to the unknown answer, the only
+// class that can neither lose data nor claim a feature is unserved, and names no
+// subject. No 404 of any kind reports an object absent.
+type callKind int
+
+const (
+	callUnclassified callKind = iota
+	callRoute
+	callByObject
+)
+
+// notFoundError classifies a 404 for the call that got it. The marker is read by
+// the presence of a non-empty value and never by the value itself, so a 404
+// carrying a value no recording covers stays classified by the call, while a
+// header present with an empty value counts as absent, that is a config fault.
+// Only a stamped route call reports an unserved route: everything else falls to
+// the unknown answer rather than to the class a degradation arm swallows.
+func notFoundError(kind callKind, method, path, status string, h http.Header) error {
+	if h.Get(plexProtocolHeader) == "" {
+		return &StatusError{Method: method, Path: path, Status: status, Code: http.StatusNotFound}
+	}
+	if kind == callRoute {
+		return fmt.Errorf("plex %s %s: %w", method, path, ErrRouteNotServed)
+	}
+	return &UnknownAnswerError{
+		Method:      method,
+		Path:        path,
+		Code:        http.StatusNotFound,
+		namedObject: kind == callByObject,
+	}
+}
+
+// readEnvelope issues one enveloped read and refuses an answer that carried no
+// MediaContainer at all. Its target is *MC[T], so the compiler guarantees the
+// answer was meant to be enveloped and nothing has to infer it from the result:
+// mcEnvelope holds the envelope behind a pointer, which stays nil for an empty
+// body, null, {} or a null container, and out is written only once one arrived.
+func readEnvelope[T any](ctx context.Context, c *Client, method, path string, kind callKind, maxBytes int64, out *MC[T]) error {
+	var answer mcEnvelope[T]
+	if err := c.do(ctx, method, path, kind, maxBytes, &answer); err != nil {
+		return err
+	}
+	if answer.MediaContainer == nil {
+		return envelopelessAnswer(method, path)
+	}
+	out.MediaContainer = *answer.MediaContainer
+	return nil
+}
+
+// fetchPath reads a general-cap descriptor and fetchList a list-cap one. The
+// two are the only places a descriptor's read cap is chosen, so the rule that a
+// Path decodes under WithMaxBodyBytes and a ListPath under
+// WithMaxListBodyBytes (docs/how-it-works.md, "Read caps") is applied once
+// rather than at each call site. They are also the one place a path addressing
+// nothing is refused, because only a row-returning read can decode the root's
+// answer as rows.
+func fetchPath[T any](ctx context.Context, c *Client, path Path, out *MC[T]) error {
+	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+		return err
+	}
+	return readEnvelope(ctx, c, http.MethodGet, path.path, path.kind, c.maxBody, out)
+}
+
+func fetchList[T any](ctx context.Context, c *Client, path ListPath, out *MC[T]) error {
+	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+		return err
+	}
+	return readEnvelope(ctx, c, http.MethodGet, path.path, path.kind, c.maxListBody, out)
+}
+
+// refuseRowlessRoot refuses a row-returning fetcher's path that addresses
+// nothing: the empty path a zero descriptor carries, and any spelling that
+// resolves against the base URL to the server root, whose 200 holds no rows and
+// would decode as zero rows with a nil error. The test is the resolved target
+// rather than the spelling: "/", ".", "./" and the relative forms that climb
+// past the root all reach it while none of them is empty. Client.Get is not
+// guarded this way, because Client.Identity reads the root through GetInto.
+func (c *Client) refuseRowlessRoot(method, path string) error {
+	if path == "" {
+		return errEmptyPath(method)
+	}
+	ref, err := url.Parse(path)
+	if err != nil {
+		return nil // resolvePath reports the parse failure, naming the path.
+	}
+	resolved := c.baseURL.ResolveReference(ref).EscapedPath()
+	if resolved != "" && resolved != "/" &&
+		strings.TrimSuffix(resolved, "/") != strings.TrimSuffix(c.baseURL.EscapedPath(), "/") {
+		return nil
+	}
+	return fmt.Errorf("plex %s %s: request path addresses nothing; it resolves to the server root, "+
+		"whose answer holds no rows, so nothing was sent: build the path with a path builder or "+
+		"RawPath, and read the root through Client.Identity", method, path)
+}
+
+func errEmptyPath(method string) error {
+	return fmt.Errorf("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
+		"so nothing was sent: build the path with a path builder or RawPath", method)
+}
+
+// do issues one authenticated request and decodes the JSON body into result
+// (skipped when result is nil or the body is empty). A 404 is classified by
+// notFoundError against the call kind, other non-200s map to *StatusError, and
+// bodies are capped at maxBytes with the overflow reported as
+// *ResponseTooLargeError. It decodes whatever it is handed and judges no
+// answer's shape: the envelope refusal lives in readEnvelope, whose target the
+// compiler guarantees is an envelope. An empty path is refused before anything
+// is sent, and refuseRowlessRoot owns the wider refusal.
+func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
+	if path == "" {
+		return errEmptyPath(method)
+	}
+
 	ctx, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -340,7 +464,7 @@ func (c *Client) do(ctx context.Context, method, path string, maxBytes int64, re
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		httpclient.DrainClose(resp.Body)
-		return ErrNotFound
+		return notFoundError(kind, method, path, resp.Status, resp.Header)
 	case resp.StatusCode != http.StatusOK:
 		httpclient.DrainClose(resp.Body)
 		return &StatusError{Method: method, Path: path, Status: resp.Status, Code: resp.StatusCode}
@@ -360,14 +484,21 @@ func (c *Client) do(ctx context.Context, method, path string, maxBytes int64, re
 // endpoints answer 200 with no payload. Trailing non-whitespace after the
 // JSON value stays an error, matching json.Unmarshal's contract.
 func (c *Client) decodeBody(method, path string, body io.Reader, maxBytes int64, result any) error {
-	cr := &countingReader{r: io.LimitReader(body, maxBytes+1)}
+	// The probe reads one byte past the cap to detect an over-cap body. At the
+	// int64 maximum there is no next byte to ask for, and maxBytes+1 would wrap
+	// negative, which io.LimitReader reads as "no bytes at all".
+	limit := maxBytes
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	cr := &countingReader{r: io.LimitReader(body, limit)}
 	dec := json.NewDecoder(cr)
 	decErr := dec.Decode(result)
 
 	overCap := func() error {
 		c.logger.Warn("plexapi: response exceeded read cap",
 			"method", method, "path", path, "cap_bytes", maxBytes)
-		return &ResponseTooLargeError{Path: path, Limit: maxBytes}
+		return &ResponseTooLargeError{Method: method, Path: path, Limit: maxBytes}
 	}
 	// drain consumes the capped remainder without buffering, restoring the
 	// pre-streaming ordering (over-cap wins over any decode error) while
@@ -422,58 +553,147 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Get fetches a server-relative path and decodes the JSON response into
-// result. It is the escape hatch for endpoints without a typed method; the
-// same hardening (path guard, redirect refusal, retries, body cap) applies.
+// Get fetches a server-relative path and decodes the JSON response into the
+// result you hand it, for an endpoint with no typed method, under the same
+// hardening (path guard, redirect refusal, retries, body cap). It judges no
+// answer's shape, so verifying a payload arrived is yours; [Client.GetInto]
+// is that read with the check built in. It sends a route call, so its 404
+// reads by the X-Plex-Protocol header: with it [ErrRouteNotServed], which a
+// degradation arm swallows; without it the [StatusError] IsConfigError
+// reports, a stripped Plex 404 included. Read by key via [Client.Metadata].
 func (c *Client) Get(ctx context.Context, path string, result any) error {
-	return c.do(ctx, http.MethodGet, path, c.maxBody, result)
+	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
+}
+
+// GetInto is [Client.Get] into the [MC] envelope, for an endpoint without a
+// typed method whose answer Plex wraps as it wraps every other: it decodes
+// {"MediaContainer":...} into the caller-owned type T and refuses an answer
+// that carried no envelope at all, an empty body, null or {}, with
+// *UnknownAnswerError. Its out parameter is typed, so the check is the
+// compiler's and holds whatever T is. A 404 classifies as on Get.
+//
+// A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
+func (c *Client) GetInto[T any](ctx context.Context, path string, out *MC[T]) error {
+	return readEnvelope(ctx, c, http.MethodGet, path, callRoute, c.maxBody, out)
 }
 
 // put issues a PUT (no body) and discards the response. Never retried.
-func (c *Client) put(ctx context.Context, path string) error {
-	return c.do(ctx, http.MethodPut, path, c.maxBody, nil)
+func (c *Client) put(ctx context.Context, path string, kind callKind) error {
+	return c.do(ctx, http.MethodPut, path, kind, c.maxBody, nil)
 }
 
 // FetchMetadata fetches a general-cap endpoint and decodes the
 // {"MediaContainer":{"Metadata":[...]}} envelope into the caller-owned item
-// type T. Compose it with the path builders (HistoryPath, MetadataPath,
-// ...); use FetchMetadataList for the ListPath builders (SectionItemsPath,
-// RecentlyAddedPath).
+// type T; FetchMetadataList takes the ListPath builders. A 404's class follows
+// the path's builder ([Path]), and an answer carrying no MediaContainer
+// envelope is *UnknownAnswerError whatever the path named. Its rows are a
+// listing, never one item's answer.
 //
-// A generic METHOD (Go 1.27): the type parameter is the caller's item type,
-// so a consumer that wants to mock this surface wraps it in a non-generic
-// method of its own (see plex-language-sync's internal/plex adapter).
+// A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {
-	return fetchMetadata[T](ctx, c, string(path), c.maxBody)
+	var resp MC[struct {
+		Metadata []T `json:"Metadata"`
+	}]
+	if err := fetchPath(ctx, c, path, &resp); err != nil {
+		return nil, err
+	}
+	return resp.MediaContainer.Metadata, nil
+}
+
+// envelopelessAnswer reports a 200 that carried no MediaContainer envelope at
+// all: an empty body, null or {}. Decoding such an answer into the envelope's
+// value yields that value's zero and a nil error, the same answer a server
+// holding nothing gives, and a caller rebuilding an index from a listing, or
+// pinning the server from its identity, cannot then tell a wrong base URL or
+// a non-Plex JSON origin from content that went away.
+func envelopelessAnswer(method, path string) *UnknownAnswerError {
+	return &UnknownAnswerError{
+		Method:       method,
+		Path:         path,
+		Code:         http.StatusOK,
+		envelopeless: true,
+	}
+}
+
+// FetchMetadataByKey reads one library item by rating key into the
+// caller-owned item type T, the by-key read behind [Client.Metadata], which
+// reads into [Item]. It builds and validates the single-item path itself, so
+// the answer is checked for the asked key before a row reaches T: an answer
+// that does not hold it, a 404 with the X-Plex-Protocol header included, is
+// *UnknownAnswerError, never absence; without that header a [StatusError].
+//
+// A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
+func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (*T, error) {
+	return fetchByKey[T](ctx, c, key)
 }
 
 // FetchMetadataList is FetchMetadata under the large-listing read cap
-// (WithMaxListBodyBytes). It accepts only ListPath.
+// (WithMaxListBodyBytes). It accepts only ListPath, every one of which a
+// listing builder produced from a validated section key, so a 404 for one is
+// *UnknownAnswerError; a zero ListPath carries no path and is refused before
+// any request.
 func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([]T, error) {
-	return fetchMetadata[T](ctx, c, string(path), c.maxListBody)
+	var resp MC[struct {
+		Metadata []T `json:"Metadata"`
+	}]
+	if err := fetchList(ctx, c, path, &resp); err != nil {
+		return nil, err
+	}
+	return resp.MediaContainer.Metadata, nil
 }
 
 // FetchDirectory fetches a general-cap endpoint and decodes the
 // {"MediaContainer":{"Directory":[...]}} envelope (library sections) into
-// the caller-owned type T.
+// the caller-owned type T. A 404 classifies as on FetchMetadata, and an answer
+// carrying no envelope at all (an empty body, null, {}) is
+// *UnknownAnswerError with Code 200: it holds no section list, which is not
+// the same answer as an envelope listing no section, and a wrong base URL or a
+// non-Plex JSON origin answers exactly that way.
 func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, error) {
 	var resp MC[struct {
 		Directory []T `json:"Directory"`
 	}]
-	if err := c.do(ctx, http.MethodGet, string(path), c.maxBody, &resp); err != nil {
+	if err := fetchPath(ctx, c, path, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.Directory, nil
 }
 
-// fetchMetadata is the cap-parameterized core behind FetchMetadata and
-// FetchMetadataList.
-func fetchMetadata[T any](ctx context.Context, c *Client, path string, maxBytes int64) ([]T, error) {
-	var resp MC[struct {
-		Metadata []T `json:"Metadata"`
-	}]
-	if err := c.do(ctx, http.MethodGet, path, maxBytes, &resp); err != nil {
+// fetchByKey is the core behind FetchMetadataByKey and Client.Metadata: it
+// reads the single-item path for key and returns the row carrying that key.
+// Rows arrive raw and only the matching one is decoded into T, so an answer
+// holding other rows proves it holds the asked key before the caller reads
+// one. It is the one site that turns a complete answer without the key into
+// *UnknownAnswerError.
+func fetchByKey[T any](ctx context.Context, c *Client, key RatingKey) (*T, error) {
+	path, err := metadataPath(key)
+	if err != nil {
 		return nil, err
 	}
-	return resp.MediaContainer.Metadata, nil
+	rows, err := c.FetchMetadata[json.RawMessage](ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		var probe struct {
+			RatingKey string `json:"ratingKey"`
+		}
+		if err := json.Unmarshal(row, &probe); err != nil {
+			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, path.path, err)
+		}
+		if probe.RatingKey != key.String() {
+			continue
+		}
+		var item T
+		if err := json.Unmarshal(row, &item); err != nil {
+			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, path.path, err)
+		}
+		return &item, nil
+	}
+	return nil, &UnknownAnswerError{
+		Method:      http.MethodGet,
+		Path:        path.path,
+		Code:        http.StatusOK,
+		namedObject: true,
+	}
 }

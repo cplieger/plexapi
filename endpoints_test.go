@@ -22,12 +22,15 @@ import (
 	"github.com/cplieger/go/xmlx"
 )
 
-// fixtureServer serves canned JSON per path prefix and records requests.
+// fixtureServer serves canned JSON per path prefix and records requests. It
+// sets X-Plex-Protocol on every answer, the 404 included, because the rule
+// that reads it must be exercised against an answer a Plex server wrote.
 func fixtureServer(t *testing.T, routes map[string]string) (*httptest.Server, *[]string) {
 	t.Helper()
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.RequestURI)
+		w.Header().Set(plexProtocolHeader, "1.0")
 		// Longest matching prefix wins: a bare "/" route would otherwise
 		// shadow everything on random map order.
 		best := ""
@@ -145,13 +148,48 @@ func TestMetadataPolymorphic(t *testing.T) {
 	}
 }
 
-func TestMetadataEmptyIsNotFound(t *testing.T) {
-	srv, _ := fixtureServer(t, map[string]string{
-		"/library/metadata/42": `{"MediaContainer":{"Metadata":[]}}`,
-	})
-	_, err := newTestClient(t, srv).Metadata(t.Context(), "42")
-	if !IsNotFound(err) {
-		t.Errorf("err = %v, want ErrNotFound for empty metadata", err)
+func TestMetadataKeylessAnswerIsUnknown(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ``},
+		{name: "null", body: `null`},
+		{name: "empty object", body: `{}`},
+		{name: "empty container", body: `{"MediaContainer":{}}`},
+		{name: "no rows", body: `{"MediaContainer":{"Metadata":[]}}`},
+		{name: "another key", body: `{"MediaContainer":{"Metadata":[{"ratingKey":"43"}]}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, _ := fixtureServer(t, map[string]string{"/library/metadata/42": tt.body})
+			_, err := newTestClient(t, srv).Metadata(t.Context(), "42")
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v, want *UnknownAnswerError", err)
+			}
+			ua, _ := errors.AsType[*UnknownAnswerError](err)
+			if ua.Code != http.StatusOK {
+				t.Errorf("Code = %d, want 200", ua.Code)
+			}
+			if !strings.Contains(err.Error(), "GET /library/metadata/42") {
+				t.Errorf("message %q does not name the call", err)
+			}
+			if strings.Contains(err.Error(), "token") {
+				t.Errorf("message %q blames a credential, which answers 404 and never this 200", err)
+			}
+		})
+	}
+}
+
+func TestMetadataAnswersWithTheAskedKey(t *testing.T) {
+	answer := loadAnswer(t, "answer-item-present")
+	srv, _ := fixtureServer(t, map[string]string{"/library/metadata/677391": answer.Body})
+	it, err := newTestClient(t, srv).Metadata(t.Context(), "677391")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.RatingKey != "677391" || it.Title != "2 Fast 2 Furious" {
+		t.Errorf("Metadata = %q %q, want the asked key's item", it.RatingKey, it.Title)
 	}
 }
 
@@ -188,34 +226,20 @@ func TestRefreshMetadataRejectsInvalidRatingKey(t *testing.T) {
 		{"path segment", "show/42"},
 		{"dot segment", "42/../1"},
 		{"space", "4 2"},
+		{"negative", "-1"},
+		{"signed", "+1"},
+		{"leading zero", "0042"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, want := MetadataPath(tc.key)
+			_, want := metadataPath(tc.key)
 			err := c.RefreshMetadata(t.Context(), tc.key)
 			if want == nil || err == nil || err.Error() != want.Error() {
-				t.Errorf("RefreshMetadata(%q) = %v, want MetadataPath's %v", tc.key, err, want)
+				t.Errorf("RefreshMetadata(%q) = %v, want the rating-key check's %v", tc.key, err, want)
 			}
 		})
 	}
 	if len(uris) != 0 {
 		t.Fatalf("server received %q for invalid keys, want no request", uris)
-	}
-	// strconv.Atoi accepts a sign, so MetadataPath does too; RefreshMetadata
-	// answers exactly as it does.
-	for _, key := range []RatingKey{"-1", "+1"} {
-		t.Run("sign "+string(key[0]), func(t *testing.T) {
-			uris = nil
-			path, err := MetadataPath(key)
-			if err != nil {
-				t.Fatalf("MetadataPath(%q) = %v", key, err)
-			}
-			if err := c.RefreshMetadata(t.Context(), key); err != nil {
-				t.Fatalf("RefreshMetadata(%q) = %v", key, err)
-			}
-			if want := []string{string(path) + "/refresh"}; !slices.Equal(uris, want) {
-				t.Errorf("requests = %q, want %q", uris, want)
-			}
-		})
 	}
 }
 
@@ -274,41 +298,6 @@ func TestChildrenAndAllLeaves(t *testing.T) {
 	}
 }
 
-func TestItemExists(t *testing.T) {
-	tests := []struct {
-		name       string
-		status     int
-		wantExists bool
-		wantErr    bool
-	}{
-		{name: "200 exists", status: 200, wantExists: true},
-		{name: "404 does not", status: 404},
-		{name: "401 undetermined", status: 401, wantErr: true},
-		{name: "500 undetermined", status: 500, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tt.status)
-			}))
-			defer srv.Close()
-			got, err := newTestClient(t, srv, WithMaxAttempts(1)).ItemExists(t.Context(), "5")
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got != tt.wantExists {
-				t.Errorf("exists = %v, want %v", got, tt.wantExists)
-			}
-		})
-	}
-	t.Run("invalid key rejected", func(t *testing.T) {
-		c, _ := New("http://plex:32400", "tok")
-		if _, err := c.ItemExists(t.Context(), "abc"); err == nil {
-			t.Error("non-numeric key accepted")
-		}
-	})
-}
-
 func TestShowForEpisodeGUID(t *testing.T) {
 	tests := []struct {
 		name string
@@ -317,11 +306,15 @@ func TestShowForEpisodeGUID(t *testing.T) {
 	}{
 		{name: "single show", want: "9", body: `{"MediaContainer":{"Metadata":[
 			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"9"}]}}`},
-		{name: "ambiguous yields empty", want: "", body: `{"MediaContainer":{"Metadata":[
-			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"8"}]}}`},
-		{name: "malformed grandparent yields empty", want: "", body: `{"MediaContainer":{"Metadata":[
-			{"grandparentRatingKey":"nope"}]}}`},
 		{name: "no matches yields empty", want: "", body: `{"MediaContainer":{"Metadata":[]}}`},
+		// A GUID can name a movie or a show (ItemsByGUID's own example,
+		// imdb://tt0903747, is such a GUID). Those rows carry no
+		// grandparentRatingKey, and the honest answer is that the GUID named no
+		// episode, not that the answer held a bad rating key.
+		{name: "match that is no episode names no show", want: "", body: `{"MediaContainer":{"Metadata":[
+			{"ratingKey":"7","type":"movie"}]}}`},
+		{name: "episode beside a match that is no episode", want: "9", body: `{"MediaContainer":{"Metadata":[
+			{"ratingKey":"7","type":"show"},{"grandparentRatingKey":"9"}]}}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -338,11 +331,68 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			}
 		})
 	}
-	t.Run("empty guid short-circuits", func(t *testing.T) {
-		c, _ := New("http://plex:32400", "tok")
+	// An ambiguous GUID is its own signal: answering ("", nil) would read at a
+	// caller exactly like "no show matched", which is a decision it must not
+	// take from matches that disagree.
+	t.Run("matches disagreeing on their show", func(t *testing.T) {
+		body := `{"MediaContainer":{"Metadata":[
+			{"grandparentRatingKey":"9"},{"grandparentRatingKey":"8"}]}}`
+		srv, _ := fixtureServer(t, map[string]string{"/library/all": body})
+		got, err := newTestClient(t, srv).ShowForEpisodeGUID(t.Context(), "plex://episode/abc")
+		if !errors.Is(err, ErrAmbiguousGUID) {
+			t.Fatalf("err = %v, want ErrAmbiguousGUID", err)
+		}
+		if got != "" {
+			t.Errorf("show = %q with an error, want %q", got, "")
+		}
+		if !strings.Contains(err.Error(), "GET /library/all") {
+			t.Errorf("message %q does not name the call", err)
+		}
+		if !strings.Contains(err.Error(), "guid=plex%3A%2F%2Fepisode%2Fabc") {
+			t.Errorf("message %q does not name the GUID searched, so two lookups read alike", err)
+		}
+	})
+	for _, gp := range []string{"nope", "0", "007", "-7", "9223372036854775808"} {
+		t.Run("refused grandparent "+gp, func(t *testing.T) {
+			body := `{"MediaContainer":{"Metadata":[{"grandparentRatingKey":"` + gp + `"}]}}`
+			srv, _ := fixtureServer(t, map[string]string{"/library/all": body})
+			got, err := newTestClient(t, srv).ShowForEpisodeGUID(t.Context(), "plex://episode/abc")
+			if err == nil {
+				t.Fatalf("show = %q, want an error for a key the library will not read", got)
+			}
+			if got != "" {
+				t.Errorf("show = %q with an error, want %q", got, "")
+			}
+			if !strings.Contains(err.Error(), "grandparentRatingKey") || !strings.Contains(err.Error(), gp) {
+				t.Errorf("err = %q, want it to name grandparentRatingKey and %q", err, gp)
+			}
+			if !strings.Contains(err.Error(), "guid=plex%3A%2F%2Fepisode%2Fabc") {
+				t.Errorf("err = %q, want it to name the GUID searched", err)
+			}
+		})
+	}
+	// An empty GUID names nothing to match, and no row set is an honest answer
+	// to it: zero rows read at a caller exactly like a GUID the library holds
+	// no item for, so an unset GUID field must not buy that answer.
+	t.Run("empty guid is refused before any request", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			t.Errorf("an empty GUID reached the server: %s %s", r.Method, r.RequestURI)
+		}))
+		defer srv.Close()
+		c := newTestClient(t, srv)
 		items, err := c.ItemsByGUID(t.Context(), "")
-		if err != nil || items != nil {
-			t.Errorf("ItemsByGUID(\"\") = %v, %v", items, err)
+		if err == nil || !strings.Contains(err.Error(), "invalid GUID") {
+			t.Errorf("ItemsByGUID(\"\") = %v, %v, want an invalid-GUID rejection", items, err)
+		}
+		if items != nil {
+			t.Errorf("ItemsByGUID(\"\") = %v with an error, want no rows", items)
+		}
+		show, err := c.ShowForEpisodeGUID(t.Context(), "")
+		if err == nil || !strings.Contains(err.Error(), "invalid GUID") {
+			t.Errorf("ShowForEpisodeGUID(\"\") = %q, %v, want an invalid-GUID rejection", show, err)
+		}
+		if show != "" {
+			t.Errorf("ShowForEpisodeGUID(\"\") = %q with an error, want %q", show, "")
 		}
 	})
 }
@@ -527,15 +577,12 @@ func TestProvidersAndStatistics(t *testing.T) {
 }
 
 // TestStatisticsWithoutPlexPass pins graceful degradation: the endpoints
-// 404 without Plex Pass and surface as ErrNotFound.
+// 404 without Plex Pass and surface as ErrRouteNotServed.
 func TestStatisticsWithoutPlexPass(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
+	srv := answerServer(t, "answer-route-missing")
 	_, err := newTestClient(t, srv).StatisticsResources(t.Context(), 6)
-	if !IsNotFound(err) {
-		t.Errorf("err = %v, want ErrNotFound", err)
+	if !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("err = %v, want ErrRouteNotServed", err)
 	}
 }
 
@@ -873,8 +920,8 @@ func TestUpdateStatusAbsentFields(t *testing.T) {
 
 func TestUpdateStatusNotFound(t *testing.T) {
 	srv, _ := fixtureServer(t, map[string]string{})
-	if _, err := newTestClient(t, srv).UpdateStatus(t.Context()); !errors.Is(err, ErrNotFound) {
-		t.Errorf("UpdateStatus() on 404 = %v, want ErrNotFound", err)
+	if _, err := newTestClient(t, srv).UpdateStatus(t.Context()); !errors.Is(err, ErrRouteNotServed) {
+		t.Errorf("UpdateStatus() on 404 = %v, want ErrRouteNotServed", err)
 	}
 }
 

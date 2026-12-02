@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,15 +34,12 @@ func (r *warnRecorder) WithGroup(string) slog.Handler      { return r }
 
 // captureLog makes a recorder slog's default handler for the test's duration.
 // Callers must be serial (no t.Parallel): the default logger is a process
-// global.
-//
-// slog.SetDefault also points the standard log package at the installed
-// handler, and it skips that redirect when the logger being installed carries
-// slog's own default handler. Reinstalling the previous logger therefore does
-// not undo the redirect, so the writer and flags are saved and restored
-// explicitly. slog goes back first: reinstalling a previous handler that is not
-// slog's default re-runs the redirect and would overwrite a log restore done
-// before it.
+// global. slog.SetDefault also redirects the standard log package and skips
+// that redirect when it installs a logger carrying slog's own default handler,
+// so reinstalling the previous logger does not undo it: the writer and flags
+// are saved and restored explicitly, and slog goes back first because a
+// handler that is not slog's default re-runs the redirect and would overwrite
+// a log restore done before it.
 func captureLog(t *testing.T) *warnRecorder {
 	t.Helper()
 	rec := &warnRecorder{}
@@ -363,6 +361,29 @@ func TestTVRefusesRedirects(t *testing.T) {
 				t.Errorf("the %d was followed: the admin token reached the redirect target", tt.status)
 			}
 		})
+	}
+}
+
+// TestMaxBodyBytesAtInt64Max pins the saturating probe limit: at the int64
+// maximum there is no byte past the cap to ask for, and a wrapping maxBytes+1
+// would make io.LimitReader read nothing, turning every live answer into an
+// empty body.
+func TestMaxBodyBytesAtInt64Max(t *testing.T) {
+	answer := loadAnswer(t, "answer-item-present")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(answer.Body))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "tok", WithMaxBodyBytes(math.MaxInt64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := c.Metadata(t.Context(), "677391")
+	if err != nil {
+		t.Fatalf("Metadata under WithMaxBodyBytes(math.MaxInt64) = %v", err)
+	}
+	if it.RatingKey != "677391" {
+		t.Errorf("RatingKey = %q, want 677391", it.RatingKey)
 	}
 }
 

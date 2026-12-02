@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"encoding/pem"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -22,79 +23,82 @@ func TestPathBuilders(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "sessions", build: func() (string, error) { return string(SessionsPath()), nil },
+			name: "sessions", build: func() (string, error) { return SessionsPath().String(), nil },
 			want: "/status/sessions",
 		},
 		{
-			name: "sections", build: func() (string, error) { return string(SectionsPath()), nil },
+			name: "sections", build: func() (string, error) { return SectionsPath().String(), nil },
 			want: "/library/sections",
 		},
 		{
-			name: "history", build: func() (string, error) { return string(HistoryPath(1700000000)), nil },
+			name: "history", build: func() (string, error) { return HistoryPath(1700000000).String(), nil },
 			want: "/status/sessions/history/all?sort=viewedAt:desc&viewedAt>=1700000000",
 		},
 		{
-			name: "section items", build: func() (string, error) { p, err := SectionItemsPath("2"); return string(p), err },
+			name: "section items", build: func() (string, error) { p, err := SectionItemsPath("2"); return p.String(), err },
 			want: "/library/sections/2/all",
 		},
 		{
-			name: "section items invalid key", build: func() (string, error) { p, err := SectionItemsPath("2; DROP"); return string(p), err },
+			name: "section items invalid key", build: func() (string, error) { p, err := SectionItemsPath("2; DROP"); return p.String(), err },
 			wantErr: true,
 		},
 		{
-			name: "recently added", build: func() (string, error) { p, err := RecentlyAddedPath("5", 4, 1700000000); return string(p), err },
+			name: "recently added", build: func() (string, error) { p, err := RecentlyAddedPath("5", 4, 1700000000); return p.String(), err },
 			want: "/library/sections/5/all?type=4&sort=addedAt:desc&addedAt>=1700000000",
 		},
 		{
-			name: "recently added invalid key", build: func() (string, error) { p, err := RecentlyAddedPath("abc", 4, 0); return string(p), err },
+			name: "recently added invalid key", build: func() (string, error) { p, err := RecentlyAddedPath("abc", 4, 0); return p.String(), err },
 			wantErr: true,
 		},
 		{
-			name: "metadata", build: func() (string, error) { p, err := MetadataPath("42"); return string(p), err },
+			name: "metadata", build: func() (string, error) { p, err := metadataPath("42"); return p.String(), err },
 			want: "/library/metadata/42",
 		},
 		{
-			name: "metadata invalid key", build: func() (string, error) { p, err := MetadataPath("../etc"); return string(p), err },
+			name: "metadata invalid key", build: func() (string, error) { p, err := metadataPath("../etc"); return p.String(), err },
 			wantErr: true,
 		},
 		{
-			name: "children", build: func() (string, error) { p, err := ChildrenPath("7"); return string(p), err },
+			name: "children", build: func() (string, error) { p, err := ChildrenPath("7"); return p.String(), err },
 			want: "/library/metadata/7/children",
 		},
 		{
-			name: "children invalid key", build: func() (string, error) { p, err := ChildrenPath("x"); return string(p), err },
+			name: "children invalid key", build: func() (string, error) { p, err := ChildrenPath("x"); return p.String(), err },
 			wantErr: true,
 		},
 		{
-			name: "all leaves", build: func() (string, error) { p, err := AllLeavesPath("7"); return string(p), err },
+			name: "all leaves", build: func() (string, error) { p, err := AllLeavesPath("7"); return p.String(), err },
 			want: "/library/metadata/7/allLeaves",
 		},
 		{
-			name: "all leaves invalid key", build: func() (string, error) { p, err := AllLeavesPath(""); return string(p), err },
+			name: "all leaves invalid key", build: func() (string, error) { p, err := AllLeavesPath(""); return p.String(), err },
 			wantErr: true,
 		},
 		{
 			name: "section items page typed", build: func() (string, error) {
 				p, err := SectionItemsPagePath("2", 4, Page{Start: 500, Size: 250})
-				return string(p), err
+				return p.String(), err
 			},
 			want: "/library/sections/2/all?X-Plex-Container-Size=250&X-Plex-Container-Start=500&type=4",
 		},
 		{
-			name: "section items page unfiltered", build: func() (string, error) { p, err := SectionItemsPagePath("2", 0, Page{Size: 500}); return string(p), err },
+			name: "section items page unfiltered", build: func() (string, error) {
+				p, err := SectionItemsPagePath("2", 0, Page{Size: 500})
+				return p.String(), err
+			},
 			want: "/library/sections/2/all?X-Plex-Container-Size=500&X-Plex-Container-Start=0",
 		},
 		{
 			name: "section items page invalid key", build: func() (string, error) {
 				p, err := SectionItemsPagePath("2/../1", 4, Page{Size: 500})
-				return string(p), err
+				return p.String(), err
 			},
 			wantErr: true,
 		},
 		{
 			name: "history page", build: func() (string, error) {
 				p, err := HistoryPagePath(1700000000, Page{Start: 250, Size: 250})
-				return string(p), err
+				return p.String(), err
 			},
 			want: "/status/sessions/history/all?sort=viewedAt:asc&viewedAt>=1700000000&X-Plex-Container-Start=250&X-Plex-Container-Size=250",
 		},
@@ -152,7 +156,7 @@ func TestBuilderCapClasses(t *testing.T) {
 	}
 	requireListPath(updated)
 
-	meta, err := MetadataPath("1")
+	meta, err := metadataPath("1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,15 +193,15 @@ func TestUpdatedSincePathValidates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := ListPath("/library/sections/3/all?type=4&sort=updatedAt:asc&updatedAt>=1792199733"); got != want {
-			t.Errorf("path = %q, want %q", got, want)
+		if want := "/library/sections/3/all?type=4&sort=updatedAt:asc&updatedAt>=1792199733"; got.String() != want {
+			t.Errorf("path = %q, want %q", got.String(), want)
 		}
 		movies, err := UpdatedSincePath("1", MetadataTypeMovie, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := ListPath("/library/sections/1/all?type=1&sort=updatedAt:asc&updatedAt>=0"); movies != want {
-			t.Errorf("path = %q, want %q", movies, want)
+		if want := "/library/sections/1/all?type=1&sort=updatedAt:asc&updatedAt>=0"; movies.String() != want {
+			t.Errorf("path = %q, want %q", movies.String(), want)
 		}
 	})
 
@@ -229,7 +233,7 @@ func TestUpdatedSincePathValidates(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if p, err := UpdatedSincePath(tt.section, tt.metadataType, tt.since); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("UpdatedSincePath = %q, %v, want an error naming %q", p, err, tt.wantErr)
+				t.Errorf("UpdatedSincePath = %q, %v, want an error naming %q", p.String(), err, tt.wantErr)
 			}
 			before := requests.Load()
 			_, errs := collectItems(c.UpdatedSince(t.Context(), tt.section, tt.metadataType, tt.since, 10, nil))
@@ -254,10 +258,10 @@ func TestPagePathsRejectBadPage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if p, err := SectionItemsPagePath("1", 4, tc.page); err == nil {
-				t.Errorf("SectionItemsPagePath(%+v) = %q, want an error", tc.page, p)
+				t.Errorf("SectionItemsPagePath(%+v) = %q, want an error", tc.page, p.String())
 			}
 			if p, err := HistoryPagePath(0, tc.page); err == nil {
-				t.Errorf("HistoryPagePath(%+v) = %q, want an error", tc.page, p)
+				t.Errorf("HistoryPagePath(%+v) = %q, want an error", tc.page, p.String())
 			}
 		})
 	}
@@ -313,7 +317,8 @@ func TestFetchDirectoryConsumerType(t *testing.T) {
 
 // TestFetchCapClasses pins the cap split: FetchMetadata enforces the
 // general cap while FetchMetadataList admits the same body under a raised
-// list cap.
+// list cap, for a hand-built descriptor as for a builder's, which is why the
+// escape hatch has a list half.
 func TestFetchCapClasses(t *testing.T) {
 	payload := `{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"` + strings.Repeat("x", 200) + `"}]}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -322,11 +327,76 @@ func TestFetchCapClasses(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxBodyBytes(16), WithMaxListBodyBytes(1<<20))
 
-	if _, err := c.FetchMetadata[consumerItem](t.Context(), "/x"); err == nil {
+	list, err := SectionItemsPath("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.FetchMetadata[consumerItem](t.Context(), RawPath(list.String())); err == nil {
 		t.Error("FetchMetadata under a tiny general cap should overflow")
 	}
-	if _, err := c.FetchMetadataList[consumerItem](t.Context(), "/x"); err != nil {
+	if _, err := c.FetchMetadataList[consumerItem](t.Context(), list); err != nil {
 		t.Errorf("FetchMetadataList under the raised list cap: %v", err)
+	}
+	if _, err := c.FetchMetadataList[consumerItem](t.Context(), RawListPath(list.String())); err != nil {
+		t.Errorf("RawListPath under the raised list cap: %v", err)
+	}
+}
+
+// TestLibraryCallCapClasses pins the same split on the typed library calls: a
+// section listing reads under the list cap and every other read under the
+// general cap, so the cap a call decodes under follows its descriptor's type
+// rather than the call site.
+func TestLibraryCallCapClasses(t *testing.T) {
+	payload := `{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"1","title":"` +
+		strings.Repeat("x", 200) + `"}]}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(payload))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxBodyBytes(16), WithMaxListBodyBytes(1<<20))
+
+	listings := []struct {
+		name string
+		call func() error
+	}{
+		{name: "SectionItems", call: func() error { _, err := c.SectionItems(t.Context(), "1"); return err }},
+		{name: "RecentlyAdded", call: func() error {
+			_, err := c.RecentlyAdded(t.Context(), "1", MetadataTypeMovie, 0)
+			return err
+		}},
+		{name: "SectionItemsPage", call: func() error {
+			_, _, err := c.SectionItemsPage(t.Context(), "1", 0, Page{Size: 1})
+			return err
+		}},
+	}
+	for _, tc := range listings {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(); err != nil {
+				t.Errorf("under the raised list cap: %v", err)
+			}
+		})
+	}
+
+	general := []struct {
+		name string
+		call func() error
+	}{
+		{name: "Children", call: func() error { _, err := c.Children(t.Context(), "1"); return err }},
+		{name: "AllLeaves", call: func() error { _, err := c.AllLeaves(t.Context(), "1"); return err }},
+		{name: "CountSectionItems", call: func() error {
+			_, err := c.CountSectionItems(t.Context(), "1", 0)
+			return err
+		}},
+		{name: "Metadata", call: func() error { _, err := c.Metadata(t.Context(), "1"); return err }},
+		{name: "History", call: func() error { _, err := c.History(t.Context(), 0); return err }},
+	}
+	for _, tc := range general {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if _, ok := errors.AsType[*ResponseTooLargeError](err); !ok {
+				t.Errorf("err = %v (%T), want *ResponseTooLargeError under the tiny general cap", err, err)
+			}
+		})
 	}
 }
 

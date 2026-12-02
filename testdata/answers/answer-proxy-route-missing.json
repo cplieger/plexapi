@@ -1,0 +1,11 @@
+{
+ "request": "GET /this/route/does/not/exist through the Caddy reverse proxy in front of Plex, over HTTP/2",
+ "pms": "1.43.7.11114",
+ "status": 404,
+ "headers": {
+  "content-type": "text/html",
+  "via": "1.1 Caddy",
+  "x-plex-protocol": "1.0"
+ },
+ "body": "<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>"
+}

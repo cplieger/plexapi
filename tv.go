@@ -110,7 +110,7 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 	body, err := httpclient.ReadLimitedBody(resp.Body, DefaultMaxBodyBytes)
 	if err != nil {
 		if _, ok := errors.AsType[*httpclient.ResponseTooLargeError](err); ok {
-			return nil, &ResponseTooLargeError{Path: apiPath, Limit: DefaultMaxBodyBytes}
+			return nil, &ResponseTooLargeError{Method: http.MethodGet, Path: apiPath, Limit: DefaultMaxBodyBytes}
 		}
 		return nil, fmt.Errorf("plex.tv shared_servers: reading body: %w", err)
 	}

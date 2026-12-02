@@ -1,16 +1,48 @@
 # Recorded answers
 
-Each JSON file here is one answer from a real Plex Media Server 1.43.4, recorded with `curl` and a read-only `GET` on 2026-10-17, 2026-10-18 and 2026-10-19. The token went in the `X-Plex-Token` header only, so no URL or answer carried it.
+Each JSON file here is one recorded HTTP answer. The `PMS` column owns its origin: the Plex Media Server version the answer came from, or the record that the origin was not Plex at all. Most captures are read-only `GET`s against a real Plex server, and the tables say where that does not hold: `answers/` holds two `PUT` captures and two answers no Plex server wrote. Where a capture sent a token at all, it went in the `X-Plex-Token` header, so no URL and no answer carried one.
 
-| File | Request | What it pins |
-| --- | --- | --- |
-| `sections.json` | `GET /library/sections` | The section directory: keys, types, titles, `scannedAt` and locations |
-| `movie-two-sidecars.json` | `GET /library/metadata/<key>` for a movie with two sidecar subtitle files | `Part.file`, and `Stream.key` on the two sidecar streams only, never on an embedded track |
-| `two-episode-file.json` | `GET /library/sections/<key>/all?type=4&id=<a>,<b>` for two episodes stored in one file | One `Part.file` path under both episodes |
-| `recently-added.json` | `GET /library/sections/<key>/all?type=1&sort=addedAt:desc&addedAt>=1791504000` | A recently-added read of a movie section, newest first |
-| `upgraded-file-before.json` | `GET /library/sections/<key>/all?type=4`, cut to the one episode's row with `size` set to 1, recorded before its file was upgraded | The episode as it stood: its `addedAt`, `updatedAt`, media, part and file |
-| `upgraded-file-after.json` | `GET /library/sections/<key>/all?type=4&id=<key>` for the same episode, after Plex scanned the upgraded file | An upgrade keeps `ratingKey` and `addedAt`, moves `updatedAt`, and gives the media and part new ids and the new `Part.file` |
-| `updated-since.json` | `GET /library/sections/<key>/all?type=4&sort=updatedAt:asc&updatedAt>=1792200404&X-Plex-Container-Start=0&X-Plex-Container-Size=50` | An updated-since read: every row at or after the bound and ascending by `updatedAt`, eight rows sharing one second, and the upgraded episode last with its moved `updatedAt` and kept `addedAt` |
+A test comment naming a version reads it from these tables only where it cites this file: `TestUpdatedSinceRecordedAnswer` in `endpoints_test.go` and `TestDecodeUpgradedFilePair` in `types_test.go`. The comments on `TestSessionsDecodesSessionGraph` and `TestIdentityAndAdminAccount` name Plex 1.43.3, a version no row here carries, because they record a live wire-shape check against a running server rather than a fixture.
+
+The files in this directory are bodies only. The files in `answers/` are whole answers, with the status and the headers the rule reads.
+
+## Bodies
+
+Recorded with `curl` and a read-only `GET` on 2026-10-17, 2026-10-18 and 2026-10-19.
+
+| File | PMS | Request | What it pins |
+| --- | --- | --- | --- |
+| `sections.json` | 1.43.4 | `GET /library/sections` | The section directory: keys, types, titles, `scannedAt` and locations |
+| `movie-two-sidecars.json` | 1.43.4 | `GET /library/metadata/<key>` for a movie with two sidecar subtitle files | `Part.file`, and `Stream.key` on the two sidecar streams only, never on an embedded track |
+| `two-episode-file.json` | 1.43.4 | `GET /library/sections/<key>/all?type=4&id=<a>,<b>` for two episodes stored in one file | One `Part.file` path under both episodes |
+| `recently-added.json` | 1.43.4 | `GET /library/sections/<key>/all?type=1&sort=addedAt:desc&addedAt>=1791504000` | A recently-added read of a movie section, newest first |
+| `upgraded-file-before.json` | 1.43.4 | `GET /library/sections/<key>/all?type=4`, cut to the one episode's row with `size` set to 1, recorded before its file was upgraded | The episode as it stood: its `addedAt`, `updatedAt`, media, part and file |
+| `upgraded-file-after.json` | 1.43.4 | `GET /library/sections/<key>/all?type=4&id=<key>` for the same episode, after Plex scanned the upgraded file | An upgrade keeps `ratingKey` and `addedAt`, moves `updatedAt`, and gives the media and part new ids and the new `Part.file` |
+| `updated-since.json` | 1.43.4 | `GET /library/sections/<key>/all?type=4&sort=updatedAt:asc&updatedAt>=1792200404&X-Plex-Container-Start=0&X-Plex-Container-Size=50` | An updated-since read: every row at or after the bound and ascending by `updatedAt`, eight rows sharing one second, and the upgraded episode last with its moved `updatedAt` and kept `addedAt` |
+
+## Whole answers, in `answers/`
+
+Recorded on 2026-12-01, each as one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`. Every direct 404 below is byte-identical: a missing key, an unserved route, a refresh of a missing key, a stream write against a part the server does not hold, and a by-key read with no token or a wrong one all produce one answer, which is why no answer in this library reports that an item is gone. A credential fault does not produce it: Plex answers the existence question first, so a key the server holds answers 401 without a usable token while a key it does not hold answers 404 whatever token is sent. The two rows that came through the reverse proxy in front of Plex arrived over HTTP/2, which lowercases header names and drops `Content-Length`. The last row came through a local Caddy over HTTP/1.1, configured to add `X-Plex-Protocol` to an origin that is not Plex.
+
+| File | PMS | Request | Status | `X-Plex-Protocol` | What it pins |
+| --- | --- | --- | --- | --- | --- |
+| `answer-item-missing.json` | 1.43.7.11114 | `GET /library/metadata/99999999`, a key the server does not hold | 404 | yes | A by-key read of a missing key is an unknown answer, never absence |
+| `answer-route-missing.json` | 1.43.7.11114 | `GET /this/route/does/not/exist` | 404 | yes | The same answer for an unserved route, which is what makes the header useless as an absence witness |
+| `answer-refresh-missing.json` | 1.43.7.11114 | `PUT /library/metadata/99999999/refresh` | 404 | yes | A refresh PUT's 404 shows nothing about the item |
+| `answer-stream-write-missing.json` | 1.43.7.11114 | `PUT /library/parts/99999999?audioStreamID=1&allParts=1`, a part the server does not hold | 404 | yes | A stream write's path names a media part, so its 404 is an unknown answer and a failed write, never a route a caller may degrade on |
+| `answer-no-token.json` | 1.43.7.11114 | `GET /library/metadata/99999999` with no token at all | 404 | yes | A missing key answers 404 even with no token: the existence question is answered before the credential one |
+| `answer-missing-key-bad-token.json` | 1.43.7.11114 | `GET /library/metadata/99999999` with a wrong token | 404 | yes | The same 404 for a wrong token, so a by-key 404 carries no credential meaning |
+| `answer-held-key-no-token.json` | 1.43.7.11114 | `GET /library/metadata/677391`, a key the server holds, with no token | 401 | yes | A credential fault on a key the server holds is a 401, not a 404 |
+| `answer-route-no-token.json` | 1.43.7.11114 | `GET /status/sessions` with no token | 401 | yes | A route call's credential fault is a 401 too, so `ErrRouteNotServed` carries no credential cause |
+| `answer-identity.json` | 1.43.7.11114 | `GET /identity` | 200 | yes | A route call's real Plex 200 decodes, so only a 404 makes the server-identity check fatal. `Client.Identity` reads `/`, which no capture covers, so the test that reads this row drives the path the capture holds |
+| `answer-item-present.json` | 1.43.7.11114 | `GET /library/metadata/677391`, a key the server holds | 200 | yes | A 200 whose envelope holds the asked key |
+| `answer-proxy-route-missing.json` | 1.43.7.11114, through Caddy | `GET /this/route/does/not/exist` through the reverse proxy | 404 | yes, name lowercased | A proxied Plex 404 keeps its classification |
+| `answer-wrong-base.json` | not Plex: the site a reverse proxy served instead | `GET /library/metadata/99999999` against a base URL pointing at another site | 404 | no | A 404 no Plex server wrote is a configuration fault |
+| `answer-proxy-added-marker.json` | not Plex: a local origin behind a proxy that adds the marker | any GET against a base URL pointing at a non-Plex origin behind a Caddy running `header_down X-Plex-Protocol 1.0` | 404 | yes, the proxy added it | The rule's one fail-open direction: an injected marker takes a configuration fault to the Plex branch, so the call decides the class, and neither class is absence |
+
+No recording covers `GET /`, the route `Client.Identity` reads: the capture set holds `/identity` instead, which the `answer-identity.json` row above pins as the same kind of route call. None covers a 404 whose `X-Plex-Protocol` value is not `1.0`, because this server writes `1.0` on every answer; the test that pins how the value is read says so. None covers plex.tv: the owed capture is a `GET /api/servers/<id>/shared_servers` answer with a payload-less body, and what it settles is whether such a body is plex.tv's empty-list shape or an answer that carried no payload at all. Until it lands, `TV.SharedServers` keeps reading an empty body as zero shared servers with a nil error, which is the one stated exception to the envelope rule the media-server client applies; when it lands, that arm moves onto the envelope rule.
+
+Each answer keeps only the headers an allowlist admits: `Content-Type`, `Via` and `X-Plex-Protocol`, in the case the capture delivered them. `Date`, `Connection`, `Keep-Alive`, `Cache-Control`, `Content-Length`, `Server`, `Alt-Svc`, `Etag`, `Vary`, `X-Powered-By` and the `X-Plex-Content-*-Length` pair are dropped: no rule reads them, `Date` and `Etag` change on every capture, and a stale `Content-Length` would contradict the body a test server writes. `TestFixturesHoldNoSecret` enforces the allowlist and requires a `pms` version on every file.
 
 ## Scrubbing
 
@@ -21,5 +53,6 @@ Before a file was copied in, a script rewrote these values:
 - Every `tagKey` became `tagkey-<n>` the same way.
 - Any `X-Plex-Token` query parameter was removed.
 - Account, family and host names in titles, collections and paths became a neutral word.
+- `answer-wrong-base.json`'s body was cut to a short neutral HTML 404 page. The capture was a 2.6 KB page naming its host and its framework, and the only fact the rule reads from it is that the answer is HTML with no `X-Plex-Protocol` header.
 
 The script refused to write a file that still held `X-Plex-Token`, `X-Api-Key`, `apikey=`, `accessToken`, `authToken` or the server's host name. `TestFixturesHoldNoSecret` checks the five credential markers and the placeholder forms on every file, and gitleaks scans the directory in CI.

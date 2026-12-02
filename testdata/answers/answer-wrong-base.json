@@ -1,0 +1,10 @@
+{
+ "request": "GET /library/metadata/99999999 against a base URL pointing at a site that is not Plex",
+ "pms": "not Plex: the site a reverse proxy served instead",
+ "status": 404,
+ "headers": {
+  "content-type": "text/html; charset=utf-8",
+  "via": "1.1 Caddy"
+ },
+ "body": "<!DOCTYPE html><html lang=\"en\"><head><title>404: This page could not be found</title></head><body><h1>404</h1><p>This page could not be found.</p></body></html>"
+}

@@ -1,0 +1,11 @@
+{
+ "request": "any GET against a base URL pointing at a non-Plex origin behind a Caddy running header_down X-Plex-Protocol 1.0; the origin answers every GET with this 404",
+ "pms": "not Plex: a local origin behind a proxy that adds the marker",
+ "status": 404,
+ "headers": {
+  "Content-Type": "text/html",
+  "Via": "1.0 Caddy",
+  "X-Plex-Protocol": "1.0"
+ },
+ "body": "<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>\n"
+}

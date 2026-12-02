@@ -3,15 +3,126 @@ package plexapi
 import (
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/cplieger/go/httpclient"
 )
 
-// ErrNotFound is returned when Plex answers 404 for an item lookup.
-var ErrNotFound = errors.New("not found")
+// UnknownAnswerError is returned when Plex's answer does not say whether this
+// server holds what the request named. Its 404 answers a call naming an
+// object (an item, a section, a media part) and one no builder classified
+// ([RawPath], [RawListPath]); its 200 answers a by-key read whose envelope
+// lacks the asked key, and a read with a typed decode target whose answer
+// carried no MediaContainer at all ([Client.Get] judges no answer's shape, so
+// there the caller owns that check). A 404 names no server, so four different
+// causes answer identically (testdata/README.md).
+type UnknownAnswerError struct {
+	// Method is the request method.
+	Method string
+	// Path is the server-relative request path.
+	Path string
+	// Code is the answer's status: 404, or 200 for an answer that held neither
+	// the asked rating key nor a MediaContainer envelope.
+	Code int
 
-// StatusError is returned for a non-200, non-404 Plex response, after any
-// transparent retries are exhausted.
+	// namedObject records that the request's path addressed an object, which
+	// is what lets Error name the subject. A value built outside this package
+	// leaves it false, so such a message names no subject rather than naming
+	// one the builder never claimed.
+	namedObject bool
+
+	// envelopeless records that the answer carried no MediaContainer envelope,
+	// so it carries no payload at all. An envelope with zero rows is a
+	// complete answer and never produces this error.
+	envelopeless bool
+}
+
+// Error implements the error interface.
+func (e *UnknownAnswerError) Error() string {
+	if e.Code == http.StatusOK {
+		if e.envelopeless {
+			return fmt.Sprintf("plex %s %s: Plex answered 200 with no MediaContainer envelope, so "+
+				"the answer carries no payload at all, which is not an envelope carrying nothing: "+
+				"an empty body, null or {} is what a wrong base URL or a non-Plex origin answers, "+
+				"while a Plex server answers an envelope whatever it holds, one with zero rows "+
+				"when it holds nothing", e.Method, e.Path)
+		}
+		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
+			"asked for, so whether this server holds that key is unknown: another Plex server "+
+			"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
+	}
+	meaning := "does not hold or does not serve what the request named, which no builder " +
+		"classified, so whether that is an object or a route is unknown too"
+	if e.namedObject {
+		meaning = "does not hold the item, section or media part the request named, which is not " +
+			"the same as that object being gone"
+	}
+	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server %s: "+
+		"the answer names no server, so a base URL pointing at another Plex server, or a path a "+
+		"proxy rewrote, answers the same request the same way",
+		e.Method, e.Path, e.Code, meaning)
+}
+
+var _ httpclient.Transient = (*UnknownAnswerError)(nil)
+
+// IsTransient keys on whether the method is a write. A read's 404 is
+// transient, since a remounted section, a finished scan or a corrected base
+// URL answers differently and the transport never retries a 404; a write's is
+// not, since its outcome is unknown and a retry wrapper acts on this verdict.
+// A method RFC 9110 calls safe is a read, any other, an unset one included, a
+// write. A 200 is never transient: the same origin decodes the same answer. No
+// false here is absence: check which server answered ([Client.Identity]), then
+// walk.
+func (e *UnknownAnswerError) IsTransient() bool {
+	if e.Code != http.StatusNotFound {
+		return false
+	}
+	return isSafeMethod(e.Method)
+}
+
+// isSafeMethod reports whether method is one RFC 9110 section 9.2.1 defines as
+// safe, which is what makes its 404 worth re-asking. An unset method is not
+// one, so an error built outside this package reports not transient rather
+// than licensing a re-send.
+func isSafeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsUnknownAnswer reports whether err is (or wraps) an *UnknownAnswerError.
+func IsUnknownAnswer(err error) bool {
+	_, ok := errors.AsType[*UnknownAnswerError](err)
+	return ok
+}
+
+// ErrRouteNotServed is returned when Plex answers 404 for a call the library
+// classified as a route, whose path names no object: this server does not serve
+// it, a Plex Pass-gated statistics endpoint being the one a caller degrades on.
+// A call naming an object and an unclassified one ([RawPath], [RawListPath]) answer
+// *UnknownAnswerError, so no hand-built by-key read reaches a degradation arm;
+// a by-key path handed to [Client.Get] or [Client.GetInto] still does, so read
+// by key through [Client.FetchMetadataByKey]. Nothing is reported gone, the answer names no
+// server, and a bad token is a 401. Wrapped, so errors.Is matches.
+var ErrRouteNotServed = errors.New("route not served by this Plex server")
+
+// ErrAmbiguousGUID is returned when one episode GUID matches library items
+// under more than one show, so no single show key answers the lookup. The
+// matches Plex listed all exist, so it is no evidence that a show is gone.
+// Returned wrapped with method and path, so errors.Is matches it.
+var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than one show")
+
+// StatusError is returned for a non-200 Plex response other than a 404 the
+// Plex server itself wrote, after any transparent retries are exhausted. A 404
+// without the X-Plex-Protocol header is one of these: something that is not
+// the Plex server answered it, or an intermediary stripped the header off a
+// Plex 404, which reads the same way (docs/migrating.md). So is the 401 a
+// missing or wrong token gets (testdata/answers/answer-held-key-no-token.json).
+// The plex.tv client ([TV.SharedServers]) returns a *StatusError for every
+// non-200 answer, 404 included, and checks no marker.
 type StatusError struct {
 	Method string
 	Path   string
@@ -45,19 +156,15 @@ func IsConfigError(err error) bool {
 	return se.Code >= 400 && se.Code < 500 && !se.IsTransient()
 }
 
-// IsNotFound reports whether err is (or wraps) the ErrNotFound sentinel.
-func IsNotFound(err error) bool {
-	return errors.Is(err, ErrNotFound)
-}
-
 // ResponseTooLargeError is returned when a response body exceeds the
 // endpoint's read cap.
 type ResponseTooLargeError struct {
-	Path  string
-	Limit int64
+	Method string
+	Path   string
+	Limit  int64
 }
 
 // Error implements the error interface.
 func (e *ResponseTooLargeError) Error() string {
-	return fmt.Sprintf("plex API %s: response exceeds %d-byte limit", e.Path, e.Limit)
+	return fmt.Sprintf("plex API %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
 }

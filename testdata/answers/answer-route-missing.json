@@ -1,0 +1,10 @@
+{
+ "request": "GET /this/route/does/not/exist, valid token",
+ "pms": "1.43.7.11114",
+ "status": 404,
+ "headers": {
+  "Content-Type": "text/html",
+  "X-Plex-Protocol": "1.0"
+ },
+ "body": "<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>"
+}

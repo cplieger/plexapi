@@ -25,13 +25,62 @@
 // Retry-After. A PUT is never retried, so a change is applied at most once per
 // call. Response bodies are size-capped before decode.
 //
+// # Error model
+//
+// An [UnknownAnswerError] answers a call whose answer does not say whether
+// this server holds what the request named. Its 404 answers a call whose
+// path named an object, an item, a section or, on a stream write, a media
+// part, and a call the library could not classify ([RawPath],
+// [RawListPath]), which is how the call kind's zero value fails closed.
+// Its 200 has two arms: a by-key read whose envelope does not hold the
+// asked rating key, and a read through the [MC] envelope whose answer
+// carries no MediaContainer at all and so carries no payload, which is
+// not an envelope carrying nothing. Every read with a typed target takes
+// that arm, [Client.Identity], [Client.Activities] and the statistics
+// reads included, and so does [Client.GetInto]; [Client.Get] decodes
+// into the caller's own result and judges no answer's shape, so there
+// the caller owns the check. Its IsTransient is true
+// only for a read's 404, judged by whether the method is a write, since a
+// write's outcome is unknown. [ErrRouteNotServed], wrapped with the method
+// and path, answers a 404 for a call the library classified as a route,
+// whose path names no object: this server does not serve that route. A
+// [StatusError] answers every other non-200, the 401 a missing or wrong
+// token gets and a 404 carrying no X-Plex-Protocol header, which either no
+// Plex server wrote or an intermediary stripped the header off a genuine
+// Plex 404, the two reading the same way (docs/migrating.md). The last two
+// of those [IsConfigError] reports. An [ErrAmbiguousGUID],
+// wrapped the same way, answers a GUID search whose matches sit under more
+// than one show, and a [ResponseTooLargeError] an answer over the read cap
+// its call decodes under.
+//
+// No error reports absence, because no Plex answer marks it: a missing item, an
+// unserved route and a refresh of a missing key come back as the same 404 with
+// the same body, naming no server. Decide that a key is gone from a complete
+// listing walk ([Client.WalkSectionItems]), never from one answer.
+//
+// A walk reports what a section listed, and cannot say which server answered
+// or whether the section was mounted: no listing answer carries the server's
+// identity, so another Plex server behind a wrong base URL walks its own
+// section, and a section whose storage is unmounted lists zero rows with a 200,
+// ending the walk with no error, whatever its totalSize says. Pin the server
+// with [Client.Identity]'s MachineIdentifier, and read a section that walks
+// empty, or far shorter than before, as a fault to investigate rather than as
+// items that went away.
+//
 // # Wire model
 //
 // [MC] is Plex's MediaContainer envelope, [Item] the polymorphic metadata item
-// and [FlexInt] a numeric field Plex sends as a number or a quoted string. The
-// path builders carry each endpoint's path and read cap, and
-// [Client.FetchMetadata], [Client.FetchMetadataList] and
-// [Client.FetchDirectory] decode them into a caller-owned type. [Client.Get] is
-// the escape hatch for an endpoint with no typed method. docs/how-it-works.md
-// covers every option, cap and error.
+// and [FlexInt] a numeric field Plex sends as a number or a quoted string. A
+// path builder carries its endpoint's path, read cap and what the path names,
+// which decides whether a 404 for it is an [UnknownAnswerError] or
+// [ErrRouteNotServed], and [Client.FetchMetadata], [Client.FetchMetadataList]
+// and [Client.FetchDirectory] decode it into a caller-owned type, with
+// [Client.FetchMetadataByKey] reading one item by key under the keyed-answer
+// check. [RawPath] builds an unclassified path for an endpoint no builder
+// models, [Client.GetInto] is the route-call escape hatch for one with no
+// typed method and [Client.Get] the same read into a result of the caller's
+// own, and a zero descriptor carries no path, which every call refuses
+// before it sends anything, as a row-returning fetcher refuses a path
+// resolving to the rowless server root. docs/how-it-works.md covers every
+// option, cap and error.
 package plexapi

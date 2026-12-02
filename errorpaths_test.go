@@ -171,4 +171,7 @@ func TestSharedServersOversizedBody(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("err = %v, want too-large rejection", err)
 	}
+	if err != nil && !strings.Contains(err.Error(), "GET /api/servers/m/shared_servers") {
+		t.Errorf("message %q does not name the call that blew the cap", err)
+	}
 }
