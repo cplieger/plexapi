@@ -1446,6 +1446,17 @@ func TestGetDecodesTheCallersResultUnchecked(t *testing.T) {
 				t.Errorf("Size = %d, want the zero value nothing decoded into", got.MediaContainer.Size)
 			}
 		})
+		// The MC shape is the one a check inside do could key on, so the rule
+		// that Get judges nothing has to hold for it too.
+		t.Run("MC envelope target, "+tt.name, func(t *testing.T) {
+			got := MC[struct{ Size int }]{}
+			if err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
+				t.Fatalf("Get = %v, want the nil error Get gives an answer it judges nothing about", err)
+			}
+			if got.MediaContainer.Size != 0 {
+				t.Errorf("Size = %d, want the zero value docs/migrating.md promises Get leaves", got.MediaContainer.Size)
+			}
+		})
 	}
 	// Plex answers an empty body on real endpoints, and a result held behind a
 	// pointer reads that pointer staying nil as "no payload arrived".

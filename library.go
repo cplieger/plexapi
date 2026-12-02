@@ -12,11 +12,11 @@ import (
 // Sections returns every library section. Filter by Section.Type
 // (SectionTypeMovie, SectionTypeShow) app-side. An answer carrying no
 // MediaContainer envelope, which lists no section rather than listing none, is
-// *UnknownAnswerError, the check every read into the [MC] envelope takes. An
-// envelope listing no section is zero sections with a nil error, and it says
-// what this server listed, not what any library holds: it names no server, so
-// pin it with [Client.Identity] before reading zero sections, or a section
-// list far shorter than before, as a library that lost its content.
+// *UnknownAnswerError, the check every read with a typed decode target takes.
+// An envelope listing no section is zero sections with a nil error, and it
+// says what this server listed, not what any library holds: it names no
+// server, so pin it with [Client.Identity] before reading zero sections, or a
+// section list far shorter than before, as a library that lost its content.
 func (c *Client) Sections(ctx context.Context) ([]Section, error) {
 	return c.FetchDirectory[Section](ctx, SectionsPath())
 }
