@@ -574,7 +574,8 @@ func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, erro
 }
 
 // envelopelessAnswer reports a 200 that carried no MediaContainer envelope at
-// all: an empty body, null or {}. Every read answers with it, because decoding
+// all: an empty body, null or {}. Every read on the server client answers with
+// it, because decoding
 // such an answer into a value envelope yields the envelope's zero value and a
 // nil error, which is the same value a server holding nothing answers with,
 // and a caller rebuilding an index from a listing, or pinning the server from

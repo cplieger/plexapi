@@ -9,13 +9,13 @@ import (
 )
 
 // UnknownAnswerError is returned when Plex's answer does not say whether this
-// server holds what the request named: a 404, a 200 whose envelope lacks the
-// asked rating key, or a 200 carrying no MediaContainer envelope at all. Its
-// 404 answers a call that named an object (an item, a section, a media part),
-// which its message names, and one no builder classified ([RawPath],
-// [RawListPath]), which it cannot; its envelope-less 200 answers every read. A
-// 404 names no server, so a missing item, an unserved route, a refresh of a
-// missing key and another server's 404 are identical (testdata/README.md).
+// server holds what the request named. Its 404 answers a call naming an
+// object (an item, a section, a media part) and one no builder classified
+// ([RawPath], [RawListPath]); its 200 answers a by-key read whose envelope
+// lacks the asked key, and every read on the server [Client] carrying no
+// MediaContainer envelope at all, except [TV.SharedServers], where plex.tv
+// sends an empty body in place of an empty <MediaContainer/>. A 404 names no
+// server, so four different causes answer identically (testdata/README.md).
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string

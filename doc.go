@@ -27,21 +27,27 @@
 //
 // # Error model
 //
-// An [UnknownAnswerError] answers a call whose path named an object whose
-// answer said nothing about it: a 404, a 200 whose envelope does not hold the
-// asked rating key, or a 200 carrying no envelope at all, which holds no row
-// list and so is not a row list holding nothing. The named object is an item, a section or, on a stream
-// write, a media part. It answers a call the library could not classify too
-// ([RawPath]), which is how the kind's zero value fails closed, and its
-// IsTransient is true only for a read's 404, judged by whether the method is a
-// write, since a write's outcome is unknown. [ErrRouteNotServed], wrapped with the method and path, answers a
-// 404 for a call the library classified as a route, whose path names no
-// object: this server does not serve that route. A [StatusError] answers every
-// other non-200, the 401 a missing or wrong token gets and a 404 no Plex server
-// wrote (no X-Plex-Protocol header), the last two of which [IsConfigError]
-// reports. An [ErrAmbiguousGUID], wrapped the same way, answers a GUID search
-// whose matches sit under more than one show, and a [ResponseTooLargeError] an
-// answer over the read cap its call decodes under.
+// An [UnknownAnswerError] answers a call whose answer does not say whether
+// this server holds what the request named. Its 404 answers a call whose
+// path named an object, an item, a section or, on a stream write, a media
+// part, and a call the library could not classify ([RawPath],
+// [RawListPath]), which is how the call kind's zero value fails closed.
+// Its 200 has two arms: a by-key read whose envelope does not hold the
+// asked rating key, and any read on the server [Client], whether or not
+// its path names an object, whose answer carries no MediaContainer
+// envelope at all and so carries no payload, which is not an envelope
+// carrying nothing. [Client.Identity], [Client.Activities] and the
+// statistics reads answer that second arm. Its IsTransient is true only
+// for a read's 404, judged by whether the method is a write, since a
+// write's outcome is unknown. [ErrRouteNotServed], wrapped with the method
+// and path, answers a 404 for a call the library classified as a route,
+// whose path names no object: this server does not serve that route. A
+// [StatusError] answers every other non-200, the 401 a missing or wrong
+// token gets and a 404 no Plex server wrote (no X-Plex-Protocol header),
+// the last two of which [IsConfigError] reports. An [ErrAmbiguousGUID],
+// wrapped the same way, answers a GUID search whose matches sit under more
+// than one show, and a [ResponseTooLargeError] an answer over the read cap
+// its call decodes under.
 //
 // No error reports absence, because no Plex answer marks it: a missing item, an
 // unserved route and a refresh of a missing key come back as the same 404 with
