@@ -112,11 +112,11 @@ A zero `Path` or `ListPath` is refused with an error before anything is sent, an
 
 The four are generic methods, which Go 1.27 added, and Go does not allow a generic method in an interface. If you mock the client, wrap them in non-generic methods of your own.
 
-`Get(ctx, path, &result)` reaches an endpoint no typed call covers, with the same path check and read cap, over the same transport as the typed calls. Decode into `MC[T]` and it takes the envelope check the typed reads take; decode into a result type of your own and plexapi cannot tell a payload-less answer from an empty one, so that check is yours.
+`Get(ctx, path, &result)` reaches an endpoint no typed call covers, with the same path check and read cap, over the same transport as the typed calls. Decode into `MC[T]` and it takes the envelope check the typed reads take; decode into a result type of your own and plexapi cannot tell a payload-less answer from an empty one, so that check is yours. The check follows the value you hand `Get`, not the method set of its type: a type of your own that embeds `MC[T]` is a result type of your own, so it decodes whole, every field of its own included, and owns the check.
 
 ## Types
 
-- `MC[T]` is the `MediaContainer` envelope Plex wraps every JSON answer in, for decoding with `Get`. Decoding through it is what tells plexapi the answer was meant to be enveloped, so such a read refuses an answer carrying no envelope at all, whatever `T` is.
+- `MC[T]` is the `MediaContainer` envelope Plex wraps every JSON answer in, for decoding with `Get`. Handing one to a read is what tells plexapi the answer was meant to be enveloped, so such a read refuses an answer carrying no envelope at all, whatever `T` is. Embedding it in a type of your own does not take the check, because that answer decodes into your whole type.
 - `Item` is Plex's one shape for library entries, sessions and history rows, with different fields filled in by each endpoint.
 - `FlexInt` reads a field Plex sends as either a number or a quoted string. Null, a missing field and an empty string read as 0. `FlexInt64` does the same for sizes and timestamps.
 - `FlexBool` reads a flag Plex sends as `true`/`false`, `0`/`1` or the same values quoted. Any other value reads as false with `Valid()` false, and never fails the decode, because one malformed session field would otherwise lose the whole answer. It only decodes, so encoding one writes `{}`.

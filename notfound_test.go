@@ -1,6 +1,7 @@
 package plexapi
 
 import (
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -1348,13 +1349,26 @@ func TestNoEnvelopeOnSingleValueReadIsUnknownAnswer(t *testing.T) {
 	})
 }
 
+// embeddedEnvelopeResult is a caller's result type embedding MC: the shape the
+// promoted decodeEnvelope must not decode on the envelope's own behalf, since
+// Extra would then stay empty on every answer with a nil error.
+type embeddedEnvelopeResult struct {
+	MC[struct {
+		Setting []struct {
+			ID string `json:"id"`
+		} `json:"Setting"`
+	}]
+	Extra string `json:"extra"`
+}
+
 // TestGetEnvelopeCheckFollowsTheResultType pins both sides of the rule the
 // release states: the refusal covers every read whose answer plexapi can
-// itself recognise as enveloped, which is a decode through MC and nothing
-// else. Get is the one exported read whose result the caller picks, so it is
-// where the rule is checkable, and the documented negative side has to be the
-// only one: a result type of its own says nothing about an envelope, so the
-// library cannot tell a payload-less answer from an empty one there.
+// itself recognise as enveloped, which is a decode through the MC the call
+// received and nothing else. Get is the one exported read whose result the
+// caller picks, so it is where the rule is checkable, and the documented
+// negative side has to be the only one: a result type of its own, one
+// embedding MC included, says nothing about an envelope, so the library
+// cannot tell a payload-less answer from an empty one there.
 func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
 	noEnvelope := []struct {
 		name string
@@ -1410,6 +1424,42 @@ func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
 			}
 		})
 	}
+	// A result type of the caller's own that embeds MC is still the caller's
+	// own: Go promotes decodeEnvelope to it, so the answer has to decode into
+	// the whole value rather than into the embedded envelope alone, and the
+	// envelope check stays the caller's as the docs state.
+	t.Run("embedding result keeps its own fields", func(t *testing.T) {
+		var got embeddedEnvelopeResult
+		body := `{"MediaContainer":{"Setting":[{"id":"ScheduledLibraryUpdatesEnabled"}]},"extra":"hello"}`
+		if err := newTestClient(t, keylessAnswerServer(body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
+			t.Fatalf("Get = %v, want the decode a result embedding MC still gets", err)
+		}
+		if got.Extra != "hello" {
+			t.Errorf("Extra = %q, want the sibling field the answer carried", got.Extra)
+		}
+		if len(got.MediaContainer.Setting) != 1 || got.MediaContainer.Setting[0].ID != "ScheduledLibraryUpdatesEnabled" {
+			t.Errorf("Setting = %+v, want the one row the answer carried", got.MediaContainer.Setting)
+		}
+	})
+	// A typed-nil result is the caller's programming error, and the decoder
+	// names it; writing the envelope through that pointer would crash the
+	// caller's process instead.
+	t.Run("typed-nil MC result", func(t *testing.T) {
+		var got *MC[struct {
+			Size int `json:"size"`
+		}]
+		err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{"size":7}}`)(t)).
+			Get(t.Context(), "/:/prefs", got)
+		if err == nil {
+			t.Fatal("Get = nil error, want the error a nil decode target gets")
+		}
+		if _, ok := errors.AsType[*json.InvalidUnmarshalError](err); !ok {
+			t.Errorf("err = %v (%T), want *json.InvalidUnmarshalError", err, err)
+		}
+		if !strings.Contains(err.Error(), "GET /:/prefs") {
+			t.Errorf("message %q does not name the call", err)
+		}
+	})
 	// An envelope that arrived is a complete answer, through Get as everywhere.
 	t.Run("MC result, bare envelope", func(t *testing.T) {
 		var got MC[struct {

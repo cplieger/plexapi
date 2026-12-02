@@ -416,8 +416,8 @@ func errEmptyPath(method string) error {
 // notFoundError against the call kind, other non-200s map to *StatusError, and
 // bodies are capped at maxBytes with the overflow reported as
 // *ResponseTooLargeError. An answer carrying no envelope is refused when the
-// result is one the library recognises as enveloped ([envelopeDecoder]),
-// which is where every read takes that check. An empty path is refused
+// result is one the library recognises as enveloped ([envelopeDecoder]: the
+// *MC the call received, not a type embedding one). An empty path is refused
 // before anything is sent, and refuseRowlessRoot owns the wider refusal.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	if path == "" {
@@ -458,16 +458,20 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 		return nil
 	}
 	if env, ok := result.(envelopeDecoder); ok {
-		arrived, err := env.decodeEnvelope(func(target any) error {
+		arrived, mine, err := env.decodeEnvelope(result, func(target any) error {
 			return c.decodeBody(method, path, resp.Body, maxBytes, target)
 		})
-		if err != nil {
+		switch {
+		case !mine:
+			// result embeds MC rather than being one, so it read nothing and
+			// the whole value decodes below with the check the caller's.
+		case err != nil:
 			return err
-		}
-		if !arrived {
+		case !arrived:
 			return envelopelessAnswer(method, path)
+		default:
+			return nil
 		}
-		return nil
 	}
 	return c.decodeBody(method, path, resp.Body, maxBytes, result)
 }

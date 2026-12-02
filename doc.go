@@ -39,8 +39,9 @@
 // [MC] is what tells the library an envelope was asked for, so every
 // typed read takes that arm, [Client.Identity], [Client.Activities] and
 // the statistics reads included, and so does a [Client.Get] into an [MC];
-// a Get into a result type of the caller's own says nothing about an
-// envelope, so there the caller owns the check. Its IsTransient is true
+// a Get into a result type of the caller's own, one embedding [MC]
+// included, says nothing about an envelope, so there the caller owns the
+// check. Its IsTransient is true
 // only for a read's 404, judged by whether the method is a write, since a
 // write's outcome is unknown. [ErrRouteNotServed], wrapped with the method
 // and path, answers a 404 for a call the library classified as a route,

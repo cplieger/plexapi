@@ -111,7 +111,9 @@ Steps:
   decoding through `MC` is what tells the library the answer was meant to be enveloped. A `Get`
   into a result type of your own is unchanged and cannot take the check, because nothing in that
   type says an envelope was asked for; decode through `MC[T]` to get it, or guard the zero value
-  yourself.
+  yourself. That holds for a type of your own embedding `MC[T]`: the check follows the value the
+  call receives, so such an answer decodes into your whole type, every field of its own included,
+  and the check stays yours.
 - `Client.CountSectionItems` answers the section-listing builder's errors now. Its 404 was
   `ErrNotFound` and is `*UnknownAnswerError`, because the path names the section it counts, so
   match it with `IsUnknownAnswer` rather than reading a count of 0 from it; a 200 carrying no
