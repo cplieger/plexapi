@@ -232,7 +232,7 @@ func TestMarkerless404IsConfigFault(t *testing.T) {
 				t.Fatalf("err = %v, want *StatusError with code 404", err)
 			}
 			if !IsConfigError(err) {
-				t.Error("a 404 no Plex server wrote is a configuration fault")
+				t.Error("a 404 carrying no X-Plex-Protocol header is a configuration fault")
 			}
 			if se.IsTransient() {
 				t.Error("a wrong base URL does not fix itself")

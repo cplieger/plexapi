@@ -103,24 +103,25 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 }
 
 // Metadata fetches one library item by rating key. The endpoint is
-// polymorphic: the same call returns a movie, show, season, or episode
-// Item depending on what the key addresses. An answer that does not hold
-// the asked key, a 404 Plex wrote included, returns *UnknownAnswerError:
-// Plex's answer never says the item is gone. A 404 no Plex server wrote is a
-// *StatusError IsConfigError reports. [Client.FetchMetadataByKey] is the same
-// read into a caller-owned item type.
+// polymorphic: the same call returns a movie, show, season, or episode Item
+// depending on what the key addresses. An answer that does not hold the asked
+// key, a 404 with the X-Plex-Protocol header included, returns
+// *UnknownAnswerError: Plex's answer never says the item is gone. A 404
+// without that header is the [StatusError] IsConfigError reports, a stripped
+// Plex 404 included. [Client.FetchMetadataByKey] is the same read into a
+// caller-owned item type.
 func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 	return fetchByKey[Item](ctx, c, key)
 }
 
 // RefreshMetadata asks Plex to refresh one item's metadata
 // (PUT /library/metadata/{key}/refresh). The key is checked as Metadata checks
-// it before any request is built, and the PUT is sent at most once. A 404 Plex
-// wrote is *UnknownAnswerError and shows nothing about the item: Plex answers a
-// refresh of a missing key exactly as an unserved route. It reports not
-// transient, since the outcome is unknown and nothing may re-send it on that
-// verdict; re-read the key ([Client.Metadata]). A 404 no Plex server wrote is a
-// *StatusError IsConfigError reports.
+// it before any request is built, and the PUT is sent at most once. A 404 with
+// the X-Plex-Protocol header is *UnknownAnswerError and shows nothing about
+// the item: Plex answers a refresh of a missing key exactly as an unserved
+// route. It is not transient, since the outcome is unknown and nothing may
+// re-send it on that verdict; re-read the key ([Client.Metadata]). A 404
+// without that header is the [StatusError] IsConfigError reports.
 func (c *Client) RefreshMetadata(ctx context.Context, key RatingKey) error {
 	path, err := metadataPath(key)
 	if err != nil {

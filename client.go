@@ -554,13 +554,13 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 }
 
 // Get fetches a server-relative path and decodes the JSON response into the
-// result you hand it, the escape hatch for an endpoint with no typed method,
-// under the same hardening (path guard, redirect refusal, retries, body cap).
-// It judges no answer's shape, so verifying a payload arrived at all is yours;
-// [Client.GetInto] is the same read with that check built in. It sends a route
-// call, so a 404 Plex wrote is ErrRouteNotServed, which a degradation arm
-// swallows: read one object by key through [Client.Metadata] or
-// [Client.FetchMetadataByKey], never by handing its path here.
+// result you hand it, for an endpoint with no typed method, under the same
+// hardening (path guard, redirect refusal, retries, body cap). It judges no
+// answer's shape, so verifying a payload arrived is yours; [Client.GetInto]
+// is that read with the check built in. It sends a route call, so its 404
+// reads by the X-Plex-Protocol header: with it [ErrRouteNotServed], which a
+// degradation arm swallows; without it the [StatusError] IsConfigError
+// reports, a stripped Plex 404 included. Read by key via [Client.Metadata].
 func (c *Client) Get(ctx context.Context, path string, result any) error {
 	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
 }
@@ -616,11 +616,11 @@ func envelopelessAnswer(method, path string) *UnknownAnswerError {
 }
 
 // FetchMetadataByKey reads one library item by rating key into the
-// caller-owned item type T, the by-key read behind [Client.Metadata], which is
-// the same read into [Item]. It builds and validates the single-item path
-// itself, so the answer is checked for the asked key before any row reaches
-// T: an answer that does not hold it, a 404 Plex wrote included, is
-// *UnknownAnswerError and never absence.
+// caller-owned item type T, the by-key read behind [Client.Metadata], which
+// reads into [Item]. It builds and validates the single-item path itself, so
+// the answer is checked for the asked key before a row reaches T: an answer
+// that does not hold it, a 404 with the X-Plex-Protocol header included, is
+// *UnknownAnswerError, never absence; without that header a [StatusError].
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (*T, error) {

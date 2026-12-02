@@ -65,9 +65,9 @@ Steps:
   before acting on an empty match set.
 - A stream write's 404 (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`) is
   `*UnknownAnswerError` with code 404, not `ErrRouteNotServed`. The path names a media part, so the
-  answer means this server does not hold that part and the write did not happen; it is not evidence
-  that the part is gone, and code that degraded quietly on these writes now has to report the
-  failed write. Its `IsTransient` is false, so a generic retry wrapper does not re-send a write
+  answer means this server does not hold that part, which leaves the write's outcome unknown; it is
+  not evidence that the part is gone, and code that degraded quietly on these writes now has to
+  report the failure. Its `IsTransient` is false, so a generic retry wrapper does not re-send a write
   whose outcome is unknown; re-read which streams the part has instead. `RefreshMetadata`'s 404
   reports the same way, for the same reason.
 - `Path` and `ListPath` are no longer string types. Build one with a path builder, or with
@@ -197,8 +197,8 @@ Steps:
   builder or with `RawPath`, and read the root through `Identity`.
 - A write's 404 reports `IsTransient` false. `RefreshMetadata`, `SetAudioStream`,
   `SetSubtitleStream` and `DisableSubtitles` still answer `*UnknownAnswerError` with code 404, but
-  the flag a generic retry wrapper reads now says the request is not worth re-sending: the write
-  did not land and its outcome is unknown, and the library sends a PUT once per call. The verdict
+  the flag a generic retry wrapper reads now says the request is not worth re-sending: the write's
+  outcome is unknown, and the library sends a PUT once per call. The verdict
   keys on whether the method is a write, so every method RFC 9110 calls safe is a read and anything
   else, an unset method included, is a write. Re-read what
   the key or part holds, with `Metadata` or a stream read, and decide from that. A read's 404 is
