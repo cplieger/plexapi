@@ -14,27 +14,21 @@ import (
 // whose MachineIdentifier is "": a caller pinning the server on first contact
 // would otherwise remember that empty string as the server's identity.
 func (c *Client) Identity(ctx context.Context) (*ServerIdentity, error) {
-	var resp MC[*ServerIdentity]
+	var resp MC[ServerIdentity]
 	if err := c.Get(ctx, "/", &resp); err != nil {
 		return nil, err
 	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer("/")
-	}
-	return resp.MediaContainer, nil
+	return &resp.MediaContainer, nil
 }
 
 // Accounts returns the server's system accounts (GET /accounts): the
 // local account IDs history entries reference.
 func (c *Client) Accounts(ctx context.Context) ([]Account, error) {
-	var resp MC[*struct {
+	var resp MC[struct {
 		Account []Account `json:"Account"`
 	}]
 	if err := c.Get(ctx, "/accounts", &resp); err != nil {
 		return nil, err
-	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer("/accounts")
 	}
 	return resp.MediaContainer.Account, nil
 }
@@ -66,14 +60,11 @@ func (c *Client) AdminAccount(ctx context.Context) (*Account, error) {
 // Providers returns the media-provider tree (GET /media/providers with
 // storage rollups) — per-library duration and storage totals.
 func (c *Client) Providers(ctx context.Context) (*MediaProviders, error) {
-	var resp MC[*MediaProviders]
+	var resp MC[MediaProviders]
 	if err := c.Get(ctx, "/media/providers?includeStorage=1", &resp); err != nil {
 		return nil, err
 	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer("/media/providers?includeStorage=1")
-	}
-	return resp.MediaContainer, nil
+	return &resp.MediaContainer, nil
 }
 
 // StatisticsResources returns host CPU/memory samples from the Plex Pass
@@ -82,14 +73,11 @@ func (c *Client) Providers(ctx context.Context) (*MediaProviders, error) {
 // gracefully.
 func (c *Client) StatisticsResources(ctx context.Context, timespan int) ([]StatisticsResource, error) {
 	path := "/statistics/resources?timespan=" + strconv.Itoa(timespan)
-	var resp MC[*struct {
+	var resp MC[struct {
 		StatisticsResources []StatisticsResource `json:"StatisticsResources"`
 	}]
 	if err := c.Get(ctx, path, &resp); err != nil {
 		return nil, err
-	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer(path)
 	}
 	return resp.MediaContainer.StatisticsResources, nil
 }
@@ -98,14 +86,11 @@ func (c *Client) StatisticsResources(ctx context.Context, timespan int) ([]Stati
 // /statistics/bandwidth. 404s (ErrRouteNotServed) without Plex Pass.
 func (c *Client) StatisticsBandwidth(ctx context.Context, timespan int) ([]StatisticsBandwidth, error) {
 	path := "/statistics/bandwidth?timespan=" + strconv.Itoa(timespan)
-	var resp MC[*struct {
+	var resp MC[struct {
 		StatisticsBandwidth []StatisticsBandwidth `json:"StatisticsBandwidth"`
 	}]
 	if err := c.Get(ctx, path, &resp); err != nil {
 		return nil, err
-	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer(path)
 	}
 	return resp.MediaContainer.StatisticsBandwidth, nil
 }
@@ -114,14 +99,11 @@ func (c *Client) StatisticsBandwidth(ctx context.Context, timespan int) ([]Stati
 // (GET /activities). An activity whose Context is absent or not an object
 // decodes with an empty LibrarySectionID rather than failing the call.
 func (c *Client) Activities(ctx context.Context) ([]Activity, error) {
-	var resp MC[*struct {
+	var resp MC[struct {
 		Activity []activityRow `json:"Activity"`
 	}]
 	if err := c.Get(ctx, "/activities", &resp); err != nil {
 		return nil, err
-	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer("/activities")
 	}
 	out := make([]Activity, 0, len(resp.MediaContainer.Activity))
 	for i := range resp.MediaContainer.Activity {
@@ -172,12 +154,9 @@ func contextSectionID(raw json.RawMessage) string {
 // UpdateStatus returns the server's update check (GET /updater/status).
 // ErrRouteNotServed when the server does not expose the updater.
 func (c *Client) UpdateStatus(ctx context.Context) (*UpdateStatus, error) {
-	var resp MC[*UpdateStatus]
+	var resp MC[UpdateStatus]
 	if err := c.Get(ctx, "/updater/status", &resp); err != nil {
 		return nil, err
 	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer("/updater/status")
-	}
-	return resp.MediaContainer, nil
+	return &resp.MediaContainer, nil
 }

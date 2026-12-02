@@ -1347,3 +1347,93 @@ func TestNoEnvelopeOnSingleValueReadIsUnknownAnswer(t *testing.T) {
 		}
 	})
 }
+
+// TestGetEnvelopeCheckFollowsTheResultType pins both sides of the rule the
+// release states: the refusal covers every read whose answer plexapi can
+// itself recognise as enveloped, which is a decode through MC and nothing
+// else. Get is the one exported read whose result the caller picks, so it is
+// where the rule is checkable, and the documented negative side has to be the
+// only one: a result type of its own says nothing about an envelope, so the
+// library cannot tell a payload-less answer from an empty one there.
+func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
+	noEnvelope := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ""},
+		{name: "null", body: "null"},
+		{name: "empty object", body: "{}"},
+		{name: "null container", body: `{"MediaContainer":null}`},
+	}
+	// A value T is the shape a consumer writes without reading MC's doc, so it
+	// takes the check too: the detection is MC's, not the type argument's.
+	for _, tt := range noEnvelope {
+		t.Run("MC result, "+tt.name, func(t *testing.T) {
+			var got MC[struct {
+				Setting []struct{ ID string } `json:"Setting"`
+			}]
+			err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got)
+			if err == nil {
+				t.Fatalf("Get = nil error: a caller reads the zero value as the server's answer")
+			}
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+			}
+			ua, _ := errors.AsType[*UnknownAnswerError](err)
+			if ua.Code != http.StatusOK {
+				t.Errorf("Code = %d, want 200", ua.Code)
+			}
+			if got.MediaContainer.Setting != nil {
+				t.Errorf("Setting = %+v, want nothing decoded", got.MediaContainer.Setting)
+			}
+			if !strings.Contains(err.Error(), "GET /:/prefs") {
+				t.Errorf("message %q does not name the call", err)
+			}
+			if !strings.Contains(err.Error(), "no MediaContainer envelope") {
+				t.Errorf("message %q does not say what the answer was missing", err)
+			}
+		})
+	}
+	// The negative side, which the README and docs/migrating.md state as the
+	// caller's own check: nothing in a result of the caller's own says an
+	// envelope was asked for.
+	for _, tt := range noEnvelope {
+		t.Run("caller-defined result, "+tt.name, func(t *testing.T) {
+			var got struct {
+				MediaContainer struct{ Size int } `json:"MediaContainer"`
+			}
+			if err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
+				t.Fatalf("Get = %v, want the decode a result plexapi cannot recognise still gets", err)
+			}
+			if got.MediaContainer.Size != 0 {
+				t.Errorf("Size = %d, want the zero value nothing decoded into", got.MediaContainer.Size)
+			}
+		})
+	}
+	// An envelope that arrived is a complete answer, through Get as everywhere.
+	t.Run("MC result, bare envelope", func(t *testing.T) {
+		var got MC[struct {
+			Setting []struct{ ID string } `json:"Setting"`
+		}]
+		if err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{}}`)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
+			t.Fatalf("Get = %v, want the answer a server holding nothing writes", err)
+		}
+		if got.MediaContainer.Setting != nil {
+			t.Errorf("Setting = %+v, want the empty answer the envelope carried", got.MediaContainer.Setting)
+		}
+	})
+	t.Run("MC result decodes the rows the envelope held", func(t *testing.T) {
+		var got MC[struct {
+			Setting []struct {
+				ID string `json:"id"`
+			} `json:"Setting"`
+		}]
+		body := `{"MediaContainer":{"Setting":[{"id":"ScheduledLibraryUpdatesEnabled"}]}}`
+		if err := newTestClient(t, keylessAnswerServer(body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
+			t.Fatalf("Get = %v, want the rows the envelope held", err)
+		}
+		if len(got.MediaContainer.Setting) != 1 || got.MediaContainer.Setting[0].ID != "ScheduledLibraryUpdatesEnabled" {
+			t.Errorf("Setting = %+v, want the one row the answer carried", got.MediaContainer.Setting)
+		}
+	})
+}

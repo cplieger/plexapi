@@ -12,11 +12,11 @@ import (
 // Sections returns every library section. Filter by Section.Type
 // (SectionTypeMovie, SectionTypeShow) app-side. An answer carrying no
 // MediaContainer envelope, which lists no section rather than listing none, is
-// *UnknownAnswerError ([Client.FetchDirectory] owns that check). An envelope
-// listing no section is zero sections with a nil error, and it says what this
-// server listed, not what any library holds: it names no
-// server, so pin it with [Client.Identity] before reading zero sections, or a
-// section list far shorter than before, as a library that lost its content.
+// *UnknownAnswerError, the check every read decoding through [MC] takes. An
+// envelope listing no section is zero sections with a nil error, and it says
+// what this server listed, not what any library holds: it names no server, so
+// pin it with [Client.Identity] before reading zero sections, or a section
+// list far shorter than before, as a library that lost its content.
 func (c *Client) Sections(ctx context.Context) ([]Section, error) {
 	return c.FetchDirectory[Section](ctx, SectionsPath())
 }
@@ -47,15 +47,12 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 }
 
 func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, int64, error) {
-	var resp MC[*struct {
+	var resp MC[struct {
 		Metadata  []Item `json:"Metadata"`
 		TotalSize int64  `json:"totalSize"`
 	}]
 	if err := c.doList(ctx, path, &resp); err != nil {
 		return nil, 0, err
-	}
-	if resp.MediaContainer == nil {
-		return nil, 0, envelopelessAnswer(path.path)
 	}
 	return resp.MediaContainer.Metadata, resp.MediaContainer.TotalSize, nil
 }
@@ -234,14 +231,11 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	q.Set("X-Plex-Container-Size", "1")
 	count := Path{path: listing.path + "?" + q.Encode(), kind: listing.kind}
 
-	var resp MC[*struct {
+	var resp MC[struct {
 		TotalSize int64 `json:"totalSize"`
 	}]
 	if err := c.doPath(ctx, count, &resp); err != nil {
 		return 0, err
-	}
-	if resp.MediaContainer == nil {
-		return 0, envelopelessAnswer(count.path)
 	}
 	return resp.MediaContainer.TotalSize, nil
 }

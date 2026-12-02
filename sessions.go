@@ -25,16 +25,13 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 // wait as WalkSectionItems does.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wait func(context.Context) error) iter.Seq2[HistoryEntry, error] {
 	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) ([]HistoryEntry, int64, error) {
-		var resp MC[*struct {
+		var resp MC[struct {
 			Metadata  []historyRow `json:"Metadata"`
 			TotalSize int64        `json:"totalSize"`
 		}]
 		path := historyPagePath(sinceUnix, p) // walkPages validated the page
 		if err := c.doPath(ctx, path, &resp); err != nil {
 			return nil, 0, err
-		}
-		if resp.MediaContainer == nil {
-			return nil, 0, envelopelessAnswer(path.path)
 		}
 		entries := make([]HistoryEntry, 0, len(resp.MediaContainer.Metadata))
 		for _, r := range resp.MediaContainer.Metadata {

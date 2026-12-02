@@ -33,12 +33,15 @@
 // part, and a call the library could not classify ([RawPath],
 // [RawListPath]), which is how the call kind's zero value fails closed.
 // Its 200 has two arms: a by-key read whose envelope does not hold the
-// asked rating key, and any read on the server [Client], whether or not
-// its path names an object, whose answer carries no MediaContainer
-// envelope at all and so carries no payload, which is not an envelope
-// carrying nothing. [Client.Identity], [Client.Activities] and the
-// statistics reads answer that second arm. Its IsTransient is true only
-// for a read's 404, judged by whether the method is a write, since a
+// asked rating key, and any read whose result decodes through [MC], whose
+// answer carries no MediaContainer envelope at all and so carries no
+// payload, which is not an envelope carrying nothing. Decoding through
+// [MC] is what tells the library an envelope was asked for, so every
+// typed read takes that arm, [Client.Identity], [Client.Activities] and
+// the statistics reads included, and so does a [Client.Get] into an [MC];
+// a Get into a result type of the caller's own says nothing about an
+// envelope, so there the caller owns the check. Its IsTransient is true
+// only for a read's 404, judged by whether the method is a write, since a
 // write's outcome is unknown. [ErrRouteNotServed], wrapped with the method
 // and path, answers a 404 for a call the library classified as a route,
 // whose path names no object: this server does not serve that route. A

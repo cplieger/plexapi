@@ -88,8 +88,8 @@ Steps:
   this release leaves, so neither the walk nor the `Sections` call it starts from may let a wrong
   base URL or a non-Plex JSON origin answering `{}` read as a library that lost its content. That
   `*UnknownAnswerError` is not transient: the same origin answers the same way.
-- The seven reads that are not a listing take the same rule, so every read of your Plex server
-  takes the envelope check. `Accounts`, `Activities`, `StatisticsResources` and `StatisticsBandwidth` returned an
+- The seven reads that are not a listing take the same rule, so the envelope check covers every
+  read decoding through `MC`, which is every typed read. `Accounts`, `Activities`, `StatisticsResources` and `StatisticsBandwidth` returned an
   empty slice with a nil error on an envelope-less 200 and now return `*UnknownAnswerError` with
   code 200, so "no system accounts", "no running activities" and "no resource or bandwidth samples"
   can no longer be read off a wrong base URL; `AdminAccount` reports it wrapped, as it wraps every
@@ -99,10 +99,19 @@ Steps:
   server with its `machineIdentifier`, and an envelope-less answer used to hand back `""`, which
   compares equal to the next such answer and unequal to the real server. An envelope that did
   arrive is still a complete answer, so a bare `{"MediaContainer":{}}` keeps answering the value
-  with its fields zero. The one read outside the envelope check is the plex.tv
-  `TV.SharedServers` call, which plex.tv answers with an empty body in place of an empty
-  `<MediaContainer/>`: an empty body there still yields zero shared servers with a nil error,
+  with its fields zero. Outside the check are the answers plexapi cannot recognise as enveloped:
+  a `Get` into a result type of your own (see the entry below), and the plex.tv
+  `TV.SharedServers` call, whose XML answer plex.tv sends as an empty body in place of an empty
+  `<MediaContainer/>`, so an empty body there still yields zero shared servers with a nil error,
   unchanged by this release.
+- `Client.Get` takes the envelope check when its result is an `MC`. `Get(ctx, path, &mc)` with
+  `var mc plexapi.MC[T]` returned a nil error on an answer carrying no `MediaContainer` envelope
+  at all, leaving `mc.MediaContainer` at `T`'s zero value, and now returns `*UnknownAnswerError`
+  with code 200, whatever `T` is. The check follows the result type rather than a list of calls:
+  decoding through `MC` is what tells the library the answer was meant to be enveloped. A `Get`
+  into a result type of your own is unchanged and cannot take the check, because nothing in that
+  type says an envelope was asked for; decode through `MC[T]` to get it, or guard the zero value
+  yourself.
 - `Client.CountSectionItems` answers the section-listing builder's errors now. Its 404 was
   `ErrNotFound` and is `*UnknownAnswerError`, because the path names the section it counts, so
   match it with `IsUnknownAnswer` rather than reading a count of 0 from it; a 200 carrying no

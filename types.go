@@ -9,12 +9,48 @@ import (
 
 // MC is the generic MediaContainer envelope Plex wraps every JSON response
 // in. Typed methods decode through it internally; it is exported for use
-// with Get on endpoints the typed surface does not model. Instantiate it on a
-// pointer T to tell an answer that carried no envelope, which leaves
-// MediaContainer nil, from one whose envelope was empty: that is how the typed
-// reads refuse the first (see [UnknownAnswerError]).
+// with Get on endpoints the typed surface does not model. Decoding through it
+// is what tells the library the answer was meant to be enveloped, so such a
+// read refuses an answer carrying no envelope at all, an empty body, null or
+// {}, with *UnknownAnswerError, whatever T is. A result type of your own
+// claims no envelope, so there the library cannot tell a payload-less answer
+// from an empty one and your code owns that check ([UnknownAnswerError]).
 type MC[T any] struct {
 	MediaContainer T `json:"MediaContainer"`
+}
+
+// mcEnvelope is MC's decode shape: the envelope behind a pointer, so an answer
+// that carried none leaves it nil. The exported value field cannot show that,
+// because an absent envelope and an empty one both decode to T's zero value.
+type mcEnvelope[T any] struct {
+	MediaContainer *T `json:"MediaContainer"`
+}
+
+// envelopeDecoder is what *MC[T] satisfies and [Client.do] consults: a decode
+// target that decodes an answer itself and says whether a MediaContainer
+// envelope arrived at all. The refusal follows the result type, a property of
+// the call a reader checks against the code, rather than a list of reads kept
+// true by hand. Unexported because only MC can name the envelope type its own
+// T sits in, and a caller's own result type satisfies nothing and decodes as
+// it always did.
+type envelopeDecoder interface {
+	decodeEnvelope(decode func(target any) error) (arrived bool, err error)
+}
+
+// decodeEnvelope decodes one answer into m through the pointer envelope and
+// reports whether the answer carried one. MediaContainer is left at T's zero
+// value when none did, so a caller ignoring the error reads nothing rather
+// than rows the answer never held.
+func (m *MC[T]) decodeEnvelope(decode func(target any) error) (bool, error) {
+	var answer mcEnvelope[T]
+	if err := decode(&answer); err != nil {
+		return false, err
+	}
+	if answer.MediaContainer == nil {
+		return false, nil
+	}
+	m.MediaContainer = *answer.MediaContainer
+	return true, nil
 }
 
 // FlexInt decodes a Plex JSON field that may arrive as a number or a quoted

@@ -415,9 +415,10 @@ func errEmptyPath(method string) error {
 // (skipped when result is nil or the body is empty). A 404 is classified by
 // notFoundError against the call kind, other non-200s map to *StatusError, and
 // bodies are capped at maxBytes with the overflow reported as
-// *ResponseTooLargeError. An empty path is refused before anything is sent: it
-// resolves to the base URL, whose 200 holds no rows. refuseRowlessRoot owns the
-// wider refusal the row-returning fetchers need.
+// *ResponseTooLargeError. An answer carrying no envelope is refused when the
+// result is one the library recognises as enveloped ([envelopeDecoder]),
+// which is where every read takes that check. An empty path is refused
+// before anything is sent, and refuseRowlessRoot owns the wider refusal.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	if path == "" {
 		return errEmptyPath(method)
@@ -454,6 +455,18 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 
 	if result == nil {
 		httpclient.DrainClose(resp.Body)
+		return nil
+	}
+	if env, ok := result.(envelopeDecoder); ok {
+		arrived, err := env.decodeEnvelope(func(target any) error {
+			return c.decodeBody(method, path, resp.Body, maxBytes, target)
+		})
+		if err != nil {
+			return err
+		}
+		if !arrived {
+			return envelopelessAnswer(method, path)
+		}
 		return nil
 	}
 	return c.decodeBody(method, path, resp.Body, maxBytes, result)
@@ -536,13 +549,13 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 }
 
 // Get fetches a server-relative path and decodes the JSON response into
-// result. It is the escape hatch for endpoints without a typed method; the
-// same hardening (path guard, redirect refusal, retries, body cap) applies.
-// It sends a route call, so a 404 Plex wrote is ErrRouteNotServed and the
-// Plex Pass-gated endpoints a caller degrades on reach that arm. A path
-// naming one object is therefore the one read such an arm still swallows:
-// read by key through [Client.Metadata] or [Client.FetchMetadataByKey], which
-// own the keyed-answer check, or through [RawPath], which stays unclassified.
+// result, the escape hatch for endpoints without a typed method. The same
+// hardening (path guard, redirect refusal, retries, body cap) applies, and a
+// result of type [MC] takes the envelope check every typed read takes. It
+// sends a route call, so a 404 Plex wrote is ErrRouteNotServed, the arm a
+// caller degrades on for a Plex Pass-gated endpoint. A path naming one object
+// is the one read that arm still swallows: read by key through
+// [Client.Metadata] or [Client.FetchMetadataByKey], or through [RawPath].
 func (c *Client) Get(ctx context.Context, path string, result any) error {
 	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
 }
@@ -561,29 +574,24 @@ func (c *Client) put(ctx context.Context, path string, kind callKind) error {
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {
-	var resp MC[*struct {
+	var resp MC[struct {
 		Metadata []T `json:"Metadata"`
 	}]
 	if err := c.doPath(ctx, path, &resp); err != nil {
 		return nil, err
 	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer(path.path)
-	}
 	return resp.MediaContainer.Metadata, nil
 }
 
 // envelopelessAnswer reports a 200 that carried no MediaContainer envelope at
-// all: an empty body, null or {}. Every read on the server client answers with
-// it, because decoding
-// such an answer into a value envelope yields the envelope's zero value and a
-// nil error, which is the same value a server holding nothing answers with,
-// and a caller rebuilding an index from a listing, or pinning the server from
-// its identity, cannot tell a wrong base URL or a non-Plex JSON origin from
-// content that went away.
-func envelopelessAnswer(path string) *UnknownAnswerError {
+// all: an empty body, null or {}. Decoding such an answer into the envelope's
+// value yields that value's zero and a nil error, the same answer a server
+// holding nothing gives, and a caller rebuilding an index from a listing, or
+// pinning the server from its identity, cannot then tell a wrong base URL or
+// a non-Plex JSON origin from content that went away.
+func envelopelessAnswer(method, path string) *UnknownAnswerError {
 	return &UnknownAnswerError{
-		Method:       http.MethodGet,
+		Method:       method,
 		Path:         path,
 		Code:         http.StatusOK,
 		envelopeless: true,
@@ -608,14 +616,11 @@ func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (
 // *UnknownAnswerError; a zero ListPath carries no path and is refused before
 // any request.
 func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([]T, error) {
-	var resp MC[*struct {
+	var resp MC[struct {
 		Metadata []T `json:"Metadata"`
 	}]
 	if err := c.doList(ctx, path, &resp); err != nil {
 		return nil, err
-	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer(path.path)
 	}
 	return resp.MediaContainer.Metadata, nil
 }
@@ -628,14 +633,11 @@ func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([
 // the same answer as an envelope listing no section, and a wrong base URL or a
 // non-Plex JSON origin answers exactly that way.
 func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, error) {
-	var resp MC[*struct {
+	var resp MC[struct {
 		Directory []T `json:"Directory"`
 	}]
 	if err := c.doPath(ctx, path, &resp); err != nil {
 		return nil, err
-	}
-	if resp.MediaContainer == nil {
-		return nil, envelopelessAnswer(path.path)
 	}
 	return resp.MediaContainer.Directory, nil
 }
