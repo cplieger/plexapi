@@ -29,8 +29,9 @@ Steps:
   listing walk with `WalkSectionItems`. The walk is evidence, not proof: it reports what the section
   listed, and no listing answer carries the server's identity, so another Plex server behind a wrong
   base URL walks its own section, and a section whose storage is unmounted lists zero rows with a 200
-  and ends the walk with no error, whatever that answer's `totalSize` says. Pin the server with
-  `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before,
+  and ends the walk with no error, whatever that answer's `totalSize` says. `Sections`, where such
+  a walk starts, answers the same way: a 200 carrying no `Directory` rows is zero sections with a
+  nil error. Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before,
   as a fault to investigate rather than as items that went away.
 - A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
@@ -99,6 +100,11 @@ Steps:
   answers with an empty slice and a nil error, which is no evidence that the item is absent. A
   caller that turned an empty row set into its own absence sentinel is making the inference this
   release removed from the library.
+- `Client.ItemsByGUID` and `Client.ShowForEpisodeGUID` refuse an empty GUID with an error before any
+  request, where `ItemsByGUID("")` previously returned `(nil, nil)` and `ShowForEpisodeGUID("")`
+  `("", nil)`. A search that names nothing to match has no honest row set: zero rows read at a
+  caller exactly like a GUID the library holds no item for, so an unset GUID field bought an answer
+  that looks like absence. Check the field before searching, and report the error.
 - `Client.ShowForEpisodeGUID` refuses every answer it will not read. A match whose
   `grandparentRatingKey` is set but is not a canonical rating key returns an error, and matches
   that disagree on their show return `ErrAmbiguousGUID`; both errors are wrapped with the method

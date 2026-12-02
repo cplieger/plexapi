@@ -10,7 +10,11 @@ import (
 )
 
 // Sections returns every library section. Filter by Section.Type
-// (SectionTypeMovie, SectionTypeShow) app-side.
+// (SectionTypeMovie, SectionTypeShow) app-side. The answer says what this
+// server listed, not what any library holds: a 200 whose envelope carries no
+// Directory rows decodes as zero sections with a nil error, and it names no
+// server, so pin it with [Client.Identity] before reading zero sections, or a
+// section list far shorter than before, as a library that lost its content.
 func (c *Client) Sections(ctx context.Context) ([]Section, error) {
 	return c.FetchDirectory[Section](ctx, SectionsPath())
 }
@@ -149,10 +153,14 @@ func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 
 // ItemsByGUID returns every library item matching an external GUID
 // (e.g. "plex://episode/<hash>", "imdb://tt0903747") via /library/all.
-// An unknown GUID yields an empty slice (Plex answers 200 with no items).
+// An unknown GUID yields an empty slice (Plex answers 200 with no items),
+// which is a search result and not a verdict that an item is gone. An empty
+// GUID is refused with an error before any request: it names nothing to match,
+// and answering it with no rows reads at a caller exactly like a GUID the
+// library holds no item for, which is the absence an unset field must not buy.
 func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
-		return nil, nil
+		return nil, fmt.Errorf("invalid GUID %q for a library search", guid)
 	}
 	return c.FetchMetadata[Item](ctx, Path{path: itemsByGUIDPath(guid), kind: callRoute})
 }
@@ -166,13 +174,13 @@ func itemsByGUIDPath(guid string) string {
 }
 
 // ShowForEpisodeGUID resolves an episode GUID to the rating key of the show
-// currently containing it. Returns ("", nil) when no match named a show,
-// because the GUID matched nothing or matched rows that are not episodes (a
-// movie or show row carries no grandparentRatingKey): a search result, not a
-// verdict that a show is gone. Matches that disagree answer ErrAmbiguousGUID,
-// and a grandparentRatingKey that is not a canonical rating key is refused,
-// since the library will not guess which show was named. A non-nil error means
-// the lookup did not complete; no outcome of this call means a show is gone.
+// currently containing it. Returns ("", nil) when no match named a show, the
+// GUID matching nothing or matching rows that are not episodes (a movie or
+// show row carries no grandparentRatingKey): a search result, not a verdict
+// that a show is gone. Matches that disagree answer ErrAmbiguousGUID, a
+// grandparentRatingKey that is no canonical rating key is refused, and an
+// empty GUID is refused as [Client.ItemsByGUID] refuses it. A non-nil error
+// means the lookup did not complete, and no outcome of it means a show is gone.
 func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (string, error) {
 	items, err := c.ItemsByGUID(ctx, episodeGUID)
 	if err != nil {

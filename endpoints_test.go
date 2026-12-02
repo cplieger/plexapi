@@ -371,11 +371,28 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			}
 		})
 	}
-	t.Run("empty guid short-circuits", func(t *testing.T) {
-		c, _ := New("http://plex:32400", "tok")
+	// An empty GUID names nothing to match, and no row set is an honest answer
+	// to it: zero rows read at a caller exactly like a GUID the library holds
+	// no item for, so an unset GUID field must not buy that answer.
+	t.Run("empty guid is refused before any request", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			t.Errorf("an empty GUID reached the server: %s %s", r.Method, r.RequestURI)
+		}))
+		defer srv.Close()
+		c := newTestClient(t, srv)
 		items, err := c.ItemsByGUID(t.Context(), "")
-		if err != nil || items != nil {
-			t.Errorf("ItemsByGUID(\"\") = %v, %v", items, err)
+		if err == nil || !strings.Contains(err.Error(), "invalid GUID") {
+			t.Errorf("ItemsByGUID(\"\") = %v, %v, want an invalid-GUID rejection", items, err)
+		}
+		if items != nil {
+			t.Errorf("ItemsByGUID(\"\") = %v with an error, want no rows", items)
+		}
+		show, err := c.ShowForEpisodeGUID(t.Context(), "")
+		if err == nil || !strings.Contains(err.Error(), "invalid GUID") {
+			t.Errorf("ShowForEpisodeGUID(\"\") = %q, %v, want an invalid-GUID rejection", show, err)
+		}
+		if show != "" {
+			t.Errorf("ShowForEpisodeGUID(\"\") = %q with an error, want %q", show, "")
 		}
 	})
 }
