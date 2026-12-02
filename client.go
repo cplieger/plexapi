@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strings"
 	"time"
 
@@ -361,25 +360,42 @@ func notFoundError(kind callKind, method, path, status string, h http.Header) er
 	}
 }
 
-// doPath issues the GET of a general-cap descriptor and doList that of a
-// list-cap descriptor. The two are the only places a descriptor's read cap is
-// chosen, so the rule that a Path decodes under WithMaxBodyBytes and a ListPath
-// under WithMaxListBodyBytes (docs/how-it-works.md, "Read caps") is applied
-// once rather than at each call site. They are also the one place a path
-// addressing nothing is refused, because only a row-returning read can decode
-// the root's answer as rows.
-func (c *Client) doPath(ctx context.Context, path Path, result any) error {
-	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+// readEnvelope issues one enveloped read and refuses an answer that carried no
+// MediaContainer at all. Its target is *MC[T], so the compiler guarantees the
+// answer was meant to be enveloped and nothing has to infer it from the result:
+// mcEnvelope holds the envelope behind a pointer, which stays nil for an empty
+// body, null, {} or a null container, and out is written only once one arrived.
+func readEnvelope[T any](ctx context.Context, c *Client, method, path string, kind callKind, maxBytes int64, out *MC[T]) error {
+	var answer mcEnvelope[T]
+	if err := c.do(ctx, method, path, kind, maxBytes, &answer); err != nil {
 		return err
 	}
-	return c.do(ctx, http.MethodGet, path.path, path.kind, c.maxBody, result)
+	if answer.MediaContainer == nil {
+		return envelopelessAnswer(method, path)
+	}
+	out.MediaContainer = *answer.MediaContainer
+	return nil
 }
 
-func (c *Client) doList(ctx context.Context, path ListPath, result any) error {
+// fetchPath reads a general-cap descriptor and fetchList a list-cap one. The
+// two are the only places a descriptor's read cap is chosen, so the rule that a
+// Path decodes under WithMaxBodyBytes and a ListPath under
+// WithMaxListBodyBytes (docs/how-it-works.md, "Read caps") is applied once
+// rather than at each call site. They are also the one place a path addressing
+// nothing is refused, because only a row-returning read can decode the root's
+// answer as rows.
+func fetchPath[T any](ctx context.Context, c *Client, path Path, out *MC[T]) error {
 	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
 		return err
 	}
-	return c.do(ctx, http.MethodGet, path.path, path.kind, c.maxListBody, result)
+	return readEnvelope(ctx, c, http.MethodGet, path.path, path.kind, c.maxBody, out)
+}
+
+func fetchList[T any](ctx context.Context, c *Client, path ListPath, out *MC[T]) error {
+	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+		return err
+	}
+	return readEnvelope(ctx, c, http.MethodGet, path.path, path.kind, c.maxListBody, out)
 }
 
 // refuseRowlessRoot refuses a row-returning fetcher's path that addresses
@@ -388,7 +404,7 @@ func (c *Client) doList(ctx context.Context, path ListPath, result any) error {
 // would decode as zero rows with a nil error. The test is the resolved target
 // rather than the spelling: "/", ".", "./" and the relative forms that climb
 // past the root all reach it while none of them is empty. Client.Get is not
-// guarded this way, because Client.Identity reads the root through it.
+// guarded this way, because Client.Identity reads the root through GetInto.
 func (c *Client) refuseRowlessRoot(method, path string) error {
 	if path == "" {
 		return errEmptyPath(method)
@@ -416,10 +432,10 @@ func errEmptyPath(method string) error {
 // (skipped when result is nil or the body is empty). A 404 is classified by
 // notFoundError against the call kind, other non-200s map to *StatusError, and
 // bodies are capped at maxBytes with the overflow reported as
-// *ResponseTooLargeError. An answer carrying no envelope is refused when
-// envelopeTarget finds an enveloped result inside the caller's value. An empty
-// path is refused before anything is sent, and refuseRowlessRoot owns the
-// wider refusal.
+// *ResponseTooLargeError. It decodes whatever it is handed and judges no
+// answer's shape: the envelope refusal lives in readEnvelope, whose target the
+// compiler guarantees is an envelope. An empty path is refused before anything
+// is sent, and refuseRowlessRoot owns the wider refusal.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	if path == "" {
 		return errEmptyPath(method)
@@ -458,51 +474,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 		httpclient.DrainClose(resp.Body)
 		return nil
 	}
-	if env, ok := envelopeTarget(result); ok {
-		arrived, mine, err := env.decodeEnvelope(env, func(target any) error {
-			return c.decodeBody(method, path, resp.Body, maxBytes, target)
-		})
-		switch {
-		case !mine:
-			// result embeds MC rather than being one, so it read nothing and
-			// the whole value decodes below with the check the caller's.
-		case err != nil:
-			return err
-		case !arrived:
-			return envelopelessAnswer(method, path)
-		default:
-			return nil
-		}
-	}
 	return c.decodeBody(method, path, resp.Body, maxBytes, result)
-}
-
-// envelopeTarget finds the enveloped decode target inside result, following
-// pointer indirection so the check keys on the shape the call handed over
-// rather than on its outermost pointer: a *MC[T] takes it, and so does the
-// **MC[T] a caller writes to ask whether anything arrived, whose empty method
-// set (a pointer to a pointer type promotes nothing) would otherwise walk past
-// the check into a plain decode. A nil pointer on the way in is allocated,
-// since the envelope has to decode somewhere; a result type of the caller's
-// own satisfies nothing at any depth and decodes whole ([MC]).
-func envelopeTarget(result any) (envelopeDecoder, bool) {
-	for {
-		if env, ok := result.(envelopeDecoder); ok {
-			return env, true
-		}
-		outer := reflect.ValueOf(result)
-		if outer.Kind() != reflect.Pointer || outer.IsNil() {
-			return nil, false
-		}
-		inner := outer.Elem()
-		if inner.Kind() != reflect.Pointer {
-			return nil, false
-		}
-		if inner.IsNil() {
-			inner.Set(reflect.New(inner.Type().Elem()))
-		}
-		result = inner.Interface()
-	}
 }
 
 // decodeBody stream-decodes a capped JSON body into result. The over-cap
@@ -581,16 +553,28 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Get fetches a server-relative path and decodes the JSON response into
-// result, the escape hatch for endpoints without a typed method. The same
-// hardening (path guard, redirect refusal, retries, body cap) applies, and a
-// result of type [MC] takes the envelope check every typed read takes. It
-// sends a route call, so a 404 Plex wrote is ErrRouteNotServed, the arm a
-// caller degrades on for a Plex Pass-gated endpoint. A path naming one object
-// is the one read that arm still swallows: read by key through
-// [Client.Metadata] or [Client.FetchMetadataByKey], or through [RawPath].
+// Get fetches a server-relative path and decodes the JSON response into the
+// result you hand it, the escape hatch for an endpoint with no typed method,
+// under the same hardening (path guard, redirect refusal, retries, body cap).
+// It judges no answer's shape, so verifying a payload arrived at all is yours;
+// [Client.GetInto] is the same read with that check built in. It sends a route
+// call, so a 404 Plex wrote is ErrRouteNotServed, which a degradation arm
+// swallows: read one object by key through [Client.Metadata] or
+// [Client.FetchMetadataByKey], never by handing its path here.
 func (c *Client) Get(ctx context.Context, path string, result any) error {
 	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
+}
+
+// GetInto is [Client.Get] into the [MC] envelope, for an endpoint without a
+// typed method whose answer Plex wraps as it wraps every other: it decodes
+// {"MediaContainer":...} into the caller-owned type T and refuses an answer
+// that carried no envelope at all, an empty body, null or {}, with
+// *UnknownAnswerError. Its out parameter is typed, so the check is the
+// compiler's and holds whatever T is. A 404 classifies as on Get.
+//
+// A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
+func (c *Client) GetInto[T any](ctx context.Context, path string, out *MC[T]) error {
+	return readEnvelope(ctx, c, http.MethodGet, path, callRoute, c.maxBody, out)
 }
 
 // put issues a PUT (no body) and discards the response. Never retried.
@@ -610,7 +594,7 @@ func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, erro
 	var resp MC[struct {
 		Metadata []T `json:"Metadata"`
 	}]
-	if err := c.doPath(ctx, path, &resp); err != nil {
+	if err := fetchPath(ctx, c, path, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.Metadata, nil
@@ -652,7 +636,7 @@ func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([
 	var resp MC[struct {
 		Metadata []T `json:"Metadata"`
 	}]
-	if err := c.doList(ctx, path, &resp); err != nil {
+	if err := fetchList(ctx, c, path, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.Metadata, nil
@@ -669,7 +653,7 @@ func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, err
 	var resp MC[struct {
 		Directory []T `json:"Directory"`
 	}]
-	if err := c.doPath(ctx, path, &resp); err != nil {
+	if err := fetchPath(ctx, c, path, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.Directory, nil

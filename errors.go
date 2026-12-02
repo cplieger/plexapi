@@ -12,9 +12,8 @@ import (
 // server holds what the request named. Its 404 answers a call naming an
 // object (an item, a section, a media part) and one no builder classified
 // ([RawPath], [RawListPath]); its 200 answers a by-key read whose envelope
-// lacks the asked key, and any read decoding through [MC], which is what makes
-// an answer recognisably enveloped, whose answer carried no MediaContainer
-// envelope at all. A 404 names no server, so four different causes answer
+// lacks the asked key, and any read into the [MC] envelope whose answer
+// carried no MediaContainer at all. A 404 names no server, so four different causes answer
 // identically (testdata/README.md).
 type UnknownAnswerError struct {
 	// Method is the request method.

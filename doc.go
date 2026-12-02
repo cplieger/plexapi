@@ -33,15 +33,13 @@
 // part, and a call the library could not classify ([RawPath],
 // [RawListPath]), which is how the call kind's zero value fails closed.
 // Its 200 has two arms: a by-key read whose envelope does not hold the
-// asked rating key, and any read whose result decodes through [MC], whose
-// answer carries no MediaContainer envelope at all and so carries no
-// payload, which is not an envelope carrying nothing. Decoding through
-// [MC] is what tells the library an envelope was asked for, so every
-// typed read takes that arm, [Client.Identity], [Client.Activities] and
-// the statistics reads included, and so does a [Client.Get] into an [MC];
-// a Get into a result type of the caller's own, one embedding [MC]
-// included, says nothing about an envelope, so there the caller owns the
-// check. Its IsTransient is true
+// asked rating key, and a read through the [MC] envelope whose answer
+// carries no MediaContainer at all and so carries no payload, which is
+// not an envelope carrying nothing. Every read with a typed target takes
+// that arm, [Client.Identity], [Client.Activities] and the statistics
+// reads included, and so does [Client.GetInto]; [Client.Get] decodes
+// into the caller's own result and judges no answer's shape, so there
+// the caller owns the check. Its IsTransient is true
 // only for a read's 404, judged by whether the method is a write, since a
 // write's outcome is unknown. [ErrRouteNotServed], wrapped with the method
 // and path, answers a 404 for a call the library classified as a route,
@@ -77,8 +75,9 @@
 // and [Client.FetchDirectory] decode it into a caller-owned type, with
 // [Client.FetchMetadataByKey] reading one item by key under the keyed-answer
 // check. [RawPath] builds an unclassified path for an endpoint no builder
-// models, [Client.Get] is the route-call escape hatch for one with no typed
-// method, and a zero descriptor carries no path, which every call refuses
+// models, [Client.GetInto] is the route-call escape hatch for one with no
+// typed method and [Client.Get] the same read into a result of the caller's
+// own, and a zero descriptor carries no path, which every call refuses
 // before it sends anything, as a row-returning fetcher refuses a path
 // resolving to the rowless server root. docs/how-it-works.md covers every
 // option, cap and error.

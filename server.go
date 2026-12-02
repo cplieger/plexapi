@@ -15,7 +15,7 @@ import (
 // would otherwise remember that empty string as the server's identity.
 func (c *Client) Identity(ctx context.Context) (*ServerIdentity, error) {
 	var resp MC[ServerIdentity]
-	if err := c.Get(ctx, "/", &resp); err != nil {
+	if err := c.GetInto(ctx, "/", &resp); err != nil {
 		return nil, err
 	}
 	return &resp.MediaContainer, nil
@@ -27,7 +27,7 @@ func (c *Client) Accounts(ctx context.Context) ([]Account, error) {
 	var resp MC[struct {
 		Account []Account `json:"Account"`
 	}]
-	if err := c.Get(ctx, "/accounts", &resp); err != nil {
+	if err := c.GetInto(ctx, "/accounts", &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.Account, nil
@@ -61,7 +61,7 @@ func (c *Client) AdminAccount(ctx context.Context) (*Account, error) {
 // storage rollups) — per-library duration and storage totals.
 func (c *Client) Providers(ctx context.Context) (*MediaProviders, error) {
 	var resp MC[MediaProviders]
-	if err := c.Get(ctx, "/media/providers?includeStorage=1", &resp); err != nil {
+	if err := c.GetInto(ctx, "/media/providers?includeStorage=1", &resp); err != nil {
 		return nil, err
 	}
 	return &resp.MediaContainer, nil
@@ -76,7 +76,7 @@ func (c *Client) StatisticsResources(ctx context.Context, timespan int) ([]Stati
 	var resp MC[struct {
 		StatisticsResources []StatisticsResource `json:"StatisticsResources"`
 	}]
-	if err := c.Get(ctx, path, &resp); err != nil {
+	if err := c.GetInto(ctx, path, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.StatisticsResources, nil
@@ -89,7 +89,7 @@ func (c *Client) StatisticsBandwidth(ctx context.Context, timespan int) ([]Stati
 	var resp MC[struct {
 		StatisticsBandwidth []StatisticsBandwidth `json:"StatisticsBandwidth"`
 	}]
-	if err := c.Get(ctx, path, &resp); err != nil {
+	if err := c.GetInto(ctx, path, &resp); err != nil {
 		return nil, err
 	}
 	return resp.MediaContainer.StatisticsBandwidth, nil
@@ -102,7 +102,7 @@ func (c *Client) Activities(ctx context.Context) ([]Activity, error) {
 	var resp MC[struct {
 		Activity []activityRow `json:"Activity"`
 	}]
-	if err := c.Get(ctx, "/activities", &resp); err != nil {
+	if err := c.GetInto(ctx, "/activities", &resp); err != nil {
 		return nil, err
 	}
 	out := make([]Activity, 0, len(resp.MediaContainer.Activity))
@@ -155,7 +155,7 @@ func contextSectionID(raw json.RawMessage) string {
 // ErrRouteNotServed when the server does not expose the updater.
 func (c *Client) UpdateStatus(ctx context.Context) (*UpdateStatus, error) {
 	var resp MC[UpdateStatus]
-	if err := c.Get(ctx, "/updater/status", &resp); err != nil {
+	if err := c.GetInto(ctx, "/updater/status", &resp); err != nil {
 		return nil, err
 	}
 	return &resp.MediaContainer, nil

@@ -1,7 +1,6 @@
 package plexapi
 
 import (
-	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -627,15 +626,11 @@ func TestMalformedKeySendsNothing(t *testing.T) {
 type builder404Row struct {
 	name string
 	call func(t *testing.T, c *Client) error
-	// kind is the call kind the builder stamps, which decides both the class of
-	// its 404 and whether the message names a subject: a route answers
-	// ErrRouteNotServed, an object-naming path and an unclassified one answer
-	// *UnknownAnswerError, and only the object-naming one knows what the path
-	// addressed.
+	// kind decides the 404's class and whether the message names a subject:
+	// only an object-naming path knows what it addressed.
 	kind callKind
-	// answer names the recording to replay when the default, chosen from
-	// kind, would not match what the row's path addresses. The
-	// two 404 captures are byte-identical and differ only in provenance.
+	// answer overrides the recording kind would choose; the two 404 captures
+	// are byte-identical and differ only in provenance.
 	answer string
 }
 
@@ -1240,9 +1235,8 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 			})
 		}
 	}
-	// A by-key read says which answer it got: no envelope at all reads
-	// differently from an envelope that did not hold the key, and the one
-	// message a caller sees must not describe the other answer.
+	// No envelope at all reads differently from an envelope without the key,
+	// and the one message a caller sees must not describe the other answer.
 	t.Run("Metadata names the missing envelope", func(t *testing.T) {
 		_, err := newTestClient(t, keylessAnswerServer("{}")(t)).Metadata(t.Context(), "7")
 		if !IsUnknownAnswer(err) {
@@ -1335,9 +1329,8 @@ func TestNoEnvelopeOnSingleValueReadIsUnknownAnswer(t *testing.T) {
 			})
 		}
 	}
-	// An envelope that arrived is a complete answer whatever it carries, so
-	// the value's own fields staying zero is the server's answer, not a
-	// missing one.
+	// An envelope that arrived is a complete answer, so the value's fields
+	// staying zero is the server's answer rather than a missing one.
 	t.Run("bare envelope answers the value", func(t *testing.T) {
 		got, err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{}}`)(t)).Identity(t.Context())
 		if err != nil {
@@ -1349,27 +1342,12 @@ func TestNoEnvelopeOnSingleValueReadIsUnknownAnswer(t *testing.T) {
 	})
 }
 
-// embeddedEnvelopeResult is a caller's result type embedding MC: the shape the
-// promoted decodeEnvelope must not decode on the envelope's own behalf, since
-// Extra would then stay empty on every answer with a nil error.
-type embeddedEnvelopeResult struct {
-	MC[struct {
-		Setting []struct {
-			ID string `json:"id"`
-		} `json:"Setting"`
-	}]
-	Extra string `json:"extra"`
-}
-
-// TestGetEnvelopeCheckFollowsTheResultType pins both sides of the rule the
-// release states: the refusal covers every read whose answer plexapi can
-// itself recognise as enveloped, which is a decode through the MC the call
-// received and nothing else. Get is the one exported read whose result the
-// caller picks, so it is where the rule is checkable, and the documented
-// negative side has to be the only one: a result type of its own, one
-// embedding MC included, says nothing about an envelope, so the library
-// cannot tell a payload-less answer from an empty one there.
-func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
+// TestGetIntoRefusesAnEnvelopelessAnswer drives the typed door over the four
+// answers that carry no MediaContainer at all. GetInto takes a *MC[T], so the
+// refusal is the compiler's and nothing infers an envelope from the result:
+// the answer a wrong base URL or a non-Plex JSON origin writes cannot decode
+// as rows the server holds.
+func TestGetIntoRefusesAnEnvelopelessAnswer(t *testing.T) {
 	noEnvelope := []struct {
 		name string
 		body string
@@ -1379,16 +1357,16 @@ func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
 		{name: "empty object", body: "{}"},
 		{name: "null container", body: `{"MediaContainer":null}`},
 	}
-	// A value T is the shape a consumer writes without reading MC's doc, so it
-	// takes the check too: the detection is MC's, not the type argument's.
 	for _, tt := range noEnvelope {
-		t.Run("MC result, "+tt.name, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			var got MC[struct {
-				Setting []struct{ ID string } `json:"Setting"`
+				Setting []struct {
+					ID string `json:"id"`
+				} `json:"Setting"`
 			}]
-			err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got)
+			err := newTestClient(t, keylessAnswerServer(tt.body)(t)).GetInto(t.Context(), "/:/prefs", &got)
 			if err == nil {
-				t.Fatalf("Get = nil error: a caller reads the zero value as the server's answer")
+				t.Fatalf("GetInto = nil error: a caller reads the zero value as the server's answer")
 			}
 			if !IsUnknownAnswer(err) {
 				t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
@@ -1396,6 +1374,9 @@ func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
 			ua, _ := errors.AsType[*UnknownAnswerError](err)
 			if ua.Code != http.StatusOK {
 				t.Errorf("Code = %d, want 200", ua.Code)
+			}
+			if httpclient.IsTransient(err) {
+				t.Error("the same origin answers the same way, so this is not worth re-asking")
 			}
 			if got.MediaContainer.Setting != nil {
 				t.Errorf("Setting = %+v, want nothing decoded", got.MediaContainer.Setting)
@@ -1408,136 +1389,89 @@ func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
 			}
 		})
 	}
-	// A caller asking "did anything arrive" holds the envelope behind a
-	// pointer, and a **MC[T] promotes no method at all, so the check has to
-	// follow the shape rather than the outermost pointer.
-	for _, tt := range noEnvelope {
-		t.Run("pointer-to-pointer MC result, "+tt.name, func(t *testing.T) {
-			var got *MC[struct {
-				Setting []struct{ ID string } `json:"Setting"`
-			}]
-			err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got)
-			if err == nil {
-				t.Fatalf("Get = nil error with got = %+v: a caller reads that as the server's answer", got)
-			}
-			if !IsUnknownAnswer(err) {
-				t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
-			}
-			if got != nil && got.MediaContainer.Setting != nil {
-				t.Errorf("Setting = %+v, want nothing decoded", got.MediaContainer.Setting)
-			}
-		})
-	}
-	t.Run("pointer-to-pointer MC result decodes the rows the envelope held", func(t *testing.T) {
-		var got *MC[struct {
+	// An envelope that arrived is a complete answer whatever it carries, so a
+	// bare one is a server holding nothing rather than a refusal.
+	t.Run("bare envelope answers what it carried", func(t *testing.T) {
+		var got MC[struct {
+			Setting []struct{ ID string } `json:"Setting"`
+		}]
+		if err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{}}`)(t)).
+			GetInto(t.Context(), "/:/prefs", &got); err != nil {
+			t.Fatalf("GetInto = %v, want the answer a server holding nothing writes", err)
+		}
+		if got.MediaContainer.Setting != nil {
+			t.Errorf("Setting = %+v, want the empty answer the envelope carried", got.MediaContainer.Setting)
+		}
+	})
+	t.Run("decodes the rows the envelope held", func(t *testing.T) {
+		var got MC[struct {
 			Setting []struct {
 				ID string `json:"id"`
 			} `json:"Setting"`
 		}]
 		body := `{"MediaContainer":{"Setting":[{"id":"ScheduledLibraryUpdatesEnabled"}]}}`
-		if err := newTestClient(t, keylessAnswerServer(body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
-			t.Fatalf("Get = %v, want the rows the answer carried", err)
-		}
-		if got == nil {
-			t.Fatal("got = nil, want the envelope the answer carried")
+		if err := newTestClient(t, keylessAnswerServer(body)(t)).GetInto(t.Context(), "/:/prefs", &got); err != nil {
+			t.Fatalf("GetInto = %v, want the rows the envelope held", err)
 		}
 		if len(got.MediaContainer.Setting) != 1 || got.MediaContainer.Setting[0].ID != "ScheduledLibraryUpdatesEnabled" {
 			t.Errorf("Setting = %+v, want the one row the answer carried", got.MediaContainer.Setting)
 		}
 	})
-	// The negative side, which the README and docs/migrating.md state as the
-	// caller's own check: nothing in a result of the caller's own says an
-	// envelope was asked for.
+}
+
+// TestGetDecodesTheCallersResultUnchecked pins what Get's one sentence says:
+// it decodes what the server sent into the caller's result and judges no
+// answer's shape, so an answer carrying no payload decodes nothing and the
+// caller owns noticing. The nil pointer is that signal, and it is the one a
+// library writing into a result it does not check would destroy.
+func TestGetDecodesTheCallersResultUnchecked(t *testing.T) {
+	noEnvelope := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ""},
+		{name: "null", body: "null"},
+		{name: "empty object", body: "{}"},
+		{name: "null container", body: `{"MediaContainer":null}`},
+	}
 	for _, tt := range noEnvelope {
 		t.Run("caller-defined result, "+tt.name, func(t *testing.T) {
 			var got struct {
 				MediaContainer struct{ Size int } `json:"MediaContainer"`
 			}
 			if err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
-				t.Fatalf("Get = %v, want the decode a result plexapi cannot recognise still gets", err)
+				t.Fatalf("Get = %v, want the decode a result plexapi judges nothing about still gets", err)
 			}
 			if got.MediaContainer.Size != 0 {
 				t.Errorf("Size = %d, want the zero value nothing decoded into", got.MediaContainer.Size)
 			}
 		})
 	}
-	// A result type of the caller's own that embeds MC is still the caller's
-	// own: Go promotes decodeEnvelope to it, so the answer has to decode into
-	// the whole value rather than into the embedded envelope alone, and the
-	// envelope check stays the caller's as the docs state.
-	t.Run("embedding result keeps its own fields", func(t *testing.T) {
-		var got embeddedEnvelopeResult
-		body := `{"MediaContainer":{"Setting":[{"id":"ScheduledLibraryUpdatesEnabled"}]},"extra":"hello"}`
+	// Plex answers an empty body on real endpoints, and a result held behind a
+	// pointer reads that pointer staying nil as "no payload arrived".
+	t.Run("empty body leaves the caller's pointer nil", func(t *testing.T) {
+		var got *struct {
+			MediaContainer struct{ Size int } `json:"MediaContainer"`
+		}
+		if err := newTestClient(t, keylessAnswerServer("")(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
+			t.Fatalf("Get = %v, want the nil error an empty body gets", err)
+		}
+		if got != nil {
+			t.Errorf("got = %+v, want the nil the caller checks for: nothing arrived to decode", got)
+		}
+	})
+	t.Run("decodes what the answer carried", func(t *testing.T) {
+		var got struct {
+			MediaContainer struct {
+				Size int `json:"size"`
+			} `json:"MediaContainer"`
+		}
+		body := `{"MediaContainer":{"size":7}}`
 		if err := newTestClient(t, keylessAnswerServer(body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
-			t.Fatalf("Get = %v, want the decode a result embedding MC still gets", err)
+			t.Fatalf("Get = %v, want the value the answer carried", err)
 		}
-		if got.Extra != "hello" {
-			t.Errorf("Extra = %q, want the sibling field the answer carried", got.Extra)
-		}
-		if len(got.MediaContainer.Setting) != 1 || got.MediaContainer.Setting[0].ID != "ScheduledLibraryUpdatesEnabled" {
-			t.Errorf("Setting = %+v, want the one row the answer carried", got.MediaContainer.Setting)
-		}
-	})
-	// The other half of the embedding contract the docs state: the check is
-	// the caller's there, so an answer that carried no envelope decodes to the
-	// zero value with a nil error rather than being refused or swallowed.
-	for _, tt := range noEnvelope {
-		t.Run("embedding result, "+tt.name, func(t *testing.T) {
-			var got embeddedEnvelopeResult
-			if err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
-				t.Fatalf("Get = %v, want the decode a result embedding MC still gets", err)
-			}
-			if got.Extra != "" {
-				t.Errorf("Extra = %q, want the zero value nothing decoded into", got.Extra)
-			}
-			if got.MediaContainer.Setting != nil {
-				t.Errorf("Setting = %+v, want the zero value nothing decoded into", got.MediaContainer.Setting)
-			}
-		})
-	}
-	// A typed-nil result is the caller's programming error, and the decoder
-	// names it; writing the envelope through that pointer would crash the
-	// caller's process instead.
-	t.Run("typed-nil MC result", func(t *testing.T) {
-		var got *MC[struct {
-			Size int `json:"size"`
-		}]
-		err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{"size":7}}`)(t)).
-			Get(t.Context(), "/:/prefs", got)
-		if err == nil {
-			t.Fatal("Get = nil error, want the error a nil decode target gets")
-		}
-		if _, ok := errors.AsType[*json.InvalidUnmarshalError](err); !ok {
-			t.Errorf("err = %v (%T), want *json.InvalidUnmarshalError", err, err)
-		}
-		if !strings.Contains(err.Error(), "GET /:/prefs") {
-			t.Errorf("message %q does not name the call", err)
-		}
-	})
-	// An envelope that arrived is a complete answer, through Get as everywhere.
-	t.Run("MC result, bare envelope", func(t *testing.T) {
-		var got MC[struct {
-			Setting []struct{ ID string } `json:"Setting"`
-		}]
-		if err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{}}`)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
-			t.Fatalf("Get = %v, want the answer a server holding nothing writes", err)
-		}
-		if got.MediaContainer.Setting != nil {
-			t.Errorf("Setting = %+v, want the empty answer the envelope carried", got.MediaContainer.Setting)
-		}
-	})
-	t.Run("MC result decodes the rows the envelope held", func(t *testing.T) {
-		var got MC[struct {
-			Setting []struct {
-				ID string `json:"id"`
-			} `json:"Setting"`
-		}]
-		body := `{"MediaContainer":{"Setting":[{"id":"ScheduledLibraryUpdatesEnabled"}]}}`
-		if err := newTestClient(t, keylessAnswerServer(body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
-			t.Fatalf("Get = %v, want the rows the envelope held", err)
-		}
-		if len(got.MediaContainer.Setting) != 1 || got.MediaContainer.Setting[0].ID != "ScheduledLibraryUpdatesEnabled" {
-			t.Errorf("Setting = %+v, want the one row the answer carried", got.MediaContainer.Setting)
+		if got.MediaContainer.Size != 7 {
+			t.Errorf("Size = %d, want the 7 the answer carried", got.MediaContainer.Size)
 		}
 	})
 }
