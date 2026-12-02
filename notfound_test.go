@@ -1151,6 +1151,22 @@ func rowReads() []rowRead {
 			}
 			return n, nil
 		}},
+		{name: "Accounts", path: "GET /accounts", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.Accounts(t.Context())
+			return len(rows), err
+		}},
+		{name: "StatisticsResources", path: "GET /statistics/resources?timespan=6", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.StatisticsResources(t.Context(), 6)
+			return len(rows), err
+		}},
+		{name: "StatisticsBandwidth", path: "GET /statistics/bandwidth?timespan=6", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.StatisticsBandwidth(t.Context(), 6)
+			return len(rows), err
+		}},
+		{name: "Activities", path: "GET /activities", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.Activities(t.Context())
+			return len(rows), err
+		}},
 	}
 }
 
@@ -1233,6 +1249,101 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "no MediaContainer envelope") {
 			t.Errorf("message %q describes a keyless envelope, not the missing one", err)
+		}
+	})
+}
+
+// valueRead is one read that answers a single value out of the envelope rather
+// than a row list, with the path its error must name and a call that asserts
+// nothing came back and yields the error.
+type valueRead struct {
+	name string
+	path string
+	call func(*testing.T, *Client) error
+}
+
+// valueReads lists every read whose answer is one value, each of which would
+// otherwise decode an envelope-less answer into that value's zero.
+func valueReads() []valueRead {
+	return []valueRead{
+		{name: "Identity", path: "GET /", call: func(t *testing.T, c *Client) error {
+			got, err := c.Identity(t.Context())
+			if got != nil {
+				t.Errorf("Identity = %+v, want no identity", got)
+			}
+			return err
+		}},
+		{name: "Providers", path: "GET /media/providers?includeStorage=1", call: func(t *testing.T, c *Client) error {
+			got, err := c.Providers(t.Context())
+			if got != nil {
+				t.Errorf("Providers = %+v, want no provider tree", got)
+			}
+			return err
+		}},
+		{name: "UpdateStatus", path: "GET /updater/status", call: func(t *testing.T, c *Client) error {
+			got, err := c.UpdateStatus(t.Context())
+			if got != nil {
+				t.Errorf("UpdateStatus = %+v, want no update status", got)
+			}
+			return err
+		}},
+	}
+}
+
+// TestNoEnvelopeOnSingleValueReadIsUnknownAnswer is the single-value half of
+// TestNoEnvelopeReadsAsEmptyLibrary: an answer with no MediaContainer envelope
+// is an error on every read, not only on one that answers rows. These three
+// decode one value, so such an answer would hand back that value's zero, and
+// Identity's is the one the release tells a caller to pin the server with: a
+// MachineIdentifier of "" compares equal to the next empty answer and unequal
+// to the real server, so a consumer learning the identifier on first contact
+// must not be able to remember it.
+func TestNoEnvelopeOnSingleValueReadIsUnknownAnswer(t *testing.T) {
+	noEnvelope := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ""},
+		{name: "null", body: "null"},
+		{name: "empty object", body: "{}"},
+		{name: "null container", body: `{"MediaContainer":null}`},
+	}
+	for _, read := range valueReads() {
+		for _, tt := range noEnvelope {
+			t.Run(read.name+", "+tt.name, func(t *testing.T) {
+				err := read.call(t, newTestClient(t, keylessAnswerServer(tt.body)(t)))
+				if err == nil {
+					t.Fatalf("%s = nil error: a caller reads the zero value as the server's answer", read.name)
+				}
+				if !IsUnknownAnswer(err) {
+					t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+				}
+				ua, _ := errors.AsType[*UnknownAnswerError](err)
+				if ua.Code != http.StatusOK {
+					t.Errorf("Code = %d, want 200", ua.Code)
+				}
+				if httpclient.IsTransient(err) {
+					t.Error("the same origin answers the same way, so this is not worth re-asking")
+				}
+				if !strings.Contains(err.Error(), read.path) {
+					t.Errorf("message %q does not name the call", err)
+				}
+				if !strings.Contains(err.Error(), "no MediaContainer envelope") {
+					t.Errorf("message %q does not say what the answer was missing", err)
+				}
+			})
+		}
+	}
+	// An envelope that arrived is a complete answer whatever it carries, so
+	// the value's own fields staying zero is the server's answer, not a
+	// missing one.
+	t.Run("bare envelope answers the value", func(t *testing.T) {
+		got, err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{}}`)(t)).Identity(t.Context())
+		if err != nil {
+			t.Fatalf("Identity = %v, want the answer a server writing a bare envelope gives", err)
+		}
+		if got.MachineIdentifier != "" {
+			t.Errorf("MachineIdentifier = %q, want the empty value the envelope carried", got.MachineIdentifier)
 		}
 	})
 }

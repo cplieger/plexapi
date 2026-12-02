@@ -40,6 +40,11 @@ Steps:
   as a fault to investigate rather than as items that went away.
 - A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
+  An intermediary that strips the header moves the class the other way: a genuine Plex route 404
+  then reads as that configuration fault instead of `ErrRouteNotServed`, so a degradation arm stops
+  matching and a Plex Pass-gated endpoint looks like an operator fault. Caddy forwards the header in
+  the recording the library ships; if a degradation arm stops firing behind a proxy, check that the
+  answer still carries it before reading the error as a misconfigured base URL.
 - A route or feature 404 from Plex is `ErrRouteNotServed`, wrapped with the method and path. A Plex
   Pass-gated statistics endpoint on a server without Plex Pass, a server with no updater and a 404
   on the server-identity call (`Identity`, which reads `/`) match it. A
@@ -69,10 +74,12 @@ Steps:
   `RawPath("/x")` for an endpoint no builder models; `plexapi.Path("/x")` no longer compiles, and
   `string(path)` becomes `path.String()`.
 - `Client.Sections` and `Client.FetchDirectory` now require the `MediaContainer` envelope the
-  directory rows live in, and so does every other read that answers rows: `SectionItems`,
+  directory rows live in, and so does every other read: `SectionItems`,
   `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `CountSectionItems`,
   `Children`, `AllLeaves`, `ItemsByGUID`, `ShowForEpisodeGUID`, `Sessions`, `History`,
-  `WalkHistory`, `Metadata`, `FetchMetadata`, `FetchMetadataList` and `FetchMetadataByKey`. A 200
+  `WalkHistory`, `Metadata`, `FetchMetadata`, `FetchMetadataList`, `FetchMetadataByKey`,
+  `Accounts`, `AdminAccount`, `Activities`, `StatisticsResources`, `StatisticsBandwidth`,
+  `Identity`, `Providers` and `UpdateStatus`. A 200
   carrying no envelope at all, an empty body, `null` or `{}`, is
   `*UnknownAnswerError` with code 200, where it previously decoded as zero rows with a nil
   error, and as a count of 0 for `CountSectionItems`. A row list holding no rows is unchanged: an
@@ -81,6 +88,18 @@ Steps:
   this release leaves, so neither the walk nor the `Sections` call it starts from may let a wrong
   base URL or a non-Plex JSON origin answering `{}` read as a library that lost its content. That
   `*UnknownAnswerError` is not transient: the same origin answers the same way.
+- The seven reads that are not a listing take the same rule, so the envelope check has no
+  exception. `Accounts`, `Activities`, `StatisticsResources` and `StatisticsBandwidth` returned an
+  empty slice with a nil error on an envelope-less 200 and now return `*UnknownAnswerError` with
+  code 200, so "no system accounts", "no running activities" and "no resource or bandwidth samples"
+  can no longer be read off a wrong base URL; `AdminAccount` reports it wrapped, as it wraps every
+  `Accounts` error. `Identity`, `Providers` and `UpdateStatus` return one value out of the
+  envelope and returned that value's zero with a nil error; they now return `*UnknownAnswerError`
+  with code 200 and a nil value. `Identity` matters most: the step above tells you to pin the
+  server with its `machineIdentifier`, and an envelope-less answer used to hand back `""`, which
+  compares equal to the next such answer and unequal to the real server. An envelope that did
+  arrive is still a complete answer, so a bare `{"MediaContainer":{}}` keeps answering the value
+  with its fields zero.
 - `Client.CountSectionItems` answers the section-listing builder's errors now. Its 404 was
   `ErrNotFound` and is `*UnknownAnswerError`, because the path names the section it counts, so
   match it with `IsUnknownAnswer` rather than reading a count of 0 from it; a 200 carrying no

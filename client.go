@@ -339,11 +339,12 @@ const (
 	callByObject
 )
 
-// notFoundError classifies a 404 for the call that got it. The marker decides by
-// presence alone and its value is never read, so a 404 carrying a value no
-// recording covers stays classified by the call. Only a stamped route call
-// reports an unserved route: everything else falls to the unknown answer rather
-// than to the class a degradation arm swallows.
+// notFoundError classifies a 404 for the call that got it. The marker is read by
+// the presence of a non-empty value and never by the value itself, so a 404
+// carrying a value no recording covers stays classified by the call, while a
+// header present with an empty value counts as absent, that is a config fault.
+// Only a stamped route call reports an unserved route: everything else falls to
+// the unknown answer rather than to the class a degradation arm swallows.
 func notFoundError(kind callKind, method, path, status string, h http.Header) error {
 	if h.Get(plexProtocolHeader) == "" {
 		return &StatusError{Method: method, Path: path, Status: status, Code: http.StatusNotFound}
@@ -573,11 +574,12 @@ func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, erro
 }
 
 // envelopelessAnswer reports a 200 that carried no MediaContainer envelope at
-// all: an empty body, null or {}. Every row-returning read answers with it,
-// because decoding such an answer into a value envelope yields zero rows and a
+// all: an empty body, null or {}. Every read answers with it, because decoding
+// such an answer into a value envelope yields the envelope's zero value and a
 // nil error, which is the same value a server holding nothing answers with,
-// and a caller rebuilding an index from a listing cannot tell a wrong base URL
-// or a non-Plex JSON origin from content that went away.
+// and a caller rebuilding an index from a listing, or pinning the server from
+// its identity, cannot tell a wrong base URL or a non-Plex JSON origin from
+// content that went away.
 func envelopelessAnswer(path string) *UnknownAnswerError {
 	return &UnknownAnswerError{
 		Method:       http.MethodGet,

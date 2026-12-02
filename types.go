@@ -9,7 +9,10 @@ import (
 
 // MC is the generic MediaContainer envelope Plex wraps every JSON response
 // in. Typed methods decode through it internally; it is exported for use
-// with Get on endpoints the typed surface does not model.
+// with Get on endpoints the typed surface does not model. Instantiate it on a
+// pointer T to tell an answer that carried no envelope, which leaves
+// MediaContainer nil, from one whose envelope was empty: that is how the typed
+// reads refuse the first (see [UnknownAnswerError]).
 type MC[T any] struct {
 	MediaContainer T `json:"MediaContainer"`
 }

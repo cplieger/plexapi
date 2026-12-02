@@ -13,9 +13,9 @@ import (
 // asked rating key, or a 200 carrying no MediaContainer envelope at all. Its
 // 404 answers a call that named an object (an item, a section, a media part),
 // which its message names, and one no builder classified ([RawPath],
-// [RawListPath]), which it cannot; its envelope-less 200 answers any read of
-// rows. A 404 names no server, so a missing item, an unserved route, a refresh
-// of a missing key and another server's 404 are identical (testdata/README.md).
+// [RawListPath]), which it cannot; its envelope-less 200 answers every read. A
+// 404 names no server, so a missing item, an unserved route, a refresh of a
+// missing key and another server's 404 are identical (testdata/README.md).
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string
@@ -32,8 +32,8 @@ type UnknownAnswerError struct {
 	namedObject bool
 
 	// envelopeless records that the answer carried no MediaContainer envelope,
-	// so it holds no row list at all. An envelope with zero rows is a complete
-	// answer and never produces this error.
+	// so it carries no payload at all. An envelope with zero rows is a
+	// complete answer and never produces this error.
 	envelopeless bool
 }
 
@@ -42,9 +42,10 @@ func (e *UnknownAnswerError) Error() string {
 	if e.Code == http.StatusOK {
 		if e.envelopeless {
 			return fmt.Sprintf("plex %s %s: Plex answered 200 with no MediaContainer envelope, so "+
-				"the answer holds no row list at all, which is not a list holding no rows: an empty "+
-				"body, null or {} is what a wrong base URL or a non-Plex origin answers, while a "+
-				"server that holds nothing answers an envelope with zero rows", e.Method, e.Path)
+				"the answer carries no payload at all, which is not an envelope carrying nothing: "+
+				"an empty body, null or {} is what a wrong base URL or a non-Plex origin answers, "+
+				"while a Plex server answers an envelope whatever it holds, one with zero rows "+
+				"when it holds nothing", e.Method, e.Path)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
