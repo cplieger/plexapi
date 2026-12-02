@@ -118,10 +118,11 @@ var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than on
 // StatusError is returned for a non-200 Plex response other than a 404 the
 // Plex server itself wrote, after any transparent retries are exhausted. A 404
 // without the X-Plex-Protocol header is one of these: something that is not
-// the Plex server answered it. So is the 401 a missing or wrong token gets
-// (testdata/answers/answer-held-key-no-token.json). The plex.tv client
-// ([TV.SharedServers]) returns a *StatusError for every non-200 answer,
-// 404 included, and checks no marker.
+// the Plex server answered it, or an intermediary stripped the header off a
+// Plex 404, which reads the same way (docs/migrating.md). So is the 401 a
+// missing or wrong token gets (testdata/answers/answer-held-key-no-token.json).
+// The plex.tv client ([TV.SharedServers]) returns a *StatusError for every
+// non-200 answer, 404 included, and checks no marker.
 type StatusError struct {
 	Method string
 	Path   string
