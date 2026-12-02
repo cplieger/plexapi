@@ -363,13 +363,51 @@ func notFoundError(kind callKind, method, path, status string, h http.Header) er
 // list-cap descriptor. The two are the only places a descriptor's read cap is
 // chosen, so the rule that a Path decodes under WithMaxBodyBytes and a ListPath
 // under WithMaxListBodyBytes (docs/how-it-works.md, "Read caps") is applied
-// once rather than at each call site.
+// once rather than at each call site. They are also the one place a path
+// addressing nothing is refused, because only a row-returning read can decode
+// the root's answer as rows.
 func (c *Client) doPath(ctx context.Context, path Path, result any) error {
+	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+		return err
+	}
 	return c.do(ctx, http.MethodGet, path.path, path.kind, c.maxBody, result)
 }
 
 func (c *Client) doList(ctx context.Context, path ListPath, result any) error {
+	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+		return err
+	}
 	return c.do(ctx, http.MethodGet, path.path, path.kind, c.maxListBody, result)
+}
+
+// refuseRowlessRoot refuses a row-returning fetcher's path that addresses
+// nothing: the empty path a zero descriptor carries, and any spelling that
+// resolves against the base URL to the server root, whose 200 holds no rows and
+// would decode as zero rows with a nil error. The test is the resolved target
+// rather than the spelling: "/", ".", "./" and the relative forms that climb
+// past the root all reach it while none of them is empty. Client.Get is not
+// guarded this way, because Client.Identity reads the root through it.
+func (c *Client) refuseRowlessRoot(method, path string) error {
+	if path == "" {
+		return errEmptyPath(method)
+	}
+	ref, err := url.Parse(path)
+	if err != nil {
+		return nil // resolvePath reports the parse failure, naming the path.
+	}
+	resolved := c.baseURL.ResolveReference(ref).EscapedPath()
+	if resolved != "" && resolved != "/" &&
+		strings.TrimSuffix(resolved, "/") != strings.TrimSuffix(c.baseURL.EscapedPath(), "/") {
+		return nil
+	}
+	return fmt.Errorf("plex %s %s: request path addresses nothing; it resolves to the server root, "+
+		"whose answer holds no rows, so nothing was sent: build the path with a path builder or "+
+		"RawPath, and read the root through Client.Identity", method, path)
+}
+
+func errEmptyPath(method string) error {
+	return fmt.Errorf("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
+		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
 // do issues one authenticated request and decodes the JSON body into result
@@ -377,12 +415,11 @@ func (c *Client) doList(ctx context.Context, path ListPath, result any) error {
 // notFoundError against the call kind, other non-200s map to *StatusError, and
 // bodies are capped at maxBytes with the overflow reported as
 // *ResponseTooLargeError. An empty path is refused before anything is sent: it
-// resolves to the base URL, whose 200 holds no rows, so a zero descriptor would
-// decode as an empty result with a nil error.
+// resolves to the base URL, whose 200 holds no rows. refuseRowlessRoot owns the
+// wider refusal the row-returning fetchers need.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	if path == "" {
-		return fmt.Errorf("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
-			"so nothing was sent: build the path with a path builder or RawPath", method)
+		return errEmptyPath(method)
 	}
 
 	ctx, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)

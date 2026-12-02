@@ -113,10 +113,10 @@ func TestDecodePartFileAndStreamKey(t *testing.T) {
 	})
 }
 
-// TestDecodeUpgradedFilePair pins what Plex 1.43.4 did when an upgrade
-// replaced an episode's file: the item kept its ratingKey and addedAt while
-// its Media and Part got new ids and the new path, so an addedAt-based
-// recently-added read does not see an upgrade.
+// TestDecodeUpgradedFilePair pins what Plex 1.43.4 did (testdata/README.md)
+// when an upgrade replaced an episode's file: the item kept its ratingKey and
+// addedAt while its Media and Part got new ids and the new path, so an
+// addedAt-based recently-added read does not see an upgrade.
 func TestDecodeUpgradedFilePair(t *testing.T) {
 	decode := func(name string) Item {
 		t.Helper()

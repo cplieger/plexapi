@@ -19,8 +19,9 @@ import (
 // 404 for a path a key-validating builder produced is *UnknownAnswerError and a
 // 404 for a path a route builder produced is ErrRouteNotServed. RawPath builds
 // one for an endpoint no builder models, classifying nothing, so its 404 fails
-// closed onto *UnknownAnswerError. The zero value carries no path, which every
-// call refuses before sending anything.
+// closed onto *UnknownAnswerError. The zero value carries no path, and a path
+// resolving to the server root names nothing either: a row-returning fetcher
+// refuses both before sending anything.
 type Path struct {
 	path string
 	kind callKind

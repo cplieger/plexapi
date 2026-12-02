@@ -781,47 +781,60 @@ func exportedPathBuilders(t *testing.T) []string {
 	return names
 }
 
-// TestZeroDescriptorSendsNothing pins that a zero Path or ListPath, and an
-// empty path handed to Get, are refused before anything is sent. An empty path
-// resolves to the base URL, the route Client.Identity reads, which a live Plex
-// answers 200 with an envelope holding no rows, so classifying such a call
-// instead of refusing it would hand a caller zero rows with a nil error from
-// an unset field rather than from any answer. The server below answers every
-// request the way that root route does, and fails the test if one arrives.
+// TestZeroDescriptorSendsNothing pins that a zero Path or ListPath, an empty
+// path handed to Get, and a descriptor path that resolves to the server root
+// are refused before anything is sent. The root is the route Client.Identity
+// reads, which a live Plex answers 200 with an envelope holding no rows, so
+// classifying such a call instead of refusing it would hand a caller zero rows
+// with a nil error from an unset field or a reduced path rather than from any
+// answer. The server below answers every request the way that root route does,
+// and fails the test if one arrives.
 func TestZeroDescriptorSendsNothing(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("an empty descriptor path reached the server: %s %s", r.Method, r.RequestURI)
+		t.Errorf("a path addressing nothing reached the server: %s %s", r.Method, r.RequestURI)
 		w.Header().Set(plexProtocolHeader, "1.0")
 		_, _ = w.Write([]byte(`{"MediaContainer":{"size":0}}`))
 	}))
 	defer srv.Close()
 	c := newTestClient(t, srv)
-	calls := []struct {
+	type refusal struct {
 		name string
+		want string
 		call func() error
-	}{
-		{name: "FetchMetadata", call: func() error {
+	}
+	calls := []refusal{
+		{name: "FetchMetadata", want: "empty request path", call: func() error {
 			_, err := c.FetchMetadata[consumerItem](t.Context(), Path{})
 			return err
 		}},
-		{name: "FetchDirectory", call: func() error {
+		{name: "FetchDirectory", want: "empty request path", call: func() error {
 			_, err := c.FetchDirectory[consumerSection](t.Context(), Path{})
 			return err
 		}},
-		{name: "FetchMetadataList", call: func() error {
+		{name: "FetchMetadataList", want: "empty request path", call: func() error {
 			_, err := c.FetchMetadataList[consumerItem](t.Context(), ListPath{})
 			return err
 		}},
-		{name: "Get", call: func() error {
+		{name: "Get", want: "empty request path", call: func() error {
 			var out map[string]any
 			return c.Get(t.Context(), "", &out)
 		}},
 	}
+	for _, spelling := range []string{"/", ".", "./", "..", "/.", "a/../..", "/?type=1"} {
+		calls = append(calls, refusal{
+			name: "RawPath " + spelling,
+			want: "addresses nothing",
+			call: func() error {
+				_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath(spelling))
+				return err
+			},
+		})
+	}
 	for _, tc := range calls {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.call()
-			if err == nil || !strings.Contains(err.Error(), "empty request path") {
-				t.Fatalf("err = %v, want a refusal naming the empty request path", err)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want a refusal naming %q", err, tc.want)
 			}
 			if IsUnknownAnswer(err) || errors.Is(err, ErrRouteNotServed) {
 				t.Errorf("err = %v, want a refusal rather than an answer's class", err)

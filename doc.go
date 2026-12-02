@@ -68,6 +68,7 @@
 // check. [RawPath] builds an unclassified path for an endpoint no builder
 // models, [Client.Get] is the route-call escape hatch for one with no typed
 // method, and a zero descriptor carries no path, which every call refuses
-// before it sends anything. docs/how-it-works.md covers every option, cap and
-// error.
+// before it sends anything, as a row-returning fetcher refuses a path
+// resolving to the rowless server root. docs/how-it-works.md covers every
+// option, cap and error.
 package plexapi

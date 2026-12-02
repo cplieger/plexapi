@@ -118,8 +118,10 @@ Steps:
 - A zero `Path` or `ListPath`, and an empty path handed to `Get`, are refused with an error before
   anything is sent. An empty path resolves to the server root, the route `Identity` reads, which
   answers 200 with an envelope holding no rows, so such a call used to decode as zero rows with a
-  nil error: absence-shaped silence from an unset field or a missed map lookup. Build the path with
-  a path builder or with `RawPath`.
+  nil error: absence-shaped silence from an unset field or a missed map lookup. The row-returning
+  fetchers refuse any `RawPath` that resolves to the root the same way, `"/"`, `"."` and `"./"`
+  included, judged by the resolved target rather than the spelling. Build the path with a path
+  builder or with `RawPath`, and read the root through `Identity`.
 - A write's 404 reports `IsTransient` false. `RefreshMetadata`, `SetAudioStream`,
   `SetSubtitleStream` and `DisableSubtitles` still answer `*UnknownAnswerError` with code 404, but
   the flag a generic retry wrapper reads now says the request is not worth re-sending: the write
