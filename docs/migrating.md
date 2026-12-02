@@ -30,8 +30,12 @@ Steps:
   listed, and no listing answer carries the server's identity, so another Plex server behind a wrong
   base URL walks its own section, and a section whose storage is unmounted lists zero rows with a 200
   and ends the walk with no error, whatever that answer's `totalSize` says. `Sections`, where such
-  a walk starts, answers the same way: a 200 carrying no `Directory` rows is zero sections with a
-  nil error. Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before,
+  a walk starts, answers the same way for a real empty library: a 200 whose envelope lists no
+  `Directory` row is zero sections with a nil error. An answer carrying no `MediaContainer`
+  envelope at all, which an empty body, `null` and `{}` are, is different: it holds no section list,
+  so `Sections` returns `*UnknownAnswerError` with code 200 rather than an empty slice, closing the
+  door a wrong base URL or a non-Plex JSON origin would otherwise use to empty an index rebuilt from
+  it. Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before,
   as a fault to investigate rather than as items that went away.
 - A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
@@ -63,6 +67,14 @@ Steps:
 - `Path` and `ListPath` are no longer string types. Build one with a path builder, or with
   `RawPath("/x")` for an endpoint no builder models; `plexapi.Path("/x")` no longer compiles, and
   `string(path)` becomes `path.String()`.
+- `Client.Sections` and `Client.FetchDirectory` now require the `MediaContainer` envelope the
+  directory rows live in. A 200 carrying no envelope at all, an empty body, `null` or `{}`, is
+  `*UnknownAnswerError` with code 200, where it previously decoded as zero sections with a nil
+  error. A row list holding no rows is unchanged: an envelope present with an empty or absent
+  `Directory` is a server that holds no section and stays an empty slice. The split matters because
+  `Sections` is where a listing walk starts and a consumer rebuilds its whole index from it, so a
+  wrong base URL or a non-Plex JSON origin answering `{}` must not read as a library that lost its
+  content. That `*UnknownAnswerError` is not transient: the same origin answers the same way.
 - A 404 from `FetchMetadata`, `FetchMetadataList` or `FetchDirectory` now follows the path's
   builder. A path that validated a rating key, which is every `ListPath` and both `ChildrenPath`
   and `AllLeavesPath`, answers `*UnknownAnswerError`; match it with

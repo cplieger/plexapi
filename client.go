@@ -598,13 +598,27 @@ func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([
 
 // FetchDirectory fetches a general-cap endpoint and decodes the
 // {"MediaContainer":{"Directory":[...]}} envelope (library sections) into
-// the caller-owned type T. A 404 classifies as on FetchMetadata.
+// the caller-owned type T. A 404 classifies as on FetchMetadata. An answer
+// carrying no envelope at all (an empty body, null, {}) is
+// *UnknownAnswerError with Code 200: it holds no section list, which is not
+// the same answer as an envelope listing no section, and a wrong base URL or a
+// non-Plex JSON origin answers exactly that way. This read is where a listing
+// walk starts, so a caller rebuilding an index from zero sections must not get
+// them from an answer that listed nothing.
 func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, error) {
-	var resp MC[struct {
+	var resp MC[*struct {
 		Directory []T `json:"Directory"`
 	}]
 	if err := c.doPath(ctx, path, &resp); err != nil {
 		return nil, err
+	}
+	if resp.MediaContainer == nil {
+		return nil, &UnknownAnswerError{
+			Method:       http.MethodGet,
+			Path:         path.path,
+			Code:         http.StatusOK,
+			envelopeless: true,
+		}
 	}
 	return resp.MediaContainer.Directory, nil
 }

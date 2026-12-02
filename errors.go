@@ -9,8 +9,9 @@ import (
 )
 
 // UnknownAnswerError is returned when Plex's answer does not say whether this
-// server holds what the request named: a 404, or a 200 whose envelope lacks the
-// asked rating key. It answers a call whose path named an object (an item, a
+// server holds what the request named: a 404, a 200 whose envelope lacks the
+// asked rating key, or a 200 carrying no MediaContainer envelope at all. It
+// answers a call whose path named an object (an item, a
 // section or a stream write's media part), which its message names, and a call
 // the library could not classify ([RawPath]), which it cannot name. A 404 names
 // no server, so a missing item, an unserved route, a refresh of a missing key
@@ -21,8 +22,8 @@ type UnknownAnswerError struct {
 	Method string
 	// Path is the server-relative request path.
 	Path string
-	// Code is the answer's status: 404, or 200 for a by-key read whose answer
-	// did not hold the key.
+	// Code is the answer's status: 404, or 200 for an answer that held neither
+	// the asked rating key nor a MediaContainer envelope.
 	Code int
 
 	// namedObject records that the request's path addressed an object, which
@@ -30,11 +31,22 @@ type UnknownAnswerError struct {
 	// leaves it false, so such a message names no subject rather than naming
 	// one the builder never claimed.
 	namedObject bool
+
+	// envelopeless records that the answer carried no MediaContainer envelope,
+	// so it holds no row list at all. An envelope with zero rows is a complete
+	// answer and never produces this error.
+	envelopeless bool
 }
 
 // Error implements the error interface.
 func (e *UnknownAnswerError) Error() string {
 	if e.Code == http.StatusOK {
+		if e.envelopeless {
+			return fmt.Sprintf("plex %s %s: Plex answered 200 with no MediaContainer envelope, so "+
+				"the answer holds no row list at all, which is not a list holding no rows: an empty "+
+				"body, null or {} is what a wrong base URL or a non-Plex origin answers, while a "+
+				"server that holds nothing answers an envelope with zero rows", e.Method, e.Path)
+		}
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
 			"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
@@ -58,8 +70,10 @@ var _ httpclient.Transient = (*UnknownAnswerError)(nil)
 // or a corrected base URL can change that answer, and the transport never
 // retries a 404, so a caller bounds those attempts. Any other method, an unset
 // one included, is not, since a write's outcome is unknown and a retry wrapper
-// acts on this verdict. Nor is a 200: Plex answered completely, so the
-// identical request decodes the identical rows. No false here is absence:
+// acts on this verdict. Nor is a 200: an envelope that did not hold the asked
+// key is a complete answer, so the identical request decodes the identical
+// rows, and an answer carrying no envelope is no Plex answer, so re-asking the
+// same origin repeats it. No false here is absence:
 // check which server answered ([Client.Identity]), then walk.
 func (e *UnknownAnswerError) IsTransient() bool {
 	if e.Code != http.StatusNotFound {

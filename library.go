@@ -10,9 +10,11 @@ import (
 )
 
 // Sections returns every library section. Filter by Section.Type
-// (SectionTypeMovie, SectionTypeShow) app-side. The answer says what this
-// server listed, not what any library holds: a 200 whose envelope carries no
-// Directory rows decodes as zero sections with a nil error, and it names no
+// (SectionTypeMovie, SectionTypeShow) app-side. An answer carrying no
+// MediaContainer envelope, which lists no section rather than listing none, is
+// *UnknownAnswerError ([Client.FetchDirectory] owns that check). An envelope
+// listing no section is zero sections with a nil error, and it says what this
+// server listed, not what any library holds: it names no
 // server, so pin it with [Client.Identity] before reading zero sections, or a
 // section list far shorter than before, as a library that lost its content.
 func (c *Client) Sections(ctx context.Context) ([]Section, error) {
@@ -160,7 +162,8 @@ func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 // library holds no item for, which is the absence an unset field must not buy.
 func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
-		return nil, fmt.Errorf("invalid GUID %q for a library search", guid)
+		return nil, fmt.Errorf("plex %s %s: invalid GUID %q for a library search",
+			http.MethodGet, itemsByGUIDPath(guid), guid)
 	}
 	return c.FetchMetadata[Item](ctx, Path{path: itemsByGUIDPath(guid), kind: callRoute})
 }

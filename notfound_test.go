@@ -986,3 +986,68 @@ func TestNoAnswerReadsAsAbsent(t *testing.T) {
 		})
 	}
 }
+
+// TestNoSectionListReadsAsEmptyLibrary is the 200-shaped half of the same
+// regression. Sections is where a listing walk starts, so a caller rebuilding
+// an index from it must not take an answer carrying no section list for a
+// server that lists no section; the envelope is all that separates the two,
+// since neither answer names a server.
+func TestNoSectionListReadsAsEmptyLibrary(t *testing.T) {
+	noList := []struct {
+		name string
+		body string
+	}{
+		{name: "empty body", body: ""},
+		{name: "null", body: "null"},
+		{name: "empty object", body: "{}"},
+		{name: "null container", body: `{"MediaContainer":null}`},
+	}
+	for _, tt := range noList {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Sections(t.Context())
+			if err == nil {
+				t.Fatalf("Sections = %+v, nil error: a caller rebuilds an empty index from that", got)
+			}
+			if got != nil {
+				t.Errorf("Sections = %+v with an error, want no rows", got)
+			}
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+			}
+			ua, _ := errors.AsType[*UnknownAnswerError](err)
+			if ua.Code != http.StatusOK {
+				t.Errorf("Code = %d, want 200", ua.Code)
+			}
+			if httpclient.IsTransient(err) {
+				t.Error("the same origin answers the same way, so this is not worth re-asking")
+			}
+			if !strings.Contains(err.Error(), "GET /library/sections") {
+				t.Errorf("message %q does not name the call", err)
+			}
+			if !strings.Contains(err.Error(), "no MediaContainer envelope") {
+				t.Errorf("message %q does not say what the answer was missing", err)
+			}
+		})
+	}
+	// An envelope listing no section is a complete answer, the one a server
+	// genuinely holding no section writes, so refusing it would refuse a truth.
+	emptyList := []struct {
+		name string
+		body string
+	}{
+		{name: "bare envelope", body: `{"MediaContainer":{}}`},
+		{name: "envelope sized zero", body: `{"MediaContainer":{"size":0}}`},
+		{name: "envelope listing no row", body: `{"MediaContainer":{"Directory":[]}}`},
+	}
+	for _, tt := range emptyList {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Sections(t.Context())
+			if err != nil {
+				t.Fatalf("Sections = %v, want the empty list a server holding no section answers", err)
+			}
+			if len(got) != 0 {
+				t.Errorf("Sections = %+v, want no rows", got)
+			}
+		})
+	}
+}
