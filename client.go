@@ -553,20 +553,38 @@ func (c *Client) put(ctx context.Context, path string, kind callKind) error {
 
 // FetchMetadata fetches a general-cap endpoint and decodes the
 // {"MediaContainer":{"Metadata":[...]}} envelope into the caller-owned item
-// type T; FetchMetadataList takes the ListPath builders. The path classifies a
-// 404: a key-validating builder's and an unclassified [RawPath] both give
-// *UnknownAnswerError, a route builder's gives ErrRouteNotServed. Its rows are
-// a listing, never one item's answer, which [Client.FetchMetadataByKey] reads.
+// type T; FetchMetadataList takes the ListPath builders. A 404's class follows
+// the path's builder ([Path]), and an answer carrying no MediaContainer
+// envelope is *UnknownAnswerError whatever the path named. Its rows are a
+// listing, never one item's answer.
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {
-	var resp MC[struct {
+	var resp MC[*struct {
 		Metadata []T `json:"Metadata"`
 	}]
 	if err := c.doPath(ctx, path, &resp); err != nil {
 		return nil, err
 	}
+	if resp.MediaContainer == nil {
+		return nil, envelopelessAnswer(path.path)
+	}
 	return resp.MediaContainer.Metadata, nil
+}
+
+// envelopelessAnswer reports a 200 that carried no MediaContainer envelope at
+// all: an empty body, null or {}. Every row-returning read answers with it,
+// because decoding such an answer into a value envelope yields zero rows and a
+// nil error, which is the same value a server holding nothing answers with,
+// and a caller rebuilding an index from a listing cannot tell a wrong base URL
+// or a non-Plex JSON origin from content that went away.
+func envelopelessAnswer(path string) *UnknownAnswerError {
+	return &UnknownAnswerError{
+		Method:       http.MethodGet,
+		Path:         path,
+		Code:         http.StatusOK,
+		envelopeless: true,
+	}
 }
 
 // FetchMetadataByKey reads one library item by rating key into the
@@ -587,24 +605,25 @@ func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (
 // *UnknownAnswerError; a zero ListPath carries no path and is refused before
 // any request.
 func (c *Client) FetchMetadataList[T any](ctx context.Context, path ListPath) ([]T, error) {
-	var resp MC[struct {
+	var resp MC[*struct {
 		Metadata []T `json:"Metadata"`
 	}]
 	if err := c.doList(ctx, path, &resp); err != nil {
 		return nil, err
+	}
+	if resp.MediaContainer == nil {
+		return nil, envelopelessAnswer(path.path)
 	}
 	return resp.MediaContainer.Metadata, nil
 }
 
 // FetchDirectory fetches a general-cap endpoint and decodes the
 // {"MediaContainer":{"Directory":[...]}} envelope (library sections) into
-// the caller-owned type T. A 404 classifies as on FetchMetadata. An answer
+// the caller-owned type T. A 404 classifies as on FetchMetadata, and an answer
 // carrying no envelope at all (an empty body, null, {}) is
 // *UnknownAnswerError with Code 200: it holds no section list, which is not
 // the same answer as an envelope listing no section, and a wrong base URL or a
-// non-Plex JSON origin answers exactly that way. This read is where a listing
-// walk starts, so a caller rebuilding an index from zero sections must not get
-// them from an answer that listed nothing.
+// non-Plex JSON origin answers exactly that way.
 func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, error) {
 	var resp MC[*struct {
 		Directory []T `json:"Directory"`
@@ -613,12 +632,7 @@ func (c *Client) FetchDirectory[T any](ctx context.Context, path Path) ([]T, err
 		return nil, err
 	}
 	if resp.MediaContainer == nil {
-		return nil, &UnknownAnswerError{
-			Method:       http.MethodGet,
-			Path:         path.path,
-			Code:         http.StatusOK,
-			envelopeless: true,
-		}
+		return nil, envelopelessAnswer(path.path)
 	}
 	return resp.MediaContainer.Directory, nil
 }

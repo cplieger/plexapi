@@ -41,16 +41,26 @@ func RawPath(path string) Path { return Path{path: path, kind: callUnclassified}
 func (p Path) String() string { return p.path }
 
 // ListPath is a server-relative full-listing endpoint path whose response
-// decodes under the large-listing read cap (WithMaxListBodyBytes).
-// Produced by the listing builders (SectionItemsPath, SectionItemsPagePath,
-// RecentlyAddedPath, UpdatedSincePath), each of which validates a section key,
-// so a 404 for one is an unknown answer; the zero value carries no path, which
-// every call refuses before sending anything. Client.FetchMetadataList accepts
-// only this type.
+// decodes under the large-listing read cap (WithMaxListBodyBytes), and which
+// Client.FetchMetadataList alone accepts. The listing builders produce one
+// from a validated section key, so a 404 for it is an unknown answer, and so
+// is one for a RawListPath, which classifies nothing and fails closed. The
+// zero value carries no path, which every call refuses before sending
+// anything.
 type ListPath struct {
 	path string
 	kind callKind
 }
+
+// RawListPath returns a ListPath for a large-listing endpoint no builder
+// models: the list-cap half of the escape hatch [RawPath] opens, since a
+// hand-built listing read under the general cap fails on
+// *ResponseTooLargeError once the listing is genuinely large, which no caller
+// can act on from outside. It classifies nothing, as RawPath does not, so its
+// 404 is *UnknownAnswerError rather than the arm a caller degrades on, and a
+// path that is empty or resolves to the rowless server root is refused before
+// anything is sent.
+func RawListPath(path string) ListPath { return ListPath{path: path, kind: callUnclassified} }
 
 // String returns the server-relative path.
 func (p ListPath) String() string { return p.path }

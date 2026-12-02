@@ -47,12 +47,15 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 }
 
 func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, int64, error) {
-	var resp MC[struct {
+	var resp MC[*struct {
 		Metadata  []Item `json:"Metadata"`
 		TotalSize int64  `json:"totalSize"`
 	}]
 	if err := c.doList(ctx, path, &resp); err != nil {
 		return nil, 0, err
+	}
+	if resp.MediaContainer == nil {
+		return nil, 0, envelopelessAnswer(path.path)
 	}
 	return resp.MediaContainer.Metadata, resp.MediaContainer.TotalSize, nil
 }
@@ -213,10 +216,10 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 // CountSectionItems returns the number of items in a library section,
 // optionally filtered to one metadata type (metadataType > 0 adds ?type=N;
 // 0 means unfiltered). It requests a single item and reads the container's
-// totalSize body field — the X-Plex-Container-Total-Size header is used
-// nowhere because it is not populated for type-filtered queries. One row is no
-// listing, so the answer decodes under the general cap. The count is
-// what the section listed, not what the server holds: the answer names no
+// totalSize field, because the X-Plex-Container-Total-Size header is empty on
+// a type-filtered query; one row is no listing, so it decodes under the
+// general cap. An answer carrying no envelope counts nothing rather than zero.
+// The count is what the section listed, not what the server holds: it names no
 // server, and a section whose storage is unmounted counts 0 with a 200.
 func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metadataType int) (int64, error) {
 	listing, err := SectionItemsPath(section)
@@ -231,11 +234,14 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	q.Set("X-Plex-Container-Size", "1")
 	count := Path{path: listing.path + "?" + q.Encode(), kind: listing.kind}
 
-	var resp MC[struct {
+	var resp MC[*struct {
 		TotalSize int64 `json:"totalSize"`
 	}]
 	if err := c.doPath(ctx, count, &resp); err != nil {
 		return 0, err
+	}
+	if resp.MediaContainer == nil {
+		return 0, envelopelessAnswer(count.path)
 	}
 	return resp.MediaContainer.TotalSize, nil
 }

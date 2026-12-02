@@ -28,12 +28,13 @@
 // # Error model
 //
 // An [UnknownAnswerError] answers a call whose path named an object whose
-// answer said nothing about it: a 404, or a 200 whose envelope does not hold
-// the asked rating key. The named object is an item, a section or, on a stream
+// answer said nothing about it: a 404, a 200 whose envelope does not hold the
+// asked rating key, or a 200 carrying no envelope at all, which holds no row
+// list and so is not a row list holding nothing. The named object is an item, a section or, on a stream
 // write, a media part. It answers a call the library could not classify too
 // ([RawPath]), which is how the kind's zero value fails closed, and its
-// IsTransient is true only for a read's 404, since a write's outcome is
-// unknown. [ErrRouteNotServed], wrapped with the method and path, answers a
+// IsTransient is true only for a read's 404, judged by whether the method is a
+// write, since a write's outcome is unknown. [ErrRouteNotServed], wrapped with the method and path, answers a
 // 404 for a call the library classified as a route, whose path names no
 // object: this server does not serve that route. A [StatusError] answers every
 // other non-200, the 401 a missing or wrong token gets and a 404 no Plex server

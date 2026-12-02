@@ -53,17 +53,20 @@ func TestByKey404IsUnknownAnswer(t *testing.T) {
 }
 
 // TestKeyless200IsNotTransient pins the other arm of the unknown answer: Plex
-// answered completely and the envelope held no asked key, so a retry decodes
-// the same rows. The false is not absence: another server answers this way.
+// answered 200 and the answer held no asked key, either because its envelope
+// listed none or because it carried no envelope at all, so re-asking the same
+// origin decodes the same answer. The false is not absence: another server
+// answers this way.
 func TestKeyless200IsNotTransient(t *testing.T) {
 	bodies := []struct {
 		name string
 		body string
+		says string
 	}{
-		{name: "empty body", body: ""},
-		{name: "empty object", body: "{}"},
-		{name: "no rows", body: `{"MediaContainer":{"Metadata":[]}}`},
-		{name: "another key", body: `{"MediaContainer":{"Metadata":[{"ratingKey":"43"}]}}`},
+		{name: "empty body", body: "", says: "no MediaContainer envelope"},
+		{name: "empty object", body: "{}", says: "no MediaContainer envelope"},
+		{name: "no rows", body: `{"MediaContainer":{"Metadata":[]}}`, says: "without the rating key"},
+		{name: "another key", body: `{"MediaContainer":{"Metadata":[{"ratingKey":"43"}]}}`, says: "without the rating key"},
 	}
 	for _, tt := range bodies {
 		t.Run(tt.name, func(t *testing.T) {
@@ -79,7 +82,10 @@ func TestKeyless200IsNotTransient(t *testing.T) {
 			if httpclient.IsTransient(err) {
 				t.Error("a complete answer without the key decodes the same rows on a retry")
 			}
-			if !strings.Contains(err.Error(), "another Plex server") {
+			if !strings.Contains(err.Error(), tt.says) {
+				t.Errorf("message %q does not say which answer it got", err)
+			}
+			if !strings.Contains(err.Error(), "wrong base URL") {
 				t.Errorf("message %q does not say a wrong base URL answers the same way", err)
 			}
 		})
@@ -440,6 +446,70 @@ func TestWrite404IsNotTransient(t *testing.T) {
 	})
 }
 
+// TestTransienceKeysOnTheMethodKind pins what the transient verdict keys on: a
+// read's 404 is worth re-asking and a write's is not, decided by whether the
+// method is one RFC 9110 calls safe rather than by the methods the client
+// happens to send, so a read added later is not classed as a write.
+func TestTransienceKeysOnTheMethodKind(t *testing.T) {
+	methods := []struct {
+		name   string
+		method string
+		want   bool
+	}{
+		{name: "GET", method: http.MethodGet, want: true},
+		{name: "HEAD", method: http.MethodHead, want: true},
+		{name: "OPTIONS", method: http.MethodOptions, want: true},
+		{name: "PUT", method: http.MethodPut, want: false},
+		{name: "POST", method: http.MethodPost, want: false},
+		{name: "DELETE", method: http.MethodDelete, want: false},
+		{name: "unset", method: "", want: false},
+	}
+	for _, tc := range methods {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &UnknownAnswerError{Method: tc.method, Path: "/library/metadata/7", Code: http.StatusNotFound}
+			if got := e.IsTransient(); got != tc.want {
+				t.Errorf("IsTransient() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	t.Run("a 200 is never transient", func(t *testing.T) {
+		e := &UnknownAnswerError{Method: http.MethodGet, Path: "/library/metadata/7", Code: http.StatusOK}
+		if e.IsTransient() {
+			t.Error("Plex answered completely, so the identical request decodes the identical rows")
+		}
+	})
+}
+
+// TestGUIDSearch404IsARouteAnswer pins which class a consumer sees when the
+// GUID search gets a 404: the search filters a listing and names no object, so
+// Plex answering 404 says the route is not served, and the class is
+// ErrRouteNotServed. Both entry points answer a non-nil error and no rows, so
+// the library never reports "no match" for it; a consumer that degrades
+// quietly on that class turns a failed search into one, which is why
+// docs/migrating.md tells it to report this error instead.
+func TestGUIDSearch404IsARouteAnswer(t *testing.T) {
+	t.Run("ItemsByGUID", func(t *testing.T) {
+		got, err := newTestClient(t, answerServer(t, "answer-route-missing")).
+			ItemsByGUID(t.Context(), "plex://episode/abc")
+		if !errors.Is(err, ErrRouteNotServed) {
+			t.Fatalf("err = %v (%T), want ErrRouteNotServed", err, err)
+		}
+		if len(got) != 0 {
+			t.Errorf("ItemsByGUID = %+v with an error, want no rows", got)
+		}
+	})
+	t.Run("ShowForEpisodeGUID", func(t *testing.T) {
+		got, err := newTestClient(t, answerServer(t, "answer-route-missing")).
+			ShowForEpisodeGUID(t.Context(), "plex://episode/abc")
+		if !errors.Is(err, ErrRouteNotServed) {
+			t.Fatalf("err = %v (%T), want ErrRouteNotServed", err, err)
+		}
+		if got != "" {
+			t.Errorf("ShowForEpisodeGUID = %q with an error, want no show", got)
+		}
+	})
+}
+
 // TestPlexPassEndpointsDegrade pins the contract an exporter degrades on: a
 // Plex-Pass-gated or unimplemented endpoint answers ErrRouteNotServed, the
 // class a degradation arm matches. A call whose path names an object, and an
@@ -572,6 +642,10 @@ func builder404Rows() []builder404Row {
 	return []builder404Row{
 		{name: "RawPath", kind: callUnclassified, answer: "answer-route-missing", call: func(t *testing.T, c *Client) error {
 			_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath("/this/route/does/not/exist"))
+			return err
+		}},
+		{name: "RawListPath", kind: callUnclassified, answer: "answer-route-missing", call: func(t *testing.T, c *Client) error {
+			_, err := c.FetchMetadataList[consumerItem](t.Context(), RawListPath("/this/route/does/not/exist"))
 			return err
 		}},
 		{name: "SessionsPath", kind: callRoute, call: func(t *testing.T, c *Client) error {
@@ -846,6 +920,13 @@ func TestZeroDescriptorSendsNothing(t *testing.T) {
 				_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath(spelling))
 				return err
 			},
+		}, refusal{
+			name: "RawListPath " + spelling,
+			want: "addresses nothing",
+			call: func() error {
+				_, err := c.FetchMetadataList[consumerItem](t.Context(), RawListPath(spelling))
+				return err
+			},
 		})
 	}
 	for _, tc := range calls {
@@ -987,13 +1068,101 @@ func TestNoAnswerReadsAsAbsent(t *testing.T) {
 	}
 }
 
-// TestNoSectionListReadsAsEmptyLibrary is the 200-shaped half of the same
-// regression. Sections is where a listing walk starts, so a caller rebuilding
-// an index from it must not take an answer carrying no section list for a
-// server that lists no section; the envelope is all that separates the two,
-// since neither answer names a server.
-func TestNoSectionListReadsAsEmptyLibrary(t *testing.T) {
-	noList := []struct {
+// rowRead is one read that answers rows, with the path its error must name and
+// a call returning how many rows reached the caller.
+type rowRead struct {
+	name string
+	path string
+	call func(*testing.T, *Client) (int, error)
+}
+
+// rowReads lists every read whose answer is a row list a caller can read as a
+// library, a section or an item's children holding nothing.
+func rowReads() []rowRead {
+	page := Page{Size: 100}
+	return []rowRead{
+		{name: "Sections", path: "GET /library/sections", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.Sections(t.Context())
+			return len(rows), err
+		}},
+		{name: "SectionItems", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.SectionItems(t.Context(), "5")
+			return len(rows), err
+		}},
+		{name: "SectionItemsPage", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+			rows, _, err := c.SectionItemsPage(t.Context(), "5", MetadataTypeEpisode, page)
+			return len(rows), err
+		}},
+		{name: "WalkSectionItems", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+			n := 0
+			for _, err := range c.WalkSectionItems(t.Context(), "5", MetadataTypeEpisode, page, nil) {
+				if err != nil {
+					return n, err
+				}
+				n++
+			}
+			return n, nil
+		}},
+		{name: "RecentlyAdded", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.RecentlyAdded(t.Context(), "5", MetadataTypeEpisode, 1700000000)
+			return len(rows), err
+		}},
+		{name: "UpdatedSince", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+			n := 0
+			for _, err := range c.UpdatedSince(t.Context(), "5", MetadataTypeEpisode, 1700000000, 100, nil) {
+				if err != nil {
+					return n, err
+				}
+				n++
+			}
+			return n, nil
+		}},
+		{name: "CountSectionItems", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+			count, err := c.CountSectionItems(t.Context(), "5", MetadataTypeEpisode)
+			return int(count), err
+		}},
+		{name: "Children", path: "GET /library/metadata/7/children", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.Children(t.Context(), "7")
+			return len(rows), err
+		}},
+		{name: "AllLeaves", path: "GET /library/metadata/7/allLeaves", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.AllLeaves(t.Context(), "7")
+			return len(rows), err
+		}},
+		{name: "ItemsByGUID", path: "GET /library/all?guid=", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.ItemsByGUID(t.Context(), "plex://episode/abc")
+			return len(rows), err
+		}},
+		{name: "Sessions", path: "GET /status/sessions", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.Sessions(t.Context())
+			return len(rows), err
+		}},
+		{name: "History", path: "GET /status/sessions/history/all", call: func(t *testing.T, c *Client) (int, error) {
+			rows, err := c.History(t.Context(), 1700000000)
+			return len(rows), err
+		}},
+		{name: "WalkHistory", path: "GET /status/sessions/history/all", call: func(t *testing.T, c *Client) (int, error) {
+			n := 0
+			for _, err := range c.WalkHistory(t.Context(), 1700000000, page, nil) {
+				if err != nil {
+					return n, err
+				}
+				n++
+			}
+			return n, nil
+		}},
+	}
+}
+
+// TestNoEnvelopeReadsAsEmptyLibrary is the 200-shaped half of the same
+// regression, over every read that answers rows. An answer carrying no
+// MediaContainer envelope holds no row list at all, which is not a row list
+// holding nothing, and neither answer names a server, so a wrong base URL and
+// a non-Plex JSON origin both reach here. A listing walk is the only absence
+// evidence this release leaves, so every read it is built from refuses that
+// answer rather than emptying an index with it.
+func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
+	noEnvelope := []struct {
 		name string
 		body string
 	}{
@@ -1002,52 +1171,68 @@ func TestNoSectionListReadsAsEmptyLibrary(t *testing.T) {
 		{name: "empty object", body: "{}"},
 		{name: "null container", body: `{"MediaContainer":null}`},
 	}
-	for _, tt := range noList {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Sections(t.Context())
-			if err == nil {
-				t.Fatalf("Sections = %+v, nil error: a caller rebuilds an empty index from that", got)
-			}
-			if got != nil {
-				t.Errorf("Sections = %+v with an error, want no rows", got)
-			}
-			if !IsUnknownAnswer(err) {
-				t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
-			}
-			ua, _ := errors.AsType[*UnknownAnswerError](err)
-			if ua.Code != http.StatusOK {
-				t.Errorf("Code = %d, want 200", ua.Code)
-			}
-			if httpclient.IsTransient(err) {
-				t.Error("the same origin answers the same way, so this is not worth re-asking")
-			}
-			if !strings.Contains(err.Error(), "GET /library/sections") {
-				t.Errorf("message %q does not name the call", err)
-			}
-			if !strings.Contains(err.Error(), "no MediaContainer envelope") {
-				t.Errorf("message %q does not say what the answer was missing", err)
-			}
-		})
+	for _, read := range rowReads() {
+		for _, tt := range noEnvelope {
+			t.Run(read.name+", "+tt.name, func(t *testing.T) {
+				got, err := read.call(t, newTestClient(t, keylessAnswerServer(tt.body)(t)))
+				if err == nil {
+					t.Fatalf("%s = %d rows, nil error: a caller rebuilds an empty index from that", read.name, got)
+				}
+				if got != 0 {
+					t.Errorf("%s = %d rows with an error, want none", read.name, got)
+				}
+				if !IsUnknownAnswer(err) {
+					t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+				}
+				ua, _ := errors.AsType[*UnknownAnswerError](err)
+				if ua.Code != http.StatusOK {
+					t.Errorf("Code = %d, want 200", ua.Code)
+				}
+				if httpclient.IsTransient(err) {
+					t.Error("the same origin answers the same way, so this is not worth re-asking")
+				}
+				if !strings.Contains(err.Error(), read.path) {
+					t.Errorf("message %q does not name the call", err)
+				}
+				if !strings.Contains(err.Error(), "no MediaContainer envelope") {
+					t.Errorf("message %q does not say what the answer was missing", err)
+				}
+			})
+		}
 	}
-	// An envelope listing no section is a complete answer, the one a server
-	// genuinely holding no section writes, so refusing it would refuse a truth.
-	emptyList := []struct {
+	// An envelope listing no row is a complete answer, the one a server
+	// genuinely holding nothing writes, so refusing it would refuse a truth.
+	complete := []struct {
 		name string
 		body string
 	}{
 		{name: "bare envelope", body: `{"MediaContainer":{}}`},
 		{name: "envelope sized zero", body: `{"MediaContainer":{"size":0}}`},
-		{name: "envelope listing no row", body: `{"MediaContainer":{"Directory":[]}}`},
+		{name: "envelope listing no row", body: `{"MediaContainer":{"Directory":[],"Metadata":[]}}`},
 	}
-	for _, tt := range emptyList {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Sections(t.Context())
-			if err != nil {
-				t.Fatalf("Sections = %v, want the empty list a server holding no section answers", err)
-			}
-			if len(got) != 0 {
-				t.Errorf("Sections = %+v, want no rows", got)
-			}
-		})
+	for _, read := range rowReads() {
+		for _, tt := range complete {
+			t.Run("complete "+read.name+", "+tt.name, func(t *testing.T) {
+				got, err := read.call(t, newTestClient(t, keylessAnswerServer(tt.body)(t)))
+				if err != nil {
+					t.Fatalf("%s = %v, want the empty answer a server holding nothing writes", read.name, err)
+				}
+				if got != 0 {
+					t.Errorf("%s = %d rows, want none", read.name, got)
+				}
+			})
+		}
 	}
+	// A by-key read says which answer it got: no envelope at all reads
+	// differently from an envelope that did not hold the key, and the one
+	// message a caller sees must not describe the other answer.
+	t.Run("Metadata names the missing envelope", func(t *testing.T) {
+		_, err := newTestClient(t, keylessAnswerServer("{}")(t)).Metadata(t.Context(), "7")
+		if !IsUnknownAnswer(err) {
+			t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+		}
+		if !strings.Contains(err.Error(), "no MediaContainer envelope") {
+			t.Errorf("message %q describes a keyless envelope, not the missing one", err)
+		}
+	})
 }

@@ -33,7 +33,8 @@ Steps:
   a walk starts, answers the same way for a real empty library: a 200 whose envelope lists no
   `Directory` row is zero sections with a nil error. An answer carrying no `MediaContainer`
   envelope at all, which an empty body, `null` and `{}` are, is different: it holds no section list,
-  so `Sections` returns `*UnknownAnswerError` with code 200 rather than an empty slice, closing the
+  so `Sections` returns `*UnknownAnswerError` with code 200 rather than an empty slice, and every
+  page of the walk below it answers that way too, closing the
   door a wrong base URL or a non-Plex JSON origin would otherwise use to empty an index rebuilt from
   it. Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before,
   as a fault to investigate rather than as items that went away.
@@ -68,13 +69,29 @@ Steps:
   `RawPath("/x")` for an endpoint no builder models; `plexapi.Path("/x")` no longer compiles, and
   `string(path)` becomes `path.String()`.
 - `Client.Sections` and `Client.FetchDirectory` now require the `MediaContainer` envelope the
-  directory rows live in. A 200 carrying no envelope at all, an empty body, `null` or `{}`, is
-  `*UnknownAnswerError` with code 200, where it previously decoded as zero sections with a nil
-  error. A row list holding no rows is unchanged: an envelope present with an empty or absent
-  `Directory` is a server that holds no section and stays an empty slice. The split matters because
-  `Sections` is where a listing walk starts and a consumer rebuilds its whole index from it, so a
-  wrong base URL or a non-Plex JSON origin answering `{}` must not read as a library that lost its
-  content. That `*UnknownAnswerError` is not transient: the same origin answers the same way.
+  directory rows live in, and so does every other read that answers rows: `SectionItems`,
+  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `CountSectionItems`,
+  `Children`, `AllLeaves`, `ItemsByGUID`, `ShowForEpisodeGUID`, `Sessions`, `History`,
+  `WalkHistory`, `Metadata`, `FetchMetadata`, `FetchMetadataList` and `FetchMetadataByKey`. A 200
+  carrying no envelope at all, an empty body, `null` or `{}`, is
+  `*UnknownAnswerError` with code 200, where it previously decoded as zero rows with a nil
+  error, and as a count of 0 for `CountSectionItems`. A row list holding no rows is unchanged: an
+  envelope present with an empty or absent `Directory` or `Metadata` is a server that holds nothing
+  and stays an empty slice. The split matters because a listing walk is the only absence evidence
+  this release leaves, so neither the walk nor the `Sections` call it starts from may let a wrong
+  base URL or a non-Plex JSON origin answering `{}` read as a library that lost its content. That
+  `*UnknownAnswerError` is not transient: the same origin answers the same way.
+- `Client.CountSectionItems` answers the section-listing builder's errors now. Its 404 was
+  `ErrNotFound` and is `*UnknownAnswerError`, because the path names the section it counts, so
+  match it with `IsUnknownAnswer` rather than reading a count of 0 from it; a 200 carrying no
+  envelope is that error too, where it previously counted 0.
+- `RawListPath("/x")` is new: the list-cap half of `RawPath`. A hand-built listing read through
+  `RawPath` decodes under the general cap and a genuinely large listing then fails with
+  `*ResponseTooLargeError`, which no caller can fix from outside the library. `RawListPath` returns
+  a `ListPath`, so `FetchMetadataList` accepts it and the answer decodes under
+  `WithMaxListBodyBytes`. It classifies nothing, as `RawPath` does not, so its 404 is
+  `*UnknownAnswerError` and an empty path or one resolving to the server root is refused before
+  anything is sent.
 - A 404 from `FetchMetadata`, `FetchMetadataList` or `FetchDirectory` now follows the path's
   builder. A path that validated a rating key, which is every `ListPath` and both `ChildrenPath`
   and `AllLeavesPath`, answers `*UnknownAnswerError`; match it with
@@ -143,7 +160,9 @@ Steps:
 - A write's 404 reports `IsTransient` false. `RefreshMetadata`, `SetAudioStream`,
   `SetSubtitleStream` and `DisableSubtitles` still answer `*UnknownAnswerError` with code 404, but
   the flag a generic retry wrapper reads now says the request is not worth re-sending: the write
-  did not land and its outcome is unknown, and the library sends a PUT once per call. Re-read what
+  did not land and its outcome is unknown, and the library sends a PUT once per call. The verdict
+  keys on whether the method is a write, so every method RFC 9110 calls safe is a read and anything
+  else, an unset method included, is a write. Re-read what
   the key or part holds, with `Metadata` or a stream read, and decide from that. A read's 404 is
   still transient.
 - `*ResponseTooLargeError` carries a `Method` beside `Path` and `Limit`, so an over-cap read names

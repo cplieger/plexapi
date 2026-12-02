@@ -10,13 +10,12 @@ import (
 
 // UnknownAnswerError is returned when Plex's answer does not say whether this
 // server holds what the request named: a 404, a 200 whose envelope lacks the
-// asked rating key, or a 200 carrying no MediaContainer envelope at all. It
-// answers a call whose path named an object (an item, a
-// section or a stream write's media part), which its message names, and a call
-// the library could not classify ([RawPath]), which it cannot name. A 404 names
-// no server, so a missing item, an unserved route, a refresh of a missing key
-// and another Plex server's answer behind a wrong base URL are identical on the
-// wire (testdata/README.md). Nothing here is absence.
+// asked rating key, or a 200 carrying no MediaContainer envelope at all. Its
+// 404 answers a call that named an object (an item, a section, a media part),
+// which its message names, and one no builder classified ([RawPath],
+// [RawListPath]), which it cannot; its envelope-less 200 answers any read of
+// rows. A 404 names no server, so a missing item, an unserved route, a refresh
+// of a missing key and another server's 404 are identical (testdata/README.md).
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string
@@ -65,21 +64,32 @@ func (e *UnknownAnswerError) Error() string {
 
 var _ httpclient.Transient = (*UnknownAnswerError)(nil)
 
-// IsTransient follows the cause and the method. Only a GET's 404 is transient,
-// the one method the library reads with: a remounted section, a finished scan
-// or a corrected base URL can change that answer, and the transport never
-// retries a 404, so a caller bounds those attempts. Any other method, an unset
-// one included, is not, since a write's outcome is unknown and a retry wrapper
-// acts on this verdict. Nor is a 200: an envelope that did not hold the asked
-// key is a complete answer, so the identical request decodes the identical
-// rows, and an answer carrying no envelope is no Plex answer, so re-asking the
-// same origin repeats it. No false here is absence:
-// check which server answered ([Client.Identity]), then walk.
+// IsTransient keys on whether the method is a write. A read's 404 is
+// transient, since a remounted section, a finished scan or a corrected base
+// URL answers differently and the transport never retries a 404; a write's is
+// not, since its outcome is unknown and a retry wrapper acts on this verdict.
+// A method RFC 9110 calls safe is a read, any other, an unset one included, a
+// write. A 200 is never transient: the same origin decodes the same answer. No
+// false here is absence: check which server answered ([Client.Identity]), then
+// walk.
 func (e *UnknownAnswerError) IsTransient() bool {
 	if e.Code != http.StatusNotFound {
 		return false
 	}
-	return e.Method == http.MethodGet
+	return isSafeMethod(e.Method)
+}
+
+// isSafeMethod reports whether method is one RFC 9110 section 9.2.1 defines as
+// safe, which is what makes its 404 worth re-asking. An unset method is not
+// one, so an error built outside this package reports not transient rather
+// than licensing a re-send.
+func isSafeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	default:
+		return false
+	}
 }
 
 // IsUnknownAnswer reports whether err is (or wraps) an *UnknownAnswerError.
@@ -91,7 +101,7 @@ func IsUnknownAnswer(err error) bool {
 // ErrRouteNotServed is returned when Plex answers 404 for a call the library
 // classified as a route, whose path names no object: this server does not serve
 // it, a Plex Pass-gated statistics endpoint being the one a caller degrades on.
-// A call naming an object and an unclassified one ([RawPath]) answer
+// A call naming an object and an unclassified one ([RawPath], [RawListPath]) answer
 // *UnknownAnswerError, so no hand-built by-key read reaches a degradation arm;
 // a by-key path handed to [Client.Get] still does, so read by key through
 // [Client.FetchMetadataByKey]. Nothing is reported gone, the answer names no

@@ -317,7 +317,8 @@ func TestFetchDirectoryConsumerType(t *testing.T) {
 
 // TestFetchCapClasses pins the cap split: FetchMetadata enforces the
 // general cap while FetchMetadataList admits the same body under a raised
-// list cap.
+// list cap, for a hand-built descriptor as for a builder's, which is why the
+// escape hatch has a list half.
 func TestFetchCapClasses(t *testing.T) {
 	payload := `{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"` + strings.Repeat("x", 200) + `"}]}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -335,6 +336,9 @@ func TestFetchCapClasses(t *testing.T) {
 	}
 	if _, err := c.FetchMetadataList[consumerItem](t.Context(), list); err != nil {
 		t.Errorf("FetchMetadataList under the raised list cap: %v", err)
+	}
+	if _, err := c.FetchMetadataList[consumerItem](t.Context(), RawListPath(list.String())); err != nil {
+		t.Errorf("RawListPath under the raised list cap: %v", err)
 	}
 }
 
