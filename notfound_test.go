@@ -467,6 +467,23 @@ func TestPlexPassEndpointsDegrade(t *testing.T) {
 	}
 }
 
+// TestByKeyPathThroughGetIsRouteNotServed pins the one route from a by-key 404
+// to a degradation arm that the library discloses: [Client.Get] stamps every
+// path handed to it as a route, so a hand-built single-item path answers
+// ErrRouteNotServed and a degrading caller swallows it. Reading the same
+// answer by key gives *UnknownAnswerError (TestByKey404IsUnknownAnswer).
+func TestByKeyPathThroughGetIsRouteNotServed(t *testing.T) {
+	srv := answerServer(t, "answer-item-missing")
+	var out map[string]any
+	err := newTestClient(t, srv).Get(t.Context(), "/library/metadata/99999999", &out)
+	if !errors.Is(err, ErrRouteNotServed) {
+		t.Fatalf("err = %v, want ErrRouteNotServed", err)
+	}
+	if IsUnknownAnswer(err) {
+		t.Error("Get classifies by the call it sends, not by the shape of the path")
+	}
+}
+
 // TestIdentityCall404IsFatalShaped pins the startup check that reads a 404 on
 // the server-identity call as "reached a server that is not Plex's API".
 // Client.Identity reads / (server.go), a route call, so ErrRouteNotServed is
@@ -482,9 +499,10 @@ func TestIdentityCall404IsFatalShaped(t *testing.T) {
 	}
 }
 
-// TestIdentityRoute200Decodes is the success arm of the startup check above,
-// driven by the recorded /identity answer: a real Plex 200 on a route call
-// decodes and returns no error, so only a 404 makes that check fatal.
+// TestIdentityRoute200Decodes drives the recorded GET /identity answer and
+// pins that a route call's real Plex 200 decodes with no error, so only a 404
+// makes the check above fatal. [Client.Identity] reads / (server.go), which no
+// recording covers, so this reads the path the capture holds.
 func TestIdentityRoute200Decodes(t *testing.T) {
 	srv := answerServer(t, "answer-identity")
 	var got MC[ServerIdentity]

@@ -53,19 +53,19 @@ func (e *UnknownAnswerError) Error() string {
 
 var _ httpclient.Transient = (*UnknownAnswerError)(nil)
 
-// IsTransient follows the cause and the method. A read's 404 is transient: a
-// remounted section, a finished scan or a corrected base URL can change the
-// answer, and the transport never retries a 404, so a caller bounds those
-// attempts. A write's 404 is not: the outcome is unknown, and a retry wrapper
-// acts on this verdict, so nothing may re-send the mutation; re-read the key
-// or part instead. A 200 is not either: Plex answered completely, so the
-// identical request decodes the identical rows. No answer and no false here is
-// absence: check which server answered ([Client.Identity]), then walk.
+// IsTransient follows the cause and the method. Only a GET's 404 is transient,
+// the one method the library reads with: a remounted section, a finished scan
+// or a corrected base URL can change that answer, and the transport never
+// retries a 404, so a caller bounds those attempts. Any other method, an unset
+// one included, is not, since a write's outcome is unknown and a retry wrapper
+// acts on this verdict. Nor is a 200: Plex answered completely, so the
+// identical request decodes the identical rows. No false here is absence:
+// check which server answered ([Client.Identity]), then walk.
 func (e *UnknownAnswerError) IsTransient() bool {
 	if e.Code != http.StatusNotFound {
 		return false
 	}
-	return e.Method == http.MethodGet || e.Method == http.MethodHead
+	return e.Method == http.MethodGet
 }
 
 // IsUnknownAnswer reports whether err is (or wraps) an *UnknownAnswerError.
