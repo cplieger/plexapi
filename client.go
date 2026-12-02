@@ -323,14 +323,14 @@ func (c *Client) resolvePath(path string) (string, error) {
 // gives a non-Plex 404 the class its own call carries.
 const plexProtocolHeader = "X-Plex-Protocol"
 
-// callKind says what a request addressed, which decides what its 404 may mean.
-// callByObject is a path naming an object the server either holds or does not:
-// one a key-validating builder produced (paths.go), and the stream writes,
-// whose path names a media part. callRoute is stamped by each builder whose
-// path names no object and by Client.Get. callUnclassified is the zero value,
-// so a descriptor nothing classified falls to the unknown answer, the only
-// class that can neither lose data nor claim a feature is unserved. No 404 of
-// any kind reports an object absent.
+// callKind says what a request addressed, which decides what its 404 may mean and
+// whether that error names a subject. callByObject is a path naming an object the
+// server either holds or does not: one a key-validating builder produced (paths.go),
+// and the stream writes, whose path names a media part. callRoute is stamped by each
+// builder whose path names no object and by Client.Get. callUnclassified is the zero
+// value, so a descriptor nothing classified falls to the unknown answer, the only
+// class that can neither lose data nor claim a feature is unserved, and names no
+// subject. No 404 of any kind reports an object absent.
 type callKind int
 
 const (
@@ -351,7 +351,12 @@ func notFoundError(kind callKind, method, path, status string, h http.Header) er
 	if kind == callRoute {
 		return fmt.Errorf("plex %s %s: %w", method, path, ErrRouteNotServed)
 	}
-	return &UnknownAnswerError{Method: method, Path: path, Code: http.StatusNotFound}
+	return &UnknownAnswerError{
+		Method:      method,
+		Path:        path,
+		Code:        http.StatusNotFound,
+		namedObject: kind == callByObject,
+	}
 }
 
 // doPath issues the GET of a general-cap descriptor and doList that of a
@@ -591,5 +596,10 @@ func fetchByKey[T any](ctx context.Context, c *Client, key RatingKey) (*T, error
 		}
 		return &item, nil
 	}
-	return nil, &UnknownAnswerError{Method: http.MethodGet, Path: path.path, Code: http.StatusOK}
+	return nil, &UnknownAnswerError{
+		Method:      http.MethodGet,
+		Path:        path.path,
+		Code:        http.StatusOK,
+		namedObject: true,
+	}
 }

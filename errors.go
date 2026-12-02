@@ -11,11 +11,11 @@ import (
 // UnknownAnswerError is returned when Plex's answer does not say whether this
 // server holds what the request named: a 404, or a 200 whose envelope lacks the
 // asked rating key. It answers a call whose path named an object (an item, a
-// section or a stream write's media part) and any call the library could not
-// classify ([RawPath], a zero descriptor). A 404 names no server, so a missing
-// item, an unserved route, a refresh of a missing key and another Plex server's
-// answer behind a wrong base URL are identical on the wire
-// (testdata/README.md). Nothing here is absence: only a complete walk is.
+// section or a stream write's media part), which its message names, and a call
+// the library could not classify ([RawPath], a zero descriptor), which it cannot
+// name. A 404 names no server, so a missing item, an unserved route, a refresh
+// of a missing key and another Plex server's answer behind a wrong base URL are
+// identical on the wire (testdata/README.md). Nothing here is absence.
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string
@@ -24,6 +24,12 @@ type UnknownAnswerError struct {
 	// Code is the answer's status: 404, or 200 for a by-key read whose answer
 	// did not hold the key.
 	Code int
+
+	// namedObject records that the request's path addressed an object, which
+	// is what lets Error name the subject. A value built outside this package
+	// leaves it false, so such a message names no subject rather than naming
+	// one the builder never claimed.
+	namedObject bool
 }
 
 // Error implements the error interface.
@@ -33,11 +39,16 @@ func (e *UnknownAnswerError) Error() string {
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
 			"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
 	}
-	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server does not hold what the "+
-		"request named, which is not the same as that item, section or media part being gone: "+
+	meaning := "does not hold or does not serve what the request named, which no builder " +
+		"classified, so whether that is an object or a route is unknown too"
+	if e.namedObject {
+		meaning = "does not hold the item, section or media part the request named, which is not " +
+			"the same as that object being gone"
+	}
+	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server %s: "+
 		"the answer names no server, so a base URL pointing at another Plex server, or a path a "+
 		"proxy rewrote, answers the same request the same way",
-		e.Method, e.Path, e.Code)
+		e.Method, e.Path, e.Code, meaning)
 }
 
 var _ httpclient.Transient = (*UnknownAnswerError)(nil)

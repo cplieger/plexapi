@@ -28,10 +28,11 @@ type Path struct {
 // RawPath returns a Path for an endpoint no builder models. The library cannot
 // know whether a hand-built path names one object, so the descriptor stays
 // unclassified and its 404 is *UnknownAnswerError: the one class that neither
-// reads as absence nor lands on the arm a caller degrades on quietly. Read one
-// object by key through [Client.Metadata] or [Client.FetchMetadataByKey], which
-// own the key check this type hands over; reach a route a caller degrades on
-// through [Client.Get], which sends a route call.
+// reads as absence nor lands on the arm a caller degrades on quietly. On a read
+// that error reports transient, so a retry wrapper re-asks a permanently
+// unserved route until the caller's attempt budget is spent. Read one object by
+// key through [Client.Metadata] or [Client.FetchMetadataByKey]; reach a route a
+// caller degrades on, or must not re-ask, through [Client.Get].
 func RawPath(path string) Path { return Path{path: path, kind: callUnclassified} }
 
 // String returns the server-relative path.

@@ -41,7 +41,7 @@ func TestByKey404IsUnknownAnswer(t *testing.T) {
 	if !strings.Contains(err.Error(), "GET /library/metadata/99999999") {
 		t.Errorf("message %q does not name the call", err)
 	}
-	if !strings.Contains(err.Error(), "this server does not hold what the request named") {
+	if !strings.Contains(err.Error(), "this server does not hold the item, section or media part the request named") {
 		t.Errorf("message %q does not say what the answer means", err)
 	}
 	if !strings.Contains(err.Error(), "another Plex server") {
@@ -538,35 +538,37 @@ func TestMalformedKeySendsNothing(t *testing.T) {
 type builder404Row struct {
 	name string
 	call func(t *testing.T, c *Client) error
-	// wantUnknownAnswer is the class the path's kind carries: by-key and
-	// unclassified descriptors answer *UnknownAnswerError, a stamped route
-	// answers ErrRouteNotServed.
-	wantUnknownAnswer bool
+	// kind is the call kind the builder stamps, which decides both the class of
+	// its 404 and whether the message names a subject: a route answers
+	// ErrRouteNotServed, an object-naming path and an unclassified one answer
+	// *UnknownAnswerError, and only the object-naming one knows what the path
+	// addressed.
+	kind callKind
 	// answer names the recording to replay when the default, chosen from
-	// wantUnknownAnswer, would not match what the row's path addresses. The
+	// kind, would not match what the row's path addresses. The
 	// two 404 captures are byte-identical and differ only in provenance.
 	answer string
 }
 
 func builder404Rows() []builder404Row {
 	return []builder404Row{
-		{name: "RawPath", wantUnknownAnswer: true, answer: "answer-route-missing", call: func(t *testing.T, c *Client) error {
+		{name: "RawPath", kind: callUnclassified, answer: "answer-route-missing", call: func(t *testing.T, c *Client) error {
 			_, err := c.FetchMetadata[consumerItem](t.Context(), RawPath("/this/route/does/not/exist"))
 			return err
 		}},
-		{name: "SessionsPath", call: func(t *testing.T, c *Client) error {
+		{name: "SessionsPath", kind: callRoute, call: func(t *testing.T, c *Client) error {
 			_, err := c.FetchMetadata[consumerItem](t.Context(), SessionsPath())
 			return err
 		}},
-		{name: "SectionsPath", call: func(t *testing.T, c *Client) error {
+		{name: "SectionsPath", kind: callRoute, call: func(t *testing.T, c *Client) error {
 			_, err := c.FetchDirectory[consumerSection](t.Context(), SectionsPath())
 			return err
 		}},
-		{name: "HistoryPath", call: func(t *testing.T, c *Client) error {
+		{name: "HistoryPath", kind: callRoute, call: func(t *testing.T, c *Client) error {
 			_, err := c.FetchMetadata[consumerItem](t.Context(), HistoryPath(1700000000))
 			return err
 		}},
-		{name: "HistoryPagePath", call: func(t *testing.T, c *Client) error {
+		{name: "HistoryPagePath", kind: callRoute, call: func(t *testing.T, c *Client) error {
 			p, err := HistoryPagePath(1700000000, Page{Size: 100})
 			if err != nil {
 				t.Fatal(err)
@@ -574,7 +576,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadata[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "ChildrenPath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
+		{name: "ChildrenPath", kind: callByObject, call: func(t *testing.T, c *Client) error {
 			p, err := ChildrenPath("99999999")
 			if err != nil {
 				t.Fatal(err)
@@ -582,7 +584,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchDirectory[consumerSection](t.Context(), p)
 			return err
 		}},
-		{name: "AllLeavesPath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
+		{name: "AllLeavesPath", kind: callByObject, call: func(t *testing.T, c *Client) error {
 			p, err := AllLeavesPath("99999999")
 			if err != nil {
 				t.Fatal(err)
@@ -590,7 +592,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadata[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "SectionItemsPath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
+		{name: "SectionItemsPath", kind: callByObject, call: func(t *testing.T, c *Client) error {
 			p, err := SectionItemsPath("99999999")
 			if err != nil {
 				t.Fatal(err)
@@ -598,7 +600,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "SectionItemsPagePath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
+		{name: "SectionItemsPagePath", kind: callByObject, call: func(t *testing.T, c *Client) error {
 			p, err := SectionItemsPagePath("99999999", MetadataTypeEpisode, Page{Size: 100})
 			if err != nil {
 				t.Fatal(err)
@@ -606,7 +608,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "RecentlyAddedPath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
+		{name: "RecentlyAddedPath", kind: callByObject, call: func(t *testing.T, c *Client) error {
 			p, err := RecentlyAddedPath("99999999", MetadataTypeEpisode, 1700000000)
 			if err != nil {
 				t.Fatal(err)
@@ -614,7 +616,7 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "UpdatedSincePath", wantUnknownAnswer: true, call: func(t *testing.T, c *Client) error {
+		{name: "UpdatedSincePath", kind: callByObject, call: func(t *testing.T, c *Client) error {
 			p, err := UpdatedSincePath("99999999", MetadataTypeEpisode, 1700000000)
 			if err != nil {
 				t.Fatal(err)
@@ -627,9 +629,11 @@ func builder404Rows() []builder404Row {
 
 // TestEveryBuilder404Class pins the 404 class of every exported path builder:
 // the class follows the builder behind the path, never the fetcher or the
-// method that sent it. The census subtest fails when paths.go grows a builder
-// with no row, so a builder that stamps no call kind is caught: it falls to
-// the unclassified arm, and a row claiming a route then goes red.
+// method that sent it, and so does whether the message names a subject. The
+// census subtest fails when paths.go grows a builder with no row, so a builder
+// that stamps no call kind is caught: it falls to the unclassified arm, where a
+// row claiming a route goes red on the class and a row claiming an object-naming
+// path goes red on the missing subject.
 func TestEveryBuilder404Class(t *testing.T) {
 	rows := builder404Rows()
 
@@ -638,17 +642,21 @@ func TestEveryBuilder404Class(t *testing.T) {
 			answer := row.answer
 			if answer == "" {
 				answer = "answer-route-missing"
-				if row.wantUnknownAnswer {
+				if row.kind != callRoute {
 					answer = "answer-item-missing"
 				}
 			}
 			err := row.call(t, newTestClient(t, answerServer(t, answer)))
-			if row.wantUnknownAnswer {
+			if row.kind != callRoute {
 				if !IsUnknownAnswer(err) {
 					t.Fatalf("err = %v, want *UnknownAnswerError", err)
 				}
 				if errors.Is(err, ErrRouteNotServed) {
 					t.Error("a 404 reported as an unserved route is degraded away, which invites a consumer to read it as absence")
+				}
+				named := strings.Contains(err.Error(), "the item, section or media part the request named")
+				if want := row.kind == callByObject; named != want {
+					t.Errorf("message %q names a subject = %v, want %v: an unclassified call cannot name what it asked for", err, named, want)
 				}
 				return
 			}
@@ -779,7 +787,8 @@ func exportedPathBuilders(t *testing.T) []string {
 // can neither be read as absence nor be swallowed by a degradation arm, so a
 // hand-built by-key read cannot reach a caller through the arm a Plex
 // Pass-gated endpoint degrades on, and a builder added without a kind cannot
-// inherit that arm.
+// inherit that arm. Its message names no subject either: nothing classified
+// the call, so the library does not know what the path addressed.
 func TestUnclassifiedDescriptor404IsUnknownAnswer(t *testing.T) {
 	c := newTestClient(t, answerServer(t, "answer-item-missing"))
 	descriptors := []struct {
@@ -811,6 +820,12 @@ func TestUnclassifiedDescriptor404IsUnknownAnswer(t *testing.T) {
 			}
 			if errors.Is(err, ErrRouteNotServed) {
 				t.Error("an unclassified 404 on a degradation arm swallows a read meaning this server does not hold that key")
+			}
+			if strings.Contains(err.Error(), "the item, section or media part the request named") {
+				t.Errorf("message %q names a subject no builder claimed", err)
+			}
+			if !strings.Contains(err.Error(), "which no builder classified") {
+				t.Errorf("message %q does not say the call went unclassified", err)
 			}
 		})
 	}

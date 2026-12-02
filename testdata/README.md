@@ -1,6 +1,6 @@
 # Recorded answers
 
-Each JSON file here is one answer from a real Plex Media Server, recorded with `curl` and a read-only `GET`. The token went in the `X-Plex-Token` header only, so no URL or answer carried it. The `PMS` column names the server version each answer came from; nothing else in the repository states it.
+Each JSON file here is one answer from a real Plex Media Server, recorded with `curl` and a read-only `GET`. The token went in the `X-Plex-Token` header only, so no URL or answer carried it. The `PMS` column owns the server version each answer came from; a test comment that names a version (`endpoints_test.go`, `types_test.go`) reads it from here.
 
 The files in this directory are bodies only. The files in `answers/` are whole answers, with the status and the headers the rule reads.
 
