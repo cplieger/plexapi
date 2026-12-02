@@ -17,7 +17,7 @@ The error surface after this release:
 | 404 with `X-Plex-Protocol`, on a call the library could not classify (`RawPath`) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read | this server does not hold or does not serve what the request named, and no builder classified the call, so whether that is an object or a route is unknown too |
 | 404 with `X-Plex-Protocol`, on a call the library classified as a route (`Get`, `GetInto`, and a builder whose endpoint names no object) | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
-| 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered |
+| 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered, or an intermediary stripped the header off a Plex 404 (below) |
 
 Steps:
 

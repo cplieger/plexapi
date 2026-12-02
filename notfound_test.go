@@ -538,19 +538,36 @@ func TestPlexPassEndpointsDegrade(t *testing.T) {
 }
 
 // TestByKeyPathThroughGetIsRouteNotServed pins the one route from a by-key 404
-// to a degradation arm that the library discloses: [Client.Get] stamps every
-// path handed to it as a route, so a hand-built single-item path answers
-// ErrRouteNotServed and a degrading caller swallows it. Reading the same
-// answer by key gives *UnknownAnswerError (TestByKey404IsUnknownAnswer).
+// to a degradation arm that the library discloses: [Client.Get] and
+// [Client.GetInto] stamp every path handed to them as a route, so a hand-built
+// single-item path answers ErrRouteNotServed and a degrading caller swallows
+// it. Reading the same answer by key gives *UnknownAnswerError
+// (TestByKey404IsUnknownAnswer).
 func TestByKeyPathThroughGetIsRouteNotServed(t *testing.T) {
 	srv := answerServer(t, "answer-item-missing")
-	var out map[string]any
-	err := newTestClient(t, srv).Get(t.Context(), "/library/metadata/99999999", &out)
-	if !errors.Is(err, ErrRouteNotServed) {
-		t.Fatalf("err = %v, want ErrRouteNotServed", err)
+	calls := []struct {
+		name string
+		call func(*Client) error
+	}{
+		{name: "Get", call: func(c *Client) error {
+			var out map[string]any
+			return c.Get(t.Context(), "/library/metadata/99999999", &out)
+		}},
+		{name: "GetInto", call: func(c *Client) error {
+			var out MC[map[string]any]
+			return c.GetInto(t.Context(), "/library/metadata/99999999", &out)
+		}},
 	}
-	if IsUnknownAnswer(err) {
-		t.Error("Get classifies by the call it sends, not by the shape of the path")
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call(newTestClient(t, srv))
+			if !errors.Is(err, ErrRouteNotServed) {
+				t.Fatalf("err = %v, want ErrRouteNotServed", err)
+			}
+			if IsUnknownAnswer(err) {
+				t.Errorf("%s classifies by the call it sends, not by the shape of the path", tc.name)
+			}
+		})
 	}
 }
 

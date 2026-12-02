@@ -104,8 +104,8 @@ func IsUnknownAnswer(err error) bool {
 // it, a Plex Pass-gated statistics endpoint being the one a caller degrades on.
 // A call naming an object and an unclassified one ([RawPath], [RawListPath]) answer
 // *UnknownAnswerError, so no hand-built by-key read reaches a degradation arm;
-// a by-key path handed to [Client.Get] still does, so read by key through
-// [Client.FetchMetadataByKey]. Nothing is reported gone, the answer names no
+// a by-key path handed to [Client.Get] or [Client.GetInto] still does, so read
+// by key through [Client.FetchMetadataByKey]. Nothing is reported gone, the answer names no
 // server, and a bad token is a 401. Wrapped, so errors.Is matches.
 var ErrRouteNotServed = errors.New("route not served by this Plex server")
 

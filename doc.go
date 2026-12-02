@@ -45,8 +45,10 @@
 // and path, answers a 404 for a call the library classified as a route,
 // whose path names no object: this server does not serve that route. A
 // [StatusError] answers every other non-200, the 401 a missing or wrong
-// token gets and a 404 no Plex server wrote (no X-Plex-Protocol header),
-// the last two of which [IsConfigError] reports. An [ErrAmbiguousGUID],
+// token gets and a 404 carrying no X-Plex-Protocol header, which either no
+// Plex server wrote or an intermediary stripped the header off a genuine
+// Plex 404, the two reading the same way (docs/migrating.md). The last two
+// of those [IsConfigError] reports. An [ErrAmbiguousGUID],
 // wrapped the same way, answers a GUID search whose matches sit under more
 // than one show, and a [ResponseTooLargeError] an answer over the read cap
 // its call decodes under.
