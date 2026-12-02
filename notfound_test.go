@@ -1408,6 +1408,43 @@ func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
 			}
 		})
 	}
+	// A caller asking "did anything arrive" holds the envelope behind a
+	// pointer, and a **MC[T] promotes no method at all, so the check has to
+	// follow the shape rather than the outermost pointer.
+	for _, tt := range noEnvelope {
+		t.Run("pointer-to-pointer MC result, "+tt.name, func(t *testing.T) {
+			var got *MC[struct {
+				Setting []struct{ ID string } `json:"Setting"`
+			}]
+			err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got)
+			if err == nil {
+				t.Fatalf("Get = nil error with got = %+v: a caller reads that as the server's answer", got)
+			}
+			if !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+			}
+			if got != nil && got.MediaContainer.Setting != nil {
+				t.Errorf("Setting = %+v, want nothing decoded", got.MediaContainer.Setting)
+			}
+		})
+	}
+	t.Run("pointer-to-pointer MC result decodes the rows the envelope held", func(t *testing.T) {
+		var got *MC[struct {
+			Setting []struct {
+				ID string `json:"id"`
+			} `json:"Setting"`
+		}]
+		body := `{"MediaContainer":{"Setting":[{"id":"ScheduledLibraryUpdatesEnabled"}]}}`
+		if err := newTestClient(t, keylessAnswerServer(body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
+			t.Fatalf("Get = %v, want the rows the answer carried", err)
+		}
+		if got == nil {
+			t.Fatal("got = nil, want the envelope the answer carried")
+		}
+		if len(got.MediaContainer.Setting) != 1 || got.MediaContainer.Setting[0].ID != "ScheduledLibraryUpdatesEnabled" {
+			t.Errorf("Setting = %+v, want the one row the answer carried", got.MediaContainer.Setting)
+		}
+	})
 	// The negative side, which the README and docs/migrating.md state as the
 	// caller's own check: nothing in a result of the caller's own says an
 	// envelope was asked for.
@@ -1441,6 +1478,23 @@ func TestGetEnvelopeCheckFollowsTheResultType(t *testing.T) {
 			t.Errorf("Setting = %+v, want the one row the answer carried", got.MediaContainer.Setting)
 		}
 	})
+	// The other half of the embedding contract the docs state: the check is
+	// the caller's there, so an answer that carried no envelope decodes to the
+	// zero value with a nil error rather than being refused or swallowed.
+	for _, tt := range noEnvelope {
+		t.Run("embedding result, "+tt.name, func(t *testing.T) {
+			var got embeddedEnvelopeResult
+			if err := newTestClient(t, keylessAnswerServer(tt.body)(t)).Get(t.Context(), "/:/prefs", &got); err != nil {
+				t.Fatalf("Get = %v, want the decode a result embedding MC still gets", err)
+			}
+			if got.Extra != "" {
+				t.Errorf("Extra = %q, want the zero value nothing decoded into", got.Extra)
+			}
+			if got.MediaContainer.Setting != nil {
+				t.Errorf("Setting = %+v, want the zero value nothing decoded into", got.MediaContainer.Setting)
+			}
+		})
+	}
 	// A typed-nil result is the caller's programming error, and the decoder
 	// names it; writing the envelope through that pointer would crash the
 	// caller's process instead.

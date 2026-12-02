@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
@@ -415,10 +416,10 @@ func errEmptyPath(method string) error {
 // (skipped when result is nil or the body is empty). A 404 is classified by
 // notFoundError against the call kind, other non-200s map to *StatusError, and
 // bodies are capped at maxBytes with the overflow reported as
-// *ResponseTooLargeError. An answer carrying no envelope is refused when the
-// result is one the library recognises as enveloped ([envelopeDecoder]: the
-// *MC the call received, not a type embedding one). An empty path is refused
-// before anything is sent, and refuseRowlessRoot owns the wider refusal.
+// *ResponseTooLargeError. An answer carrying no envelope is refused when
+// envelopeTarget finds an enveloped result inside the caller's value. An empty
+// path is refused before anything is sent, and refuseRowlessRoot owns the
+// wider refusal.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	if path == "" {
 		return errEmptyPath(method)
@@ -457,8 +458,8 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 		httpclient.DrainClose(resp.Body)
 		return nil
 	}
-	if env, ok := result.(envelopeDecoder); ok {
-		arrived, mine, err := env.decodeEnvelope(result, func(target any) error {
+	if env, ok := envelopeTarget(result); ok {
+		arrived, mine, err := env.decodeEnvelope(env, func(target any) error {
 			return c.decodeBody(method, path, resp.Body, maxBytes, target)
 		})
 		switch {
@@ -474,6 +475,34 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 		}
 	}
 	return c.decodeBody(method, path, resp.Body, maxBytes, result)
+}
+
+// envelopeTarget finds the enveloped decode target inside result, following
+// pointer indirection so the check keys on the shape the call handed over
+// rather than on its outermost pointer: a *MC[T] takes it, and so does the
+// **MC[T] a caller writes to ask whether anything arrived, whose empty method
+// set (a pointer to a pointer type promotes nothing) would otherwise walk past
+// the check into a plain decode. A nil pointer on the way in is allocated,
+// since the envelope has to decode somewhere; a result type of the caller's
+// own satisfies nothing at any depth and decodes whole ([MC]).
+func envelopeTarget(result any) (envelopeDecoder, bool) {
+	for {
+		if env, ok := result.(envelopeDecoder); ok {
+			return env, true
+		}
+		outer := reflect.ValueOf(result)
+		if outer.Kind() != reflect.Pointer || outer.IsNil() {
+			return nil, false
+		}
+		inner := outer.Elem()
+		if inner.Kind() != reflect.Pointer {
+			return nil, false
+		}
+		if inner.IsNil() {
+			inner.Set(reflect.New(inner.Type().Elem()))
+		}
+		result = inner.Interface()
+	}
 }
 
 // decodeBody stream-decodes a capped JSON body into result. The over-cap

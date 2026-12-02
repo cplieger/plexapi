@@ -8,13 +8,13 @@ import (
 )
 
 // MC is the generic MediaContainer envelope Plex wraps every JSON response
-// in. Typed methods decode through it internally; it is exported for use
-// with Get on endpoints the typed surface does not model. Handing one to a
-// read is what tells the library the answer was meant to be enveloped, so
-// such a read refuses an answer carrying no envelope at all, an empty body,
-// null or {}, with *UnknownAnswerError, whatever T is. A result type of your
-// own, one embedding MC included, claims no envelope: it decodes whole and
-// your code owns that check ([UnknownAnswerError]).
+// in. Typed methods decode through it internally; it is exported for use with
+// Get on endpoints the typed surface does not model. Handing one to a read,
+// however many pointers deep, tells the library the answer was meant to be
+// enveloped, so such a read refuses an answer carrying no envelope at all, an
+// empty body, null or {}, with *UnknownAnswerError, whatever T is. A result
+// type of your own, one embedding MC included, claims no envelope: it decodes
+// whole and your code owns that check ([UnknownAnswerError]).
 type MC[T any] struct {
 	MediaContainer T `json:"MediaContainer"`
 }
@@ -26,8 +26,9 @@ type mcEnvelope[T any] struct {
 	MediaContainer *T `json:"MediaContainer"`
 }
 
-// envelopeDecoder is what *MC[T] satisfies and [Client.do] consults: a decode
-// target that decodes an answer itself and says whether a MediaContainer
+// envelopeDecoder is what *MC[T] satisfies and [envelopeTarget] looks for: a
+// decode target that decodes an answer itself and says whether a
+// MediaContainer
 // envelope arrived at all. The refusal follows the result type, a property of
 // the call a reader checks against the code, rather than a list of reads kept
 // true by hand. Unexported because only MC can name the envelope type its own
@@ -39,11 +40,12 @@ type envelopeDecoder interface {
 
 // decodeEnvelope decodes one answer into m through the pointer envelope and
 // reports whether the answer carried one, leaving MediaContainer at T's zero
-// value when none did. self is the value the call received: Go promotes this
-// method to any type embedding MC, where the receiver is the embedded field,
-// so decoding here would discard every sibling field of the caller's type.
-// Such a call reads nothing and reports mine false, and the whole value
-// decodes as the result type of the caller's own that it is.
+// value when none did. self is the target [envelopeTarget] resolved the call's
+// result to: Go promotes this method to any type embedding MC, where the
+// receiver is the embedded field, so decoding here would discard every sibling
+// field of the caller's type. Such a call reads nothing and reports mine
+// false, and the whole value decodes as the result type of the caller's own
+// that it is.
 func (m *MC[T]) decodeEnvelope(self any, decode func(target any) error) (arrived, mine bool, err error) {
 	if self != any(m) {
 		return false, false, nil

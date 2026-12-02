@@ -107,7 +107,9 @@ Steps:
 - `Client.Get` takes the envelope check when its result is an `MC`. `Get(ctx, path, &mc)` with
   `var mc plexapi.MC[T]` returned a nil error on an answer carrying no `MediaContainer` envelope
   at all, leaving `mc.MediaContainer` at `T`'s zero value, and now returns `*UnknownAnswerError`
-  with code 200, whatever `T` is. The check follows the result type rather than a list of calls:
+  with code 200, whatever `T` is. `var mc *plexapi.MC[T]` takes the same check, through however
+  many pointers hold the envelope, and the envelope is allocated for you when the answer carried
+  one. The check follows the result type rather than a list of calls:
   decoding through `MC` is what tells the library the answer was meant to be enveloped. A `Get`
   into a result type of your own is unchanged and cannot take the check, because nothing in that
   type says an envelope was asked for; decode through `MC[T]` to get it, or guard the zero value
