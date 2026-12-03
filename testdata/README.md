@@ -18,7 +18,7 @@ Recorded with `curl` and a read-only `GET` on 2026-10-17, 2026-10-18 and 2026-10
 | `recently-added.json` | 1.43.4 | `GET /library/sections/<key>/all?type=1&sort=addedAt:desc&addedAt>=1791504000` | A recently-added read of a movie section, newest first |
 | `upgraded-file-before.json` | 1.43.4 | `GET /library/sections/<key>/all?type=4`, cut to the one episode's row with `size` set to 1, recorded before its file was upgraded | The episode as it stood: its `addedAt`, `updatedAt`, media, part and file |
 | `upgraded-file-after.json` | 1.43.4 | `GET /library/sections/<key>/all?type=4&id=<key>` for the same episode, after Plex scanned the upgraded file | An upgrade keeps `ratingKey` and `addedAt`, moves `updatedAt`, and gives the media and part new ids and the new `Part.file` |
-| `updated-since.json` | 1.43.4 | `GET /library/sections/<key>/all?type=4&sort=updatedAt:asc&updatedAt>=1792200404&X-Plex-Container-Start=0&X-Plex-Container-Size=50` | An updated-since read: every row at or after the bound and ascending by `updatedAt`, eight rows sharing one second, and the upgraded episode last with its moved `updatedAt` and kept `addedAt` |
+| `updated-since.json` | 1.43.4 | `GET /library/sections/<key>/all?type=4&sort=updatedAt:asc&updatedAt>=1792200404&X-Plex-Container-Start=0&X-Plex-Container-Size=50` | An updated-since read: every row at or after the bound and ascending by `updatedAt`, eight rows sharing one second, and the upgraded episode last with its moved `updatedAt` and kept `addedAt`. It is the largest tie this directory holds, which is where `DefaultMaxTieRows` starts from, and it was recorded under `sort=updatedAt:asc`, one key: the library now sends `sort=updatedAt:asc,id:asc`, whose tie order rests on the measurement below rather than on this body |
 
 ## Whole answers, in `answers/`
 
@@ -56,3 +56,15 @@ Before a file was copied in, a script rewrote these values:
 - `answer-wrong-base.json`'s body was cut to a short neutral HTML 404 page. The capture was a 2.6 KB page naming its host and its framework, and the only fact the rule reads from it is that the answer is HTML with no `X-Plex-Protocol` header.
 
 The script refused to write a file that still held `X-Plex-Token`, `X-Api-Key`, `apikey=`, `accessToken`, `authToken` or the server's host name. `TestFixturesHoldNoSecret` checks the five credential markers and the placeholder forms on every file, and gitleaks scans the directory in CI.
+
+## Measurements with no recorded answer here
+
+These were measured against Plex Media Server 1.43.7.11114, on a movie section of 4461 items, and the raw answers are not in this repository. Code and tests that rest on them cite this section, and each test pins the behaviour with a server that imitates it rather than with a body, which is the reason the mechanism is spelled out here.
+
+| Measured | What was asked | What came back |
+| --- | --- | --- |
+| The section listing route honours a second sort key | `sort=updatedAt:asc,id:asc` against `sort=updatedAt:asc`, start 0, size 20, and the same pair with a 300-row sample | 200 both ways, and a tied second came back in a different order under each: the second key is applied, and under it every tie group ascends by rating key |
+| An unknown sort field is refused, not ignored | `sort=notafield:asc`, and `sort=updatedAt:asc,notafield:asc` | 500 both times, so a sort string is part of the wire contract and cannot be a silently ignored no-op |
+| Offset paging under the compound sort is stable | start 10, size 10 against start 0, size 20 | the slice is rows 11 to 20 of the wider page, in the same order |
+| The history route refuses a second sort key | `GET /status/sessions/history/all?sort=viewedAt:asc,id:asc&viewedAt>=0` | 400, as does a bogus second field, while the single-key form answers 200: the history walk can neither order nor page inside a tied `viewedAt` second |
+| The `updatedAt` filter drops rows that carry no `updatedAt` | the section unfiltered, then `updatedAt>=0` | 4461 rows unfiltered and 4455 under the filter: the six rows missing are exactly the six that carry no `updatedAt`, so no bound, 0 included, reaches them |

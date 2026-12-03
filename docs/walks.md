@@ -2,6 +2,42 @@
 
 This page covers the calls that read a listing too large for one answer, for developers who page through a section or read what changed in it. `WalkSectionItems` and `WalkHistory` page by offset. `UpdatedSince` reads the items changed since a time. Each returns an iterator that yields one row at a time, or one error that ends the walk.
 
+## Did the walk read everything
+
+One rule covers every walk: **a walk that ends with no error read every row its own answers advertised, and any error ends it incomplete.** So the check a caller already writes, the `err != nil` arm of the range loop, is the whole signal. Nothing has to be read after the loop, and no flag can be forgotten.
+
+Two answers that a page alone cannot tell apart end a walk with `*IncompleteReadError`, which `IsIncompleteRead` reports:
+
+| `Stop` | The answer that ended the walk | What `Total` holds |
+| --- | --- | --- |
+| `StopNoTotal` | listed rows under no `totalSize`, so nothing in it says how many rows the listing holds and its rows cannot be placed in one | 0, because the answer named no number, not because it named zero |
+| `StopBelowTotal` | listed no row while its `totalSize` advertised more rows than the walk had yielded | that advertised number |
+
+`Read` is the rows the walk handed you before it stopped, and `ReadStop.String` names the stop for a log line or a metric label. Match the `Stop` field rather than the numbers:
+
+```go
+for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, page, nil) {
+    if err != nil {
+        if inc, ok := errors.AsType[*plexapi.IncompleteReadError](err); ok {
+            // inc.Stop, inc.Read and inc.Total say what was read and why it stopped.
+            return fmt.Errorf("section %s: %w", key, err)
+        }
+        return err
+    }
+    index(item)
+}
+// No error: every row the section's answers advertised was read.
+```
+
+Two answers do **not** end a walk incomplete:
+
+- An envelope that lists no row under no `totalSize` is the answer a server genuinely holding nothing writes, so it ends the walk with no error and no row.
+- A zero-row page whose `totalSize` is 0 is the same case with the number spelled out.
+
+A page carrying no `MediaContainer` envelope at all, which an empty body, `null` and `{}` are, ends the walk with `*UnknownAnswerError` and code 200 instead: it holds no row list, so it is not a page listing no rows, and a wrong base URL or a non-Plex JSON origin answers that way.
+
+`SectionItemsPage` and `CountSectionItems` read one answer rather than a listing, and they report `*IncompleteReadError` with `StopNoTotal` for an answer that lists a row under no `totalSize`: rows that cannot be placed in a listing are not a page of a listing, and they are not a count of 0. Their `Read` is 0, because they hand the caller nothing.
+
 ## Pacing a walk
 
 - A walk's `wait` is a function or `nil`. The walk calls it right before every request, after a page shorter than asked too, so you can pace the requests.
@@ -9,21 +45,36 @@ This page covers the calls that read a listing too large for one answer, for dev
 
 ## Paging by offset
 
-- `WalkSectionItems(key, type, page, wait)` returns an iterator over a section from `page.Start`, `page.Size` items per request, so no single answer holds the whole section. It ends at an empty page or after `totalSize` items. The first error ends the walk and is yielded once.
-- A page carrying no `MediaContainer` envelope at all, which an empty body, `null` and `{}` are, ends the walk with `*UnknownAnswerError` and code 200: it holds no row list, so it is not a page listing no rows, and a wrong base URL or a non-Plex JSON origin answers that way.
-- An empty page, one whose envelope arrived and listed no row, ends the walk with no error even when that answer's `totalSize` says the section holds rows. `UpdatedSince` ends with an error on that self-contradicting answer and `WalkSectionItems` does not, so a caller deciding absence from a section walk checks the row count itself against what it read before.
+- `WalkSectionItems(key, type, page, wait)` returns an iterator over a section from `page.Start`, `page.Size` items per request, so no single answer holds the whole section. It ends having read the listing out after `totalSize` items. The first error ends the walk and is yielded once.
 - If the listing keeps growing, the walk ends with an error once it has read `page.Size` items more than the first page's `totalSize`. The page that crosses that count is still read in full. The count is in items, not requests, so a server that sends pages shorter than `page.Size` is still read in full.
 - An item added or removed during a walk can be skipped or read twice.
-- A completed walk says what the section listed, not what the server holds. No listing answer carries the server's identity, so a base URL pointing at another Plex server walks that server's section, and a section whose storage is unmounted lists zero rows with a 200, which ends the walk with no error, whatever that answer's `totalSize` says. Code that decides a key is gone because a walk no longer lists it has to pin the server first, with `Identity`'s `machineIdentifier`, and treat a section that walks empty, or far shorter than before, as a fault to investigate.
 - A walk can tell that a server ignored paging only when a page holds more rows than asked. A first page like that ends the walk, with an error when it ends short of its `totalSize`. When such a page starts past row 0 and ends past `totalSize`, the server ignored the start offset. The walk then returns only an error, without that page's rows.
-- `WalkHistory` pages through watch history by offset too. [How plexapi works](how-it-works.md#sessions-history-and-server-calls) covers what it returns.
+- `WalkHistory` pages through watch history by offset too, and reports the same ends. [How plexapi works](how-it-works.md#sessions-history-and-server-calls) covers what it returns.
+- The section listing route and the history route are not interchangeable: the section route takes `sort=updatedAt:asc,id:asc`, measured, so a tied second has one order on it, while `/status/sessions/history/all` answers 400 to any comma-bearing sort. The history walk therefore has no order inside a tied `viewedAt` second, and its only protection against a crowded one is the read cap (`WithMaxBodyBytes`).
 
 ## Changes since a time
 
 - `UpdatedSince(key, type, sinceUnix, size, wait)` returns an iterator over a section's movies (`MetadataTypeMovie`) or episodes (`MetadataTypeEpisode`) whose `updatedAt` is at or after a time, oldest change first. Plex moves `updatedAt` on a file upgrade, a rescan and a metadata change. Every request brings up to `size` new items.
 - Each request starts again at the first item of the newest `updatedAt` the walk has returned. It skips the items of that second it has already returned, by their rating key. So an item updated, added or removed during the walk never makes it skip another. An item updated during the walk comes again at its new place.
 - Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests.
-- Code that stores the largest `updatedAt` it has read and resumes from it reads the items of that second again.
+- Code that stores the largest `updatedAt` it has read and resumes from it reads the items of that second again. The request sends `sort=updatedAt:asc,id:asc`, so a resumed walk reads a tied second in the same order, by rating key, as the walk before it.
+
+## Items with no updatedAt never reach an incremental walk
+
+Plex's `updatedAt>=N` filter excludes every row that carries no `updatedAt` at all, for any bound including 0. On the captured section, 4461 items answer unfiltered and 4455 answer `updatedAt>=0`: the six rows missing are exactly the six with no `updatedAt`.
+
+So such an item can never reach a consumer through `UpdatedSince`, however far back the bound goes, and no error is raised for it anywhere, which is why it is written here. Only a full `WalkSectionItems` read of the section sees it. An index built from incremental polls alone stays blind to those items, so rebuild the section with `WalkSectionItems` on a schedule, or whenever the section's `CountSectionItems` disagrees with what the index holds.
+
+## When one second holds too many items
+
+A second shared by more items than the tie limit (`WithMaxTieRows`, default `DefaultMaxTieRows`) ends an `UpdatedSince` walk with `*TieOverflowError`. The walk reads such a second whole, because stepping into it by offset can skip a row that leaves the second mid-walk, so the limit is where it stops growing the request instead of asking for an ever larger page.
+
+The error carries `Bound`, the `updatedAt` second it could not get past, `Rows`, the rows already read there, and `Limit`. The rows yielded before that second stand. To get past it:
+
+- Read the section out with `WalkSectionItems(key, type, Page{Size: n}, wait)` and reconcile. That costs one request per page over the whole section and returns every row, not only the changed ones, which is the same work as a first-time index build.
+- Then resume incremental polling from the largest `updatedAt` that read returned.
+
+Raising `WithMaxTieRows` is the other lever, for a library whose ordinary editing stamps more rows into one second than the default allows. It buys larger requests: the walk asks for the rows already read at the bound plus `size`, so the limit is also the largest page the walk will ever ask for.
 
 ## When UpdatedSince stops with an error
 
@@ -32,7 +83,17 @@ This page covers the calls that read a listing too large for one answer, for dev
 - an item below the bound, or items out of order
 - an item with no rating key, or one rating key twice
 - more items than asked, or more than its `totalSize`
-- no items while its `totalSize` says there are some
+- rows under no `totalSize`, or no row below a `totalSize` that advertises some, both `*IncompleteReadError`
 - no item the walk has not returned yet.
 
-It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request or `wait` ends it as it ends `WalkSectionItems`.
+It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request or `wait` ends it as it ends `WalkSectionItems`. An answer larger than the read cap is `*ResponseTooLargeError`, except when the walk had already read rows at the bound: a request grown inside a tie outgrew the cap because of that second, so it reports `*TieOverflowError`.
+
+## A complete walk is evidence, not proof
+
+A walk that ends with no error read what the server listed. That is not proof that an item is absent, and the library never reports it as one:
+
+- No listing answer carries the server's identity. A base URL pointing at another Plex server walks that server's section, completely and with no error.
+- A section whose storage is unmounted lists zero rows with a 200, and an envelope listing nothing is a complete walk of nothing.
+- Nothing in an answer distinguishes an item deleted from an item the server cannot see right now.
+
+So absence stays the caller's conclusion, from a complete walk plus a pinned server. Pin it with `Identity`'s `machineIdentifier` before acting on what a walk did not list, and read a section that walks empty, or far shorter than before, as a fault to investigate rather than as items that went away.

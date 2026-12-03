@@ -3,6 +3,58 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
+## v3.1.0-dev.1 to v3.1.0-dev.2
+
+A walk used to be able to end early and silently: a page of zero rows ended it with a nil error even
+when that same answer's `totalSize` said the listing held more. This release makes a walk report
+whether it read everything, so the rule is one sentence: **a walk that ends with no error read every
+row its own answers advertised, and any error ends it incomplete.** Match the new error, and keep
+reading none of them as absence.
+
+What changed in the answers you get:
+
+| Answer from the server | What you get | What it means |
+| --- | --- | --- |
+| a page listing no row while its `totalSize` advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
+| an answer listing rows under no `totalSize` at all | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` 0 and `Read` the rows yielded | nothing in the answer says how big the listing is, so its rows cannot be placed in one |
+| the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
+| an envelope listing no row under no `totalSize`, or one whose `totalSize` is 0 | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
+| an `UpdatedSince` answer whose bound second holds more rows than `WithMaxTieRows` allows | `*TieOverflowError` with `Bound`, `Rows` and `Limit` | the incremental walk cannot step into that second by offset without risking a skipped row, so it stops there |
+| an `UpdatedSince` answer over the read cap, after rows were already read at the bound | `*TieOverflowError` rather than `*ResponseTooLargeError` | the request grew by the rows read at that second, so what the answer outgrew is the second, not the listing |
+
+Steps:
+
+- Match `*IncompleteReadError`, or `IsIncompleteRead`, wherever a walk's error is handled, and read
+  the `Stop` field rather than the numbers to say which stop happened. `Total` and `Read` are plain
+  `int64`s, so a log line or a metric label needs no nil check; `ReadStop.String` names the stop.
+- A caller that treated the end of a walk as "the section listed nothing more" has to split the
+  cases: a nil end still means that, and an error now means the walk did not finish. Code that
+  counted rows itself to catch the early end can drop that check.
+- `SectionItemsPage` keeps its `([]Item, int64, error)` signature and `CountSectionItems` its
+  `(int64, error)`, so nothing recompiles, but both can now return an error where they used to
+  return 0 for an answer carrying rows and no `totalSize`.
+- `UpdatedSince` can now end on `*TieOverflowError`. Handle it by reading the section out with
+  `WalkSectionItems` and reconciling, then resuming incremental polling from the largest
+  `updatedAt` that read returned; `WithMaxTieRows` raises the limit for a library whose ordinary
+  editing stamps more rows into one second than the default allows. `DefaultMaxTieRows` is 5000,
+  derived in its own documentation.
+- The section listing reads now send `includeGuids=1`, so `SectionItems` and `SectionItemsPage`
+  rows carry their external `Guid` array. A test or proxy rule that pins those request strings has
+  to be updated; nothing in the decoded rows was removed.
+- `UpdatedSince` now sends `sort=updatedAt:asc,id:asc`, measured honoured, so a resumed walk reads
+  a tied second in the same order. `WalkHistory` cannot: that route answers 400 to a comma-bearing
+  sort, so it keeps one key and has no order inside a tied `viewedAt` second. The two walks have
+  different shapes for that reason, which `docs/walks.md` states.
+- Nothing about identity pinning moves into the library. `plex-language-sync`, `plex-exporter` and
+  `tautulli-remap` keep checking `Identity`'s `machineIdentifier` themselves, because no listing or
+  by-key answer names the server that answered it, so plexapi cannot do it for them. What this
+  release moves is the completeness signal and nothing else: a complete walk is evidence about what
+  that listing answer held, never proof that an item is absent, and absence stays your conclusion
+  from a complete walk plus a pinned server.
+- Still changing in a later dev tag: `DefaultMaxTieRows`' value, which rests on one measured
+  section, and how a crowded second is read, which stays offset-free until a capture shows a safe
+  way to page inside one.
+
 ## v3.0.0 to v3.1.0
 
 Plex has no answer that means "this item is gone", so the library stopped claiming it had one. Match
@@ -31,7 +83,7 @@ Steps:
   listing walk with `WalkSectionItems`. The walk is evidence, not proof: it reports what the section
   listed, and no listing answer carries the server's identity, so another Plex server behind a wrong
   base URL walks its own section, and a section whose storage is unmounted lists zero rows with a 200
-  and ends the walk with no error, whatever that answer's `totalSize` says. `Sections`, where such
+  and ends the walk with no error. `Sections`, where such
   a walk starts, answers the same way for a real empty library: a 200 whose envelope lists no
   `Directory` row is zero sections with a nil error. An answer carrying no `MediaContainer`
   envelope at all, which an empty body, `null` and `{}` are, is different: it holds no section list,
