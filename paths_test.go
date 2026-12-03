@@ -193,14 +193,14 @@ func TestUpdatedSincePathValidates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "/library/sections/3/all?type=4&sort=updatedAt:asc&updatedAt>=1792199733"; got.String() != want {
+		if want := "/library/sections/3/all?type=4&sort=updatedAt:asc,id:asc&updatedAt>=1792199733"; got.String() != want {
 			t.Errorf("path = %q, want %q", got.String(), want)
 		}
 		movies, err := UpdatedSincePath("1", MetadataTypeMovie, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "/library/sections/1/all?type=1&sort=updatedAt:asc&updatedAt>=0"; movies.String() != want {
+		if want := "/library/sections/1/all?type=1&sort=updatedAt:asc,id:asc&updatedAt>=0"; movies.String() != want {
 			t.Errorf("path = %q, want %q", movies.String(), want)
 		}
 	})

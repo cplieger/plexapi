@@ -1048,7 +1048,7 @@ func TestUpdatedSinceFindsUpgradedFile(t *testing.T) {
 	}
 }
 
-// The recording is GET .../all?type=4&sort=updatedAt:asc&updatedAt>=1792200404
+// The recording is GET .../all?type=4&sort=updatedAt:asc,id:asc&updatedAt>=1792200404
 // with a 50-row page against Plex 1.43.4 (testdata/README.md).
 func TestUpdatedSinceRecordedAnswer(t *testing.T) {
 	const since = 1792200404
@@ -1078,7 +1078,7 @@ type updatedRow struct {
 }
 
 // updatedServer serves a section listing as Plex answers
-// sort=updatedAt:asc&updatedAt>=N with paging: rows at or after N, ascending
+// sort=updatedAt:asc,id:asc&updatedAt>=N with paging: rows at or after N, ascending
 // by updatedAt, ties in slice order, totalSize the filtered count. change
 // runs before request n (from 0) and returns the rows that request sees; a
 // positive pageCap sends at most that many rows per page.
@@ -1114,8 +1114,8 @@ func newUpdatedServer(t *testing.T, s *updatedServer, opts ...Option) *Client {
 		since, errSince := strconv.ParseInt(q.Get("updatedAt>"), 10, 64)
 		start, errStart := strconv.Atoi(q.Get("X-Plex-Container-Start"))
 		size, errSize := strconv.Atoi(q.Get("X-Plex-Container-Size"))
-		if errSince != nil || errStart != nil || errSize != nil || q.Get("sort") != "updatedAt:asc" {
-			http.Error(w, "want sort=updatedAt:asc, updatedAt>= and paging", http.StatusBadRequest)
+		if errSince != nil || errStart != nil || errSize != nil || q.Get("sort") != "updatedAt:asc,id:asc" {
+			http.Error(w, "want sort=updatedAt:asc,id:asc, updatedAt>= and paging", http.StatusBadRequest)
 			return
 		}
 		var kept []updatedRow
@@ -1194,9 +1194,9 @@ func TestUpdatedSincePages(t *testing.T) {
 			t.Errorf("keys = %s, want %s", got, want)
 		}
 		wantQueries := []string{
-			"type=4&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-			"type=4&sort=updatedAt:asc&updatedAt>=1002&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
-			"type=4&sort=updatedAt:asc&updatedAt>=1005&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1002&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1005&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
 		}
 		if got := s.recorded(); !slices.Equal(got, wantQueries) {
 			t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1319,9 +1319,9 @@ func TestUpdatedSinceTiesSpanPages(t *testing.T) {
 		t.Errorf("keys %s, errors %v, want %s and none", got, errs, want)
 	}
 	wantQueries := []string{
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
+		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
+		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
 	}
 	if got := s.recorded(); !slices.Equal(got, wantQueries) {
 		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)

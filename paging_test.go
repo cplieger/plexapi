@@ -749,6 +749,35 @@ func TestWalkHistoryPagesOldestFirst(t *testing.T) {
 	}
 }
 
+// TestHistoryWalkSendsNoCompoundSort pins the single sort key the history
+// route takes: a comma-bearing sort answers 400 there while the section route
+// honours one. That measurement is the library owner's capture against Plex
+// Media Server 1.43.7.11114 and is not in this repo's testdata, so the
+// refusal is pinned by a server imitating it rather than by a recording.
+func TestHistoryWalkSendsNoCompoundSort(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("sort"), ",") {
+			http.Error(w, "this route takes one sort key", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, `{"MediaContainer":{"totalSize":1,"size":1,"Metadata":[{"ratingKey":"4","viewedAt":1700000000}]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 1}, nil))
+	if len(keys) != 1 || len(errs) != 0 {
+		t.Fatalf("WalkHistory = %d rows, errors %v, want 1 row and no error", len(keys), errs)
+	}
+	_, updatedErrs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 0, 1, nil))
+	if len(updatedErrs) != 1 {
+		t.Fatalf("UpdatedSince errors = %v, want the route's refusal of its second key", updatedErrs)
+	}
+	se, ok := errors.AsType[*StatusError](updatedErrs[0])
+	if !ok || se.Code != http.StatusBadRequest {
+		t.Errorf("UpdatedSince error = %v (%T), want a 400 *StatusError", updatedErrs[0], updatedErrs[0])
+	}
+}
+
 func TestWalkHistoryYieldsFirstErrorOnce(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		if p.Start == 2 {

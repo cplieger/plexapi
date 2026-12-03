@@ -74,7 +74,9 @@ func SessionsPath() Path { return Path{path: "/status/sessions", kind: callRoute
 func SectionsPath() Path { return Path{path: "/library/sections", kind: callRoute} }
 
 // HistoryPath returns the watch-history endpoint path filtered server-side
-// to entries viewed at or after sinceUnix, newest first. It is
+// to entries viewed at or after sinceUnix, newest first. One sort key, because
+// this route answers 400 to a comma-bearing sort, measured, so history cannot
+// order or page inside a tied viewedAt second (testdata/README.md). It is
 // deliberately a general-cap Path, not a ListPath: an over-cap error here
 // is the tripwire for the malformed-operator failure mode (Plex answering
 // with the FULL unfiltered history).
@@ -111,8 +113,12 @@ func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (Li
 
 // UpdatedSincePath returns a section's listing path filtered server-side to
 // items of metadataType (MetadataTypeMovie or MetadataTypeEpisode) whose
-// updatedAt is at or after sinceUnix, oldest update first. It refuses an
-// invalid section key, any other metadata type and a negative bound.
+// updatedAt is at or after sinceUnix, oldest update first and ties by rating
+// key. It refuses an invalid section key, any other metadata type and a
+// negative bound. Both sort keys are measured honoured on this route and an
+// unknown sort field is a 500, so the sort string is part of the wire contract
+// (testdata/README.md). The filter excludes every row carrying no updatedAt at
+// all, whatever the bound, so only a full section read ever sees such an item.
 func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
@@ -128,7 +134,7 @@ func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (Lis
 
 func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d",
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc,id:asc&updatedAt>=%d",
 			section.String(), metadataType, sinceUnix),
 		kind: callByObject,
 	}
@@ -213,7 +219,8 @@ func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListP
 // HistoryPagePath returns one page of watch history viewed at or after
 // sinceUnix, oldest first, so plays recorded during a walk land after the
 // read position instead of shifting earlier pages. It validates the page.
-// A general-cap Path for the reason given on HistoryPath.
+// A general-cap Path, and a single sort key, for the reasons HistoryPath
+// gives.
 func HistoryPagePath(sinceUnix int64, page Page) (Path, error) {
 	if err := page.validate(); err != nil {
 		return Path{}, err
