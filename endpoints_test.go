@@ -1096,7 +1096,7 @@ func (s *updatedServer) recorded() []string {
 	return slices.Clone(s.queries)
 }
 
-func newUpdatedServer(t *testing.T, s *updatedServer) *Client {
+func newUpdatedServer(t *testing.T, s *updatedServer, opts ...Option) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -1132,7 +1132,7 @@ func newUpdatedServer(t *testing.T, s *updatedServer) *Client {
 		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, len(kept), len(page), updatedRowsJSON(page))
 	}))
 	t.Cleanup(srv.Close)
-	return newTestClient(t, srv, WithMaxAttempts(1))
+	return newTestClient(t, srv, append([]Option{WithMaxAttempts(1)}, opts...)...)
 }
 
 func updatedRowsJSON(rows []updatedRow) string {
@@ -1462,6 +1462,113 @@ func TestUpdatedSinceYieldsAtMostSizePerRequest(t *testing.T) {
 				t.Errorf("items per request = %v, want at most %d each", perRequest, size)
 			}
 		})
+	}
+}
+
+// No recording covers a second holding more rows than the tie limit: the
+// captured sections' tie groups hold single digits of rows, so the tie tests
+// below run against a fake server by necessity.
+func TestUpdatedSinceTieOverflow(t *testing.T) {
+	s := &updatedServer{rows: append(tiedRows(1000, "a", "b", "c"), tiedRows(1001, "d", "e", "f", "g", "h")...)}
+	c := newUpdatedServer(t, s, WithMaxTieRows(3))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
+	if got, want := strings.Join(keys, ","), "a,b,c,d,e,f"; got != want {
+		t.Errorf("keys = %s, want %s (every row read before the limit is yielded)", got, want)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errors = %v, want exactly one", errs)
+	}
+	to, ok := errors.AsType[*TieOverflowError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *TieOverflowError", errs[0], errs[0])
+	}
+	if to.Bound != 1001 || to.Rows != 3 || to.Limit != 3 {
+		t.Errorf("Bound, Rows, Limit = %d, %d, %d, want 1001, 3, 3", to.Bound, to.Rows, to.Limit)
+	}
+	if n := len(s.recorded()); n != 3 {
+		t.Errorf("requests = %d, want 3 (the refused step sends none)", n)
+	}
+}
+
+// A request the walk grew inside a tie outgrows the read cap because of that
+// second, so the answer reaches the caller as the tie error.
+func TestUpdatedSinceTieOverflowOnOverCapAnswer(t *testing.T) {
+	const bodyCap = 400
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		size, err := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Size"))
+		if err != nil {
+			http.Error(w, "want a page size", http.StatusBadRequest)
+			return
+		}
+		tie := updatedRowsJSON(tiedRows(1000, "a", "b"))
+		if size <= 2 {
+			fmt.Fprintf(w, `{"MediaContainer":{"totalSize":9,"size":2,"Metadata":[%s]}}`, tie)
+			return
+		}
+		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":9,"size":2,"librarySectionTitle":%q,"Metadata":[%s]}}`,
+			strings.Repeat("x", bodyCap), tie)
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1), WithMaxListBodyBytes(bodyCap))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
+	if got, want := strings.Join(keys, ","), "a,b"; got != want {
+		t.Errorf("keys = %s, want %s", got, want)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errors = %v, want exactly one", errs)
+	}
+	to, ok := errors.AsType[*TieOverflowError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *TieOverflowError: the request outgrew the cap inside the tie", errs[0], errs[0])
+	}
+	if to.Bound != 1000 || to.Rows != 2 {
+		t.Errorf("Bound, Rows = %d, %d, want 1000 and 2", to.Bound, to.Rows)
+	}
+	if n := requests.Load(); n != 2 {
+		t.Errorf("requests = %d, want 2", n)
+	}
+}
+
+// With no row read at the bound the over-cap class stands: the caller's lever
+// there is the read cap, not a crowded second.
+func TestUpdatedSinceOverCapFirstPageStaysTooLarge(t *testing.T) {
+	const bodyCap = 400
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":9,"size":2,"librarySectionTitle":%q,"Metadata":[%s]}}`,
+			strings.Repeat("x", bodyCap), updatedRowsJSON(tiedRows(1000, "a", "b")))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1), WithMaxListBodyBytes(bodyCap))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
+	if len(keys) != 0 || len(errs) != 1 {
+		t.Fatalf("UpdatedSince = %d keys, errors %v, want no key and one error", len(keys), errs)
+	}
+	if _, ok := errors.AsType[*ResponseTooLargeError](errs[0]); !ok {
+		t.Errorf("error = %v (%T), want *ResponseTooLargeError", errs[0], errs[0])
+	}
+}
+
+// An answer listing rows under no totalSize places none of them in a listing,
+// so the incremental walk reports what it read rather than ending as if the
+// section were out.
+func TestUpdatedSinceMissingTotalIsIncomplete(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"MediaContainer":{"size":2,"Metadata":[%s]}}`, updatedRowsJSON(tiedRows(1000, "a", "b")))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
+	if len(keys) != 0 || len(errs) != 1 {
+		t.Fatalf("UpdatedSince = %d keys, errors %v, want no key and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+	}
+	if iw.Total != nil || iw.Read != 0 {
+		t.Errorf("Total, Read = %v, %d, want nil and 0", iw.Total, iw.Read)
 	}
 }
 
