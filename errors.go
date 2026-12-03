@@ -206,23 +206,51 @@ func (e *ResponseTooLargeError) Error() string {
 	return fmt.Sprintf("plex API %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
 }
 
-// IncompleteWalkError is returned when a read could not place its rows in the
-// listing they came from: the answer that ended it listed rows under no
-// totalSize, or listed no row while a totalSize said more were there. A walk
-// ending with no error read every row its own answers advertised, and any
-// error ends it incomplete. Neither end is a verdict on an item: no listing
-// answer names the server that answered it, so a complete walk is evidence
-// about what that server listed, and absence stays the caller's conclusion
-// from a complete walk plus a pinned server ([Client.Identity]).
-type IncompleteWalkError struct {
+// ReadStop names which answer ended a listing read short of the rows it
+// accounted for, so a consumer matches the fault rather than reading a number.
+type ReadStop int
+
+const (
+	// StopNoTotal is an answer that listed rows under no totalSize: nothing in
+	// it says how many rows the listing holds, so the read cannot place the
+	// rows it did get. IncompleteReadError.Total is 0 under this stop because
+	// the answer named no number, not because it named zero.
+	StopNoTotal ReadStop = iota + 1
+	// StopBelowTotal is an answer that listed no row while its totalSize
+	// advertised more rows than the read had delivered: rows the server itself
+	// counted never arrived.
+	StopBelowTotal
+)
+
+// String names the stop, for a log line or a metric label.
+func (s ReadStop) String() string {
+	switch s {
+	case StopNoTotal:
+		return "answer carried no totalSize"
+	case StopBelowTotal:
+		return "answer listed no row below its totalSize"
+	}
+	return "unknown read stop"
+}
+
+// IncompleteReadError is returned when a listing answer did not deliver the
+// rows it accounted for: Stop names which of the two stops happened, Read is
+// the rows the read handed the caller, and Total the row count the answer
+// advertised (0 under StopNoTotal, which advertised none). A walk ending with
+// no error read every row its answers advertised, and any error ends it
+// incomplete. No end here is a verdict on an item: no listing answer names the
+// server that answered it, so absence stays the caller's conclusion from a
+// complete walk plus a pinned server ([Client.Identity]).
+type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
 	// Path is the server-relative path of the request whose answer ended the
 	// read.
 	Path string
-	// Total is the row count that answer's envelope advertised, nil when it
-	// carried no totalSize.
-	Total *int64
+	// Stop names which answer ended the read.
+	Stop ReadStop
+	// Total is the row count that answer advertised, 0 under StopNoTotal.
+	Total int64
 	// Read is the rows the read handed the caller before it stopped. A
 	// one-shot read ([Client.SectionItemsPage], [Client.CountSectionItems])
 	// hands over none, so it reports 0.
@@ -230,20 +258,25 @@ type IncompleteWalkError struct {
 }
 
 // Error implements the error interface.
-func (e *IncompleteWalkError) Error() string {
-	if e.Total == nil {
+func (e *IncompleteReadError) Error() string {
+	switch e.Stop {
+	case StopNoTotal:
 		return fmt.Sprintf("plex %s %s: Plex's answer listed rows under no totalSize, so they cannot "+
 			"be placed in the listing they came from and the read stopped after %d rows: that reports "+
 			"this read, never that the listing holds nothing more", e.Method, e.Path, e.Read)
+	case StopBelowTotal:
+		return fmt.Sprintf("plex %s %s: Plex answered no row while its envelope advertised %d, so the "+
+			"read stopped after %d rows instead of reading the listing out: that reports this read, "+
+			"never that the rows it did not reach are gone", e.Method, e.Path, e.Total, e.Read)
 	}
-	return fmt.Sprintf("plex %s %s: Plex answered no row while its envelope advertised %d, so the "+
-		"read stopped after %d rows instead of reading the listing out: that reports this read, "+
-		"never that the rows it did not reach are gone", e.Method, e.Path, *e.Total, e.Read)
+	return fmt.Sprintf("plex %s %s: the read stopped after %d rows of %d: %s",
+		e.Method, e.Path, e.Read, e.Total, e.Stop)
 }
 
-// IsIncompleteWalk reports whether err is (or wraps) an *IncompleteWalkError.
-func IsIncompleteWalk(err error) bool {
-	_, ok := errors.AsType[*IncompleteWalkError](err)
+// IsIncompleteRead reports whether err is (or wraps) an *IncompleteReadError,
+// whichever stop it names.
+func IsIncompleteRead(err error) bool {
+	_, ok := errors.AsType[*IncompleteReadError](err)
 	return ok
 }
 
@@ -251,9 +284,10 @@ func IsIncompleteWalk(err error) bool {
 // have to ask for more rows than the tie limit ([WithMaxTieRows]) because that
 // many items share one updatedAt second. The walk reads such a second whole,
 // since stepping into it by offset can skip a row that leaves the second
-// mid-walk, so the limit is where it gives up rather than grow further; the
-// rows before the second were yielded and stand. Read the section out with
-// [Client.WalkSectionItems] to get past it (docs/walks.md).
+// mid-walk, so the limit is where it stops growing the request; the rows it
+// yielded before that second stand. To get past it, read the section out with
+// [Client.WalkSectionItems], which costs one request per page over the whole
+// section and returns every row rather than the changed ones.
 type TieOverflowError struct {
 	// Method is the request method.
 	Method string

@@ -365,15 +365,12 @@ func TestWalkSectionItemsZeroRowPage(t *testing.T) {
 		if len(keys) != 3 || len(errs) != 1 {
 			t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
 		}
-		iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
 		if !ok {
-			t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 		}
-		if iw.Total == nil {
-			t.Fatalf("Total = nil, want the 10 rows the envelope advertised")
-		}
-		if *iw.Total != 10 || iw.Read != 3 {
-			t.Errorf("Total, Read = %d, %d, want 10 and 3", *iw.Total, iw.Read)
+		if iw.Stop != StopBelowTotal || iw.Total != 10 || iw.Read != 3 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 10 and 3", iw.Stop, iw.Total, iw.Read, StopBelowTotal)
 		}
 		if !strings.Contains(iw.Path, "X-Plex-Container-Start=3") {
 			t.Errorf("Path = %q, want the zero-row page's own request", iw.Path)
@@ -392,15 +389,15 @@ func TestWalkSectionItemsMissingTotalIsIncomplete(t *testing.T) {
 	if len(keys) != 3 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
 	}
-	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
 	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 	}
-	if !IsIncompleteWalk(errs[0]) {
-		t.Error("IsIncompleteWalk = false, want true")
+	if !IsIncompleteRead(errs[0]) {
+		t.Error("IsIncompleteRead = false, want true")
 	}
-	if iw.Total != nil || iw.Read != 3 {
-		t.Errorf("Total, Read = %v, %d, want nil and 3", iw.Total, iw.Read)
+	if iw.Stop != StopNoTotal || iw.Total != 0 || iw.Read != 3 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 3", iw.Stop, iw.Total, iw.Read, StopNoTotal)
 	}
 	if n := len(ps.recorded()); n != 1 {
 		t.Errorf("requests = %d, want 1 (no page after an answer it cannot place)", n)
@@ -547,15 +544,12 @@ func TestWalkSectionItemsPageLimitAtMaxTotal(t *testing.T) {
 	if len(keys) != 1 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems(totalSize MaxInt64, size 1) = %d keys, errors %v, want 1 key and one error", len(keys), errs)
 	}
-	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
 	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 	}
-	if iw.Total == nil {
-		t.Fatalf("Total = nil, want the advertised MaxInt64")
-	}
-	if *iw.Total != math.MaxInt64 || iw.Read != 1 {
-		t.Errorf("Total, Read = %d, %d, want %d and 1", *iw.Total, iw.Read, int64(math.MaxInt64))
+	if iw.Stop != StopBelowTotal || iw.Total != math.MaxInt64 || iw.Read != 1 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, %d and 1", iw.Stop, iw.Total, iw.Read, StopBelowTotal, int64(math.MaxInt64))
 	}
 	if n := len(ps.recorded()); n != 2 {
 		t.Errorf("requests = %d, want 2 (the budget saturates instead of wrapping)", n)
@@ -582,12 +576,12 @@ func TestWalkHistoryMissingTotalIsIncomplete(t *testing.T) {
 	if len(keys) != 2 || len(errs) != 1 {
 		t.Fatalf("WalkHistory = %d rows, errors %v, want 2 rows and one error", len(keys), errs)
 	}
-	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
 	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 	}
-	if iw.Total != nil || iw.Read != 2 {
-		t.Errorf("Total, Read = %v, %d, want nil and 2", iw.Total, iw.Read)
+	if iw.Stop != StopNoTotal || iw.Total != 0 || iw.Read != 2 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 2", iw.Stop, iw.Total, iw.Read, StopNoTotal)
 	}
 	if !strings.Contains(iw.Path, "/status/sessions/history/all") {
 		t.Errorf("Path = %q, want the history request", iw.Path)
@@ -608,15 +602,12 @@ func TestWalkHistoryEmptyPageBeforeTotalIsIncomplete(t *testing.T) {
 	if len(keys) != 2 || len(errs) != 1 {
 		t.Fatalf("WalkHistory = %d rows, errors %v, want 2 rows and one error", len(keys), errs)
 	}
-	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
 	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 	}
-	if iw.Total == nil {
-		t.Fatalf("Total = nil, want the 6 rows the envelope advertised")
-	}
-	if *iw.Total != 6 || iw.Read != 2 {
-		t.Errorf("Total, Read = %d, %d, want 6 and 2", *iw.Total, iw.Read)
+	if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 2 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 2", iw.Stop, iw.Total, iw.Read, StopBelowTotal)
 	}
 	if n := len(ps.recorded()); n != 2 {
 		t.Errorf("requests = %d, want 2 (none after the zero-row page)", n)

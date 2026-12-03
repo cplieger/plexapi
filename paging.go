@@ -11,7 +11,7 @@ import (
 
 // listedPage is one answered page of a walk: its rows, the row count its
 // envelope advertised (nil when it carried no totalSize) and the request path
-// that got it, which names the answer in an *IncompleteWalkError. A fetch that
+// that got it, which names the answer in an *IncompleteReadError. A fetch that
 // fails still carries the path of the request it sent.
 type listedPage[T any] struct {
 	path  string
@@ -24,7 +24,7 @@ type listedPage[T any] struct {
 // total or at a zero-row page the total does not contradict. A first page
 // holding more rows than asked ends it too: complete when it covers the total,
 // on an error otherwise. An answer listing rows under no totalSize, or no row
-// before the total it advertises, ends it on *IncompleteWalkError; a failed
+// before the total it advertises, ends it on *IncompleteReadError; a failed
 // request or wait, an out-of-window page and the growth bound (rowLimit) end
 // it plainly. The first error ends the walk. A non-nil wait runs before each
 // request.
@@ -108,7 +108,7 @@ func (p *pager) advance(n int, total *int64) (bool, error) {
 		if n == 0 {
 			return true, nil
 		}
-		return true, p.incomplete(nil, p.read+int64(n))
+		return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopNoTotal, Read: p.read + int64(n)}
 	}
 	if p.pages == 0 {
 		if n > p.next.Size {
@@ -126,15 +126,11 @@ func (p *pager) advance(n int, total *int64) (bool, error) {
 	case int64(end) >= *total:
 		return true, nil
 	case n == 0:
-		return true, p.incomplete(total, p.read)
+		return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopBelowTotal, Total: *total, Read: p.read}
 	case p.read >= p.maxRows:
 		return true, fmt.Errorf("plexapi: listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, *total)
 	}
 	return false, nil
-}
-
-func (p *pager) incomplete(total *int64, read int64) *IncompleteWalkError {
-	return &IncompleteWalkError{Method: http.MethodGet, Path: p.path, Total: total, Read: read}
 }
 
 // rowLimit ends a walk whose total keeps growing: total + size rows read,
@@ -240,7 +236,7 @@ func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 		if n == 0 {
 			return nil
 		}
-		return w.incomplete(nil)
+		return &IncompleteReadError{Method: http.MethodGet, Path: w.path, Stop: StopNoTotal, Read: w.read}
 	}
 	switch {
 	case n > want:
@@ -248,7 +244,7 @@ func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 	case int64(n) > *total:
 		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, *total)
 	case n == 0 && *total > 0:
-		return w.incomplete(total)
+		return &IncompleteReadError{Method: http.MethodGet, Path: w.path, Stop: StopBelowTotal, Total: *total, Read: w.read}
 	}
 	keys := make(map[string]struct{}, n)
 	prev := w.bound
@@ -295,10 +291,6 @@ func (w *updatedWalk) tieOverflow() *TieOverflowError {
 		Rows:   int64(len(w.seen)),
 		Limit:  w.limit,
 	}
-}
-
-func (w *updatedWalk) incomplete(total *int64) *IncompleteWalkError {
-	return &IncompleteWalkError{Method: http.MethodGet, Path: w.path, Total: total, Read: w.read}
 }
 
 func (w *updatedWalk) take(rows []Item) (used int, fresh []Item) {

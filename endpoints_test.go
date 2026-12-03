@@ -404,12 +404,12 @@ func TestSectionItemsPageMissingTotal(t *testing.T) {
 		"/library/sections/2/all": `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7","title":"Movie"}]}}`,
 	})
 	items, total, err := newTestClient(t, srv).SectionItemsPage(t.Context(), "2", 0, Page{Size: 1})
-	iw, ok := errors.AsType[*IncompleteWalkError](err)
+	iw, ok := errors.AsType[*IncompleteReadError](err)
 	if !ok {
-		t.Fatalf("err = %v (%T), want *IncompleteWalkError", err, err)
+		t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
 	}
-	if iw.Total != nil {
-		t.Errorf("Total = %v, want nil: the answer advertised none", iw.Total)
+	if iw.Stop != StopNoTotal || iw.Total != 0 {
+		t.Errorf("Stop, Total = %v, %d, want %v and 0: the answer advertised none", iw.Stop, iw.Total, StopNoTotal)
 	}
 	if len(items) != 0 || total != 0 {
 		t.Errorf("SectionItemsPage = %d items, total %d with an error, want no row and 0", len(items), total)
@@ -454,8 +454,8 @@ func TestCountSectionItems(t *testing.T) {
 			"/library/sections/4/all": `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7"}]}}`,
 		})
 		got, err := newTestClient(t, srv3).CountSectionItems(t.Context(), "4", 4)
-		if !IsIncompleteWalk(err) {
-			t.Fatalf("err = %v (%T), want *IncompleteWalkError", err, err)
+		if !IsIncompleteRead(err) {
+			t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
 		}
 		if got != 0 {
 			t.Errorf("count = %d with an error, want 0", got)
@@ -1563,12 +1563,12 @@ func TestUpdatedSinceMissingTotalIsIncomplete(t *testing.T) {
 	if len(keys) != 0 || len(errs) != 1 {
 		t.Fatalf("UpdatedSince = %d keys, errors %v, want no key and one error", len(keys), errs)
 	}
-	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
 	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 	}
-	if iw.Total != nil || iw.Read != 0 {
-		t.Errorf("Total, Read = %v, %d, want nil and 0", iw.Total, iw.Read)
+	if iw.Stop != StopNoTotal || iw.Total != 0 || iw.Read != 0 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", iw.Stop, iw.Total, iw.Read, StopNoTotal)
 	}
 }
 
@@ -1624,8 +1624,8 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 			if got := strings.Join(keys, ","); got != tt.keys || len(errs) != 1 || !strings.Contains(errs[0].Error(), tt.want) {
 				t.Errorf("keys %q, errors %v, want keys %q and one error naming %q", got, errs, tt.keys, tt.want)
 			}
-			if tt.incomplete && (len(errs) != 1 || !IsIncompleteWalk(errs[0])) {
-				t.Errorf("errors %v, want one *IncompleteWalkError: the answer ended the walk short of its own total", errs)
+			if tt.incomplete && (len(errs) != 1 || !IsIncompleteRead(errs[0])) {
+				t.Errorf("errors %v, want one *IncompleteReadError: the answer ended the walk short of its own total", errs)
 			}
 			if n := int(requests.Load()); n != len(tt.answers) {
 				t.Errorf("requests = %d, want %d", n, len(tt.answers))

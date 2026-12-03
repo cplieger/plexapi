@@ -38,7 +38,7 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 // SectionItemsPage returns one page of a section listing (see
 // SectionItemsPagePath) and the section's totalSize. An answer listing rows
 // under no totalSize cannot place them in their listing and is
-// *IncompleteWalkError; one listing no row under none is the empty answer a
+// *IncompleteReadError; one listing no row under none is the empty answer a
 // server holding nothing writes, no rows of 0. It decodes under the list cap.
 func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metadataType int, page Page) ([]Item, int64, error) {
 	path, err := SectionItemsPagePath(section, metadataType, page)
@@ -52,7 +52,7 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 	case total != nil:
 		return items, *total, nil
 	case len(items) > 0:
-		return nil, 0, &IncompleteWalkError{Method: http.MethodGet, Path: path.String()}
+		return nil, 0, &IncompleteReadError{Method: http.MethodGet, Path: path.String(), Stop: StopNoTotal}
 	}
 	return items, 0, nil
 }
@@ -71,8 +71,8 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, *int64, e
 // WalkSectionItems pages through a section listing from page.Start, page.Size
 // items per request with one request in flight; metadataType filters as in
 // SectionItemsPagePath. An end with no error read out every row the answers
-// advertised; *IncompleteWalkError ends a walk whose answer carried no
-// totalSize or no row before the total it advertised, and a plain error one
+// advertised; *IncompleteReadError ends a walk whose answer listed rows under
+// no totalSize or no row below the total it advertised, and a plain error one
 // whose request or wait failed, whose answer contradicted the paging asked
 // for, or whose listing still grew page.Size rows past the first totalSize.
 // An item added or removed mid-walk can be skipped or read twice.
@@ -105,8 +105,8 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 // request, calling a non-nil wait before each. Each request reads from the
 // first item updated at or after the newest updatedAt yielded, so an item
 // changing mid-walk never hides an unread one; an updated one comes again.
-// Errors end the walk: *IncompleteWalkError for an answer carrying no
-// totalSize or no row before the total it advertises, *TieOverflowError past
+// Errors end the walk: *IncompleteReadError for an answer listing rows under
+// no totalSize or no row below the total it advertises, *TieOverflowError past
 // [WithMaxTieRows] rows in one second, a plain one otherwise (docs/walks.md).
 func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int, wait func(context.Context) error) iter.Seq2[Item, error] {
 	if _, err := UpdatedSincePath(section, metadataType, sinceUnix); err != nil {
@@ -263,7 +263,7 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	case resp.MediaContainer.TotalSize != nil:
 		return *resp.MediaContainer.TotalSize, nil
 	case len(resp.MediaContainer.Metadata) > 0:
-		return 0, &IncompleteWalkError{Method: http.MethodGet, Path: count.path}
+		return 0, &IncompleteReadError{Method: http.MethodGet, Path: count.path, Stop: StopNoTotal}
 	}
 	return 0, nil
 }

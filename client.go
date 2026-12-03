@@ -25,11 +25,13 @@ const DefaultMaxBodyBytes = 10 << 20
 const DefaultMaxListBodyBytes = 40 << 20
 
 // DefaultMaxTieRows caps how many items sharing one updatedAt second an
-// [Client.UpdatedSince] walk reads before it ends on *TieOverflowError
-// (5000). It is a bound, not a measurement: the captured sections' tie groups
-// hold single digits of rows (testdata/README.md), and a second holding
-// thousands is a bulk edit a full listing read handles better than a request
-// that keeps growing.
+// [Client.UpdatedSince] walk reads before it ends on *TieOverflowError. It is
+// derived from the captured answers (testdata/README.md): the largest tie in
+// them is 8 rows and the largest captured section holds 4461 items, so 5000
+// still reads a bulk edit that stamps a whole section into one second, and at
+// those rows' 3.4 KB each the answer stays inside DefaultMaxListBodyBytes. A
+// library larger than that raises it with [WithMaxTieRows] or reads the
+// section out, which is what the error says to do.
 const DefaultMaxTieRows = 5000
 
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2
