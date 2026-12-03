@@ -1,6 +1,6 @@
 # Walking a large listing
 
-This page covers the calls that read a listing too large for one answer, for developers who page through a section or read what changed in it. `WalkSectionItems` and `WalkHistory` page by offset. `UpdatedSince` reads the items changed since a time. Each returns an iterator that yields one row at a time, or one error that ends the walk.
+This page covers the calls that read a listing too large for one answer, for developers who page through a section or read what changed in it. `WalkSectionItems` and `WalkHistory` page by offset. `UpdatedSince` reads the items changed since a time. Each returns an iterator that yields one row at a time, or one error that ends the walk. `SectionItems` and `RecentlyAdded` page the same way behind a slice, and the rule below covers them too.
 
 ## Did the walk read everything
 
