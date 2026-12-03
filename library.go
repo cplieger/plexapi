@@ -61,8 +61,8 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 
 func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, *int64, error) {
 	var resp MC[struct {
-		Metadata  []Item `json:"Metadata"`
 		TotalSize *int64 `json:"totalSize"`
+		Metadata  []Item `json:"Metadata"`
 	}]
 	if err := fetchList(ctx, c, path, &resp); err != nil {
 		return nil, nil, err
@@ -255,8 +255,8 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	count := Path{path: listing.path + "?" + q.Encode(), kind: listing.kind}
 
 	var resp MC[struct {
-		Metadata  []struct{} `json:"Metadata"`
 		TotalSize *int64     `json:"totalSize"`
+		Metadata  []struct{} `json:"Metadata"`
 	}]
 	if err := fetchPath(ctx, c, count, &resp); err != nil {
 		return 0, err

@@ -26,8 +26,7 @@ type listedPage[T any] struct {
 // on an error otherwise. An answer listing rows under no totalSize, or no row
 // before the total it advertises, ends it on *IncompleteReadError; a failed
 // request or wait, an out-of-window page and the growth bound (rowLimit) end
-// it plainly. The first error ends the walk. A non-nil wait runs before each
-// request.
+// it plainly. A non-nil wait runs before each request.
 func walkPages[T any](ctx context.Context, page Page, wait func(context.Context) error, fetch func(ctx context.Context, page Page) (listedPage[T], error)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		if err := page.validate(); err != nil {

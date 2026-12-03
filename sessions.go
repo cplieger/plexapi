@@ -26,8 +26,8 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wait func(context.Context) error) iter.Seq2[HistoryEntry, error] {
 	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
 		var resp MC[struct {
-			Metadata  []historyRow `json:"Metadata"`
 			TotalSize *int64       `json:"totalSize"`
+			Metadata  []historyRow `json:"Metadata"`
 		}]
 		path := historyPagePath(sinceUnix, p) // walkPages validated the page
 		if err := fetchPath(ctx, c, path, &resp); err != nil {
