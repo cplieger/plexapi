@@ -77,12 +77,43 @@ func TestSectionItems(t *testing.T) {
 	if len(got) != 1 || got[0].RatingKey != "100" || len(got[0].GUIDs) != 2 {
 		t.Errorf("SectionItems = %+v", got)
 	}
-	if (*seen)[0] != "GET /library/sections/2/all" {
+	if (*seen)[0] != "GET /library/sections/2/all?includeGuids=1" {
 		t.Errorf("request = %q", (*seen)[0])
 	}
 	// Invalid section key must be rejected before any request.
 	if _, err := newTestClient(t, srv).SectionItems(t.Context(), "2; DROP"); err == nil {
 		t.Error("non-numeric section key accepted")
+	}
+
+	t.Run("the recorded row's external GUIDs decode", func(t *testing.T) {
+		items, err := newTestClient(t, recordedServer(t, "movie-two-sidecars.json")).SectionItems(t.Context(), "2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 {
+			t.Fatalf("items = %d, want the one recorded row", len(items))
+		}
+		var ids []string
+		for _, g := range items[0].GUIDs {
+			ids = append(ids, g.ID)
+		}
+		if want := []string{"imdb://tt0062622", "tmdb://62", "tvdb://242"}; !slices.Equal(ids, want) {
+			t.Errorf("GUIDs = %q, want %q", ids, want)
+		}
+	})
+}
+
+// No capture covers includeGuids=1 on a section page, since the recorded
+// listings predate the query, so the request is pinned against a fake server
+// and the row shape it asks for against the by-key recording above.
+func TestSectionItemsPageAsksForGuids(t *testing.T) {
+	c, ps := newPageServer(t, listing(6))
+	if _, _, err := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Start: 4, Size: 2}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"X-Plex-Container-Size=2&X-Plex-Container-Start=4&includeGuids=1&type=4"}
+	if got := ps.recorded(); !slices.Equal(got, want) {
+		t.Errorf("RawQuery = %q, want %q", got, want)
 	}
 }
 

@@ -79,14 +79,14 @@ func TestPathBuilders(t *testing.T) {
 				p, err := SectionItemsPagePath("2", 4, Page{Start: 500, Size: 250})
 				return p.String(), err
 			},
-			want: "/library/sections/2/all?X-Plex-Container-Size=250&X-Plex-Container-Start=500&type=4",
+			want: "/library/sections/2/all?X-Plex-Container-Size=250&X-Plex-Container-Start=500&includeGuids=1&type=4",
 		},
 		{
 			name: "section items page unfiltered", build: func() (string, error) {
 				p, err := SectionItemsPagePath("2", 0, Page{Size: 500})
 				return p.String(), err
 			},
-			want: "/library/sections/2/all?X-Plex-Container-Size=500&X-Plex-Container-Start=0",
+			want: "/library/sections/2/all?X-Plex-Container-Size=500&X-Plex-Container-Start=0&includeGuids=1",
 		},
 		{
 			name: "section items page invalid key", build: func() (string, error) {

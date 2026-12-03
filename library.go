@@ -32,6 +32,8 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 	if err != nil {
 		return nil, err
 	}
+	// SectionItemsPagePath owns why a listing read asks for the GUIDs.
+	path.path += "?includeGuids=1"
 	return c.FetchMetadataList[Item](ctx, path)
 }
 

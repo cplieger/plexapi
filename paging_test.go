@@ -104,9 +104,9 @@ func TestWalkSectionItemsPagesInOrder(t *testing.T) {
 		t.Errorf("WalkSectionItems keys = %s, want %s", got, want)
 	}
 	wantQueries := []string{
-		"X-Plex-Container-Size=3&X-Plex-Container-Start=0&type=4",
-		"X-Plex-Container-Size=3&X-Plex-Container-Start=3&type=4",
-		"X-Plex-Container-Size=3&X-Plex-Container-Start=6&type=4",
+		"X-Plex-Container-Size=3&X-Plex-Container-Start=0&includeGuids=1&type=4",
+		"X-Plex-Container-Size=3&X-Plex-Container-Start=3&includeGuids=1&type=4",
+		"X-Plex-Container-Size=3&X-Plex-Container-Start=6&includeGuids=1&type=4",
 	}
 	if got := ps.recorded(); strings.Join(got, "|") != strings.Join(wantQueries, "|") {
 		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -122,7 +122,7 @@ func TestWalkMovieSectionType(t *testing.T) {
 	if got, want := strings.Join(keys, ","), "0,1"; got != want {
 		t.Errorf("WalkSectionItems keys = %s, want %s", got, want)
 	}
-	if got, want := ps.recorded(), []string{"X-Plex-Container-Size=5&X-Plex-Container-Start=0&type=1"}; !slices.Equal(got, want) {
+	if got, want := ps.recorded(), []string{"X-Plex-Container-Size=5&X-Plex-Container-Start=0&includeGuids=1&type=1"}; !slices.Equal(got, want) {
 		t.Errorf("RawQuery per page = %q, want %q", got, want)
 	}
 }
@@ -708,8 +708,8 @@ func TestWalkSectionItemsStartsAtPageStart(t *testing.T) {
 		t.Errorf("WalkSectionItems(Start 3) keys = %s, want %s", got, want)
 	}
 	wantQueries := []string{
-		"X-Plex-Container-Size=2&X-Plex-Container-Start=3",
-		"X-Plex-Container-Size=2&X-Plex-Container-Start=5",
+		"X-Plex-Container-Size=2&X-Plex-Container-Start=3&includeGuids=1",
+		"X-Plex-Container-Size=2&X-Plex-Container-Start=5&includeGuids=1",
 	}
 	if got := ps.recorded(); strings.Join(got, "|") != strings.Join(wantQueries, "|") {
 		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)

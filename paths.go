@@ -197,7 +197,9 @@ func (p Page) validate() error {
 
 // SectionItemsPagePath returns one page of a section listing; metadataType
 // > 0 adds a ?type= filter (0 is unfiltered). It validates the section key
-// and the page.
+// and the page. It asks for each row's external GUIDs, which a section
+// listing otherwise omits, because the walk reading these pages is what an
+// index matches against those identifiers.
 func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListPath, error) {
 	path, err := SectionItemsPath(section)
 	if err != nil {
@@ -206,7 +208,7 @@ func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListP
 	if err := page.validate(); err != nil {
 		return ListPath{}, err
 	}
-	q := url.Values{}
+	q := url.Values{"includeGuids": {"1"}}
 	if metadataType > 0 {
 		q.Set("type", strconv.Itoa(metadataType))
 	}
