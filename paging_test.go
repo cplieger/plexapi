@@ -404,6 +404,55 @@ func TestWalkSectionItemsMissingTotalIsIncomplete(t *testing.T) {
 	}
 }
 
+// A page listing no row and carrying no totalSize ends a walk complete only
+// where no answer of that walk counted rows it has not read.
+func TestWalkSectionItemsTotallessEmptyPageAfterATotal(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		if p.Start >= 3 {
+			return pageReply{noTotal: true}
+		}
+		return pageReply{keys: window(p, 6), total: 6}
+	})
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	if len(keys) != 3 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 3 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 3: the first page counted 6",
+			iw.Stop, iw.Total, iw.Read, StopBelowTotal)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2 (none after the bare envelope)", n)
+	}
+}
+
+func TestWalkHistoryTotallessEmptyPageAfterATotal(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		if p.Start >= 2 {
+			return pageReply{noTotal: true}
+		}
+		return pageReply{keys: window(p, 6), total: 6}
+	})
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	if len(keys) != 2 || len(errs) != 1 {
+		t.Fatalf("WalkHistory = %d rows, errors %v, want 2 rows and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 2 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 2", iw.Stop, iw.Total, iw.Read, StopBelowTotal)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2 (none after the bare envelope)", n)
+	}
+}
+
 func TestWalkSectionItemsYieldsFirstErrorOnce(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		if p.Start == 6 {

@@ -24,8 +24,8 @@ const DefaultMaxBodyBytes = 10 << 20
 // DefaultMaxListBodyBytes caps full section listings (40 MB).
 const DefaultMaxListBodyBytes = 40 << 20
 
-// DefaultMaxTieRows caps how many items sharing one updatedAt second an
-// [Client.UpdatedSince] walk reads before it ends on *TieOverflowError. It is
+// DefaultMaxTieRows is the tie limit: an updatedAt second holding more items
+// than this ends an [Client.UpdatedSince] walk on *TieOverflowError. It is
 // derived from the captured answers (testdata/README.md): the largest tie in
 // them is 8 rows and the largest captured section holds 4461 items, so 5000
 // still reads a bulk edit that stamps a whole section into one second, and at
@@ -147,9 +147,9 @@ func WithMaxListBodyBytes(n int64) Option {
 	}
 }
 
-// WithMaxTieRows sets how many items sharing one updatedAt second an
-// [Client.UpdatedSince] walk reads before it ends on *TieOverflowError
-// (default DefaultMaxTieRows). Non-positive values are ignored.
+// WithMaxTieRows sets the tie limit: an updatedAt second holding more items
+// than n ends an [Client.UpdatedSince] walk on *TieOverflowError (default
+// DefaultMaxTieRows). Non-positive values are ignored.
 func WithMaxTieRows(n int64) Option {
 	return func(o *options) {
 		if n > 0 {

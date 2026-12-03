@@ -21,12 +21,12 @@ type listedPage[T any] struct {
 
 // walkPages yields every row of an offset-paged listing from page.Start,
 // page.Size rows per request, one in flight, ending complete at the advertised
-// total or at a zero-row page the total does not contradict. A first page
-// holding more rows than asked ends it too: complete when it covers the total,
-// on an error otherwise. An answer listing rows under no totalSize, or no row
-// before the total it advertises, ends it on *IncompleteReadError; a failed
-// request or wait, an out-of-window page and the growth bound (rowLimit) end
-// it plainly. A non-nil wait runs before each request.
+// total or at a zero-row page no total the walk has read contradicts. A first
+// page holding more rows than asked ends it too: complete when it covers the
+// total, on an error otherwise. An answer listing rows under no totalSize, or
+// no row below a total the walk has read, ends it on *IncompleteReadError; a
+// failed request or wait, an out-of-window page and the growth bound
+// (rowLimit) end it plainly. A non-nil wait runs before each request.
 func walkPages[T any](ctx context.Context, page Page, wait func(context.Context) error, fetch func(ctx context.Context, page Page) (listedPage[T], error)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		if err := page.validate(); err != nil {
@@ -76,6 +76,12 @@ type pager struct {
 	path                 string
 	next                 Page
 	pages, read, maxRows int64
+	// lastTotal is the row count the walk's most recent answer carrying a
+	// totalSize advertised, and sawTotal whether any answer carried one. An
+	// answer that carries none is read against them, so a walk cannot end
+	// complete below a count one of its own answers stated.
+	lastTotal int64
+	sawTotal  bool
 }
 
 // offsetIgnored reports a page from a nonzero offset that holds more rows than
@@ -102,13 +108,19 @@ func (p *pager) advance(n int, total *int64) (bool, error) {
 	}
 	end := p.next.Start + n
 	if total == nil {
-		// An envelope listing no row lists nothing; rows under no totalSize
-		// cannot be placed in it, so the walk cannot say it read them all.
-		if n == 0 {
-			return true, nil
+		// Rows under no totalSize cannot be placed in the listing they came
+		// from, so the walk cannot say it read them all.
+		if n > 0 {
+			return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopNoTotal, Read: p.read + int64(n)}
 		}
-		return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopNoTotal, Read: p.read + int64(n)}
+		// An envelope listing no row lists nothing, which ends the walk unless
+		// one of its own earlier answers counted rows it has not read.
+		if p.sawTotal && p.read < p.lastTotal {
+			return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopBelowTotal, Total: p.lastTotal, Read: p.read}
+		}
+		return true, nil
 	}
+	p.lastTotal, p.sawTotal = *total, true
 	if p.pages == 0 {
 		if n > p.next.Size {
 			if int64(end) < *total {
@@ -148,8 +160,8 @@ func rowLimit(total int64, size int) int64 {
 // for size new rows and yielding at most size of them. It never skips by
 // offset: a row is new unless it sits at the bound with a key already yielded
 // there, so a row that moves, goes or arrives mid-walk cannot hide an unread
-// one. tieLimit caps the rows read at one bound, since each of them grows the
-// next request; past it the walk ends on *TieOverflowError.
+// one. tieLimit caps the rows one bound may hold, since each of them grows the
+// next request; a bound holding more ends the walk on *TieOverflowError.
 func walkUpdated(ctx context.Context, sinceUnix int64, size int, tieLimit int64, wait func(context.Context) error, fetch func(ctx context.Context, since int64, size int) (listedPage[Item], error)) iter.Seq2[Item, error] {
 	return func(yield func(Item, error) bool) {
 		if size <= 0 {
@@ -185,8 +197,8 @@ func (w *updatedWalk) want() int {
 }
 
 func (w *updatedWalk) step(ctx context.Context, wait func(context.Context) error, fetch func(ctx context.Context, since int64, size int) (listedPage[Item], error), yield func(Item, error) bool) bool {
-	if int64(len(w.seen)) >= w.limit {
-		yield(Item{}, w.tieOverflow())
+	if int64(len(w.seen)) > w.limit {
+		yield(Item{}, w.tieOverflow(nil))
 		return false
 	}
 	if wait != nil {
@@ -208,8 +220,8 @@ func (w *updatedWalk) step(ctx context.Context, wait func(context.Context) error
 		return false
 	}
 	if got.total == nil {
-		// check refused an answer listing rows under no totalSize, so this
-		// one lists nothing: the listing holds no row past the bound.
+		// check admits one totalless answer, the walk's first listing no row:
+		// this server lists nothing at or after the bound.
 		return false
 	}
 	total := *got.total
@@ -232,7 +244,10 @@ func (w *updatedWalk) step(ctx context.Context, wait func(context.Context) error
 func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 	n := len(rows)
 	if total == nil {
-		if n == 0 {
+		// Only the walk's own first answer can list no row under no totalSize
+		// and mean it: later ones carry updatedAt>= a bound a yielded row set,
+		// so that row is itself at or after the bound.
+		if n == 0 && !w.started {
 			return nil
 		}
 		return &IncompleteReadError{Method: http.MethodGet, Path: w.path, Stop: StopNoTotal, Read: w.read}
@@ -279,16 +294,19 @@ func (w *updatedWalk) inTie(err error) error {
 	if _, ok := errors.AsType[*ResponseTooLargeError](err); !ok {
 		return err
 	}
-	return w.tieOverflow()
+	return w.tieOverflow(err)
 }
 
-func (w *updatedWalk) tieOverflow() *TieOverflowError {
+// tieOverflow builds the tie error, carrying cause when an answer the read cap
+// refused is what stopped the walk rather than the row limit itself.
+func (w *updatedWalk) tieOverflow(cause error) *TieOverflowError {
 	return &TieOverflowError{
 		Method: http.MethodGet,
 		Path:   w.path,
 		Bound:  w.bound,
 		Rows:   int64(len(w.seen)),
 		Limit:  w.limit,
+		Cause:  cause,
 	}
 }
 

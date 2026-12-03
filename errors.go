@@ -216,9 +216,10 @@ const (
 	// rows it did get. IncompleteReadError.Total is 0 under this stop because
 	// the answer named no number, not because it named zero.
 	StopNoTotal ReadStop = iota + 1
-	// StopBelowTotal is an answer that listed no row while its totalSize
-	// advertised more rows than the read had delivered: rows the server itself
-	// counted never arrived.
+	// StopBelowTotal is an answer that listed no row while a totalSize the
+	// read had already seen, that answer's own or an earlier one's, advertised
+	// more rows than it had delivered: rows the server itself counted never
+	// arrived.
 	StopBelowTotal
 )
 
@@ -249,7 +250,9 @@ type IncompleteReadError struct {
 	Path string
 	// Stop names which answer ended the read.
 	Stop ReadStop
-	// Total is the row count that answer advertised, 0 under StopNoTotal.
+	// Total is the row count the read had been told to expect, 0 under
+	// StopNoTotal. Under StopBelowTotal it is the most recent totalSize the
+	// read saw, which a rowless answer carrying none of its own contradicts.
 	Total int64
 	// Read is the rows the read handed the caller before it stopped. A
 	// one-shot read ([Client.SectionItemsPage], [Client.CountSectionItems])
@@ -280,15 +283,18 @@ func IsIncompleteRead(err error) bool {
 	return ok
 }
 
-// TieOverflowError ends an [Client.UpdatedSince] walk whose next request would
-// have to ask for more rows than the tie limit ([WithMaxTieRows]) because that
-// many items share one updatedAt second. The walk reads such a second whole,
-// since stepping into it by offset can skip a row that leaves the second
-// mid-walk, so the limit is where it stops growing the request; the rows it
-// yielded before that second stand. To get past it, read the section out with
-// [Client.WalkSectionItems], which costs one request per page over the whole
-// section and returns every row rather than the changed ones.
+// TieOverflowError ends an [Client.UpdatedSince] walk at an updatedAt second
+// holding more rows than the tie limit ([WithMaxTieRows]) allows, or at an
+// answer the read cap refused inside such a second, which Cause then carries.
+// The walk reads a second whole, since stepping into it by offset can skip a
+// row that leaves the second mid-walk, so the limit is where it stops growing
+// the request; the rows it yielded before that second stand. To get past it,
+// read the section out with [Client.WalkSectionItems], or raise the cap with
+// [WithMaxListBodyBytes] where Cause is set (docs/walks.md).
 type TieOverflowError struct {
+	// Cause is the read-cap error that stopped the walk inside the tie, nil
+	// when the row limit stopped it.
+	Cause error
 	// Method is the request method.
 	Method string
 	// Path is the server-relative path of the last request the walk sent.
@@ -303,7 +309,17 @@ type TieOverflowError struct {
 
 // Error implements the error interface.
 func (e *TieOverflowError) Error() string {
-	return fmt.Sprintf("plex %s %s: more than %d items share updatedAt %d (%d read there), so this "+
-		"incremental walk cannot reach the rest of that second: read the section out instead",
-		e.Method, e.Path, e.Limit, e.Bound, e.Rows)
+	if e.Cause != nil {
+		return fmt.Sprintf("plex %s %s: the %d items already read at updatedAt %d grew this request until "+
+			"Plex's answer passed the read cap, so this incremental walk cannot reach the rest of that "+
+			"second: raise the cap (WithMaxListBodyBytes) or read the section out instead: %v",
+			e.Method, e.Path, e.Rows, e.Bound, e.Cause)
+	}
+	return fmt.Sprintf("plex %s %s: at least %d items share updatedAt %d, past the %d-row tie limit "+
+		"(WithMaxTieRows), so this incremental walk cannot reach the rest of that second: read the "+
+		"section out instead", e.Method, e.Path, e.Rows, e.Bound, e.Limit)
 }
+
+// Unwrap returns Cause, so a read-cap stop inside a tie still matches
+// *ResponseTooLargeError.
+func (e *TieOverflowError) Unwrap() error { return e.Cause }

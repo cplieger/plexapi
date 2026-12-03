@@ -91,7 +91,8 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 
 // RecentlyAdded returns a section's items of the given metadata type added
 // at or after sinceUnix, newest first, filtered server-side (see
-// RecentlyAddedPath for the literal-operator wire contract). The answer says
+// RecentlyAddedPath for the literal-operator wire contract). Its rows carry no
+// external Guid array, which this request does not ask for. The answer says
 // what the section listed, not what the server holds: it names no server, and
 // a section whose storage is unmounted lists zero rows with a 200.
 func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metadataType int, sinceUnix int64) ([]Item, error) {
@@ -105,11 +106,11 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 // UpdatedSince walks a section's items of metadataType updated at or after
 // sinceUnix (UpdatedSincePath), oldest update first, up to size new items per
 // request, calling a non-nil wait before each. Each request reads from the
-// first item updated at or after the newest updatedAt yielded, so an item
-// changing mid-walk never hides an unread one; an updated one comes again.
-// Errors end the walk: *IncompleteReadError for an answer listing rows under
-// no totalSize or no row below the total it advertises, *TieOverflowError past
-// [WithMaxTieRows] rows in one second, a plain one otherwise (docs/walks.md).
+// first item at or after the newest updatedAt yielded, so an item changing
+// mid-walk never hides an unread one and comes again. Its rows carry no
+// external Guid array, which these requests do not ask for. Any error ends
+// the walk: *IncompleteReadError for an answer that cannot be placed in its
+// listing, *TieOverflowError for a crowded updatedAt second (docs/walks.md).
 func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int, wait func(context.Context) error) iter.Seq2[Item, error] {
 	if _, err := UpdatedSincePath(section, metadataType, sinceUnix); err != nil {
 		return func(yield func(Item, error) bool) { yield(Item{}, err) }

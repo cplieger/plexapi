@@ -1500,10 +1500,10 @@ func TestUpdatedSinceYieldsAtMostSizePerRequest(t *testing.T) {
 // captured sections' tie groups hold single digits of rows, so the tie tests
 // below run against a fake server by necessity.
 func TestUpdatedSinceTieOverflow(t *testing.T) {
-	s := &updatedServer{rows: append(tiedRows(1000, "a", "b", "c"), tiedRows(1001, "d", "e", "f", "g", "h")...)}
+	s := &updatedServer{rows: append(tiedRows(1000, "a", "b", "c"), tiedRows(1001, "d", "e", "f", "g", "h", "i", "j")...)}
 	c := newUpdatedServer(t, s, WithMaxTieRows(3))
 	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if got, want := strings.Join(keys, ","), "a,b,c,d,e,f"; got != want {
+	if got, want := strings.Join(keys, ","), "a,b,c,d,e,f,g,h"; got != want {
 		t.Errorf("keys = %s, want %s (every row read before the limit is yielded)", got, want)
 	}
 	if len(errs) != 1 {
@@ -1513,11 +1513,31 @@ func TestUpdatedSinceTieOverflow(t *testing.T) {
 	if !ok {
 		t.Fatalf("error = %v (%T), want *TieOverflowError", errs[0], errs[0])
 	}
-	if to.Bound != 1001 || to.Rows != 3 || to.Limit != 3 {
-		t.Errorf("Bound, Rows, Limit = %d, %d, %d, want 1001, 3, 3", to.Bound, to.Rows, to.Limit)
+	if to.Bound != 1001 || to.Rows != 5 || to.Limit != 3 {
+		t.Errorf("Bound, Rows, Limit = %d, %d, %d, want 1001, 5, 3", to.Bound, to.Rows, to.Limit)
 	}
-	if n := len(s.recorded()); n != 3 {
-		t.Errorf("requests = %d, want 3 (the refused step sends none)", n)
+	if to.Cause != nil {
+		t.Errorf("Cause = %v, want nil: the row limit stopped this walk, not the read cap", to.Cause)
+	}
+	if msg, want := to.Error(), "at least 5 items share updatedAt 1001"; !strings.Contains(msg, want) {
+		t.Errorf("Error() = %q, want it to claim only what the walk read: %q", msg, want)
+	}
+	if n := len(s.recorded()); n != 4 {
+		t.Errorf("requests = %d, want 4 (the refused step sends none)", n)
+	}
+}
+
+// A second holding exactly the limit in rows is read out: every row of it came
+// back, so the next request moves past it instead of growing again.
+func TestUpdatedSinceTieAtTheLimitReadsOut(t *testing.T) {
+	s := &updatedServer{rows: append(tiedRows(1000, "a", "b", "c"), tiedRows(1001, "d")...)}
+	c := newUpdatedServer(t, s, WithMaxTieRows(3))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+	if got, want := strings.Join(keys, ","), "a,b,c,d"; got != want {
+		t.Errorf("keys = %s, want %s", got, want)
+	}
+	if len(errs) != 0 {
+		t.Errorf("errors = %v, want none: three rows at the bound are within a limit of 3", errs)
 	}
 }
 
@@ -1556,6 +1576,16 @@ func TestUpdatedSinceTieOverflowOnOverCapAnswer(t *testing.T) {
 	}
 	if to.Bound != 1000 || to.Rows != 2 {
 		t.Errorf("Bound, Rows = %d, %d, want 1000 and 2", to.Bound, to.Rows)
+	}
+	if _, ok := errors.AsType[*ResponseTooLargeError](errs[0]); !ok {
+		t.Errorf("error = %v, want the read-cap refusal recoverable as its Cause", errs[0])
+	}
+	msg := to.Error()
+	if want := "the 2 items already read at updatedAt 1000"; !strings.Contains(msg, want) {
+		t.Errorf("Error() = %q, want %q: the walk never saw a crowded second here", msg, want)
+	}
+	if want := "WithMaxListBodyBytes"; !strings.Contains(msg, want) {
+		t.Errorf("Error() = %q, want it to name the lever that applies, %q", msg, want)
 	}
 	if n := requests.Load(); n != 2 {
 		t.Errorf("requests = %d, want 2", n)
@@ -1600,6 +1630,34 @@ func TestUpdatedSinceMissingTotalIsIncomplete(t *testing.T) {
 	}
 	if iw.Stop != StopNoTotal || iw.Total != 0 || iw.Read != 0 {
 		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", iw.Stop, iw.Total, iw.Read, StopNoTotal)
+	}
+}
+
+// An answer listing no row and carrying no totalSize contradicts the walk once
+// a row has set the bound every later request carries, so only the walk's
+// first answer can be that envelope and mean it.
+func TestUpdatedSinceTotallessEmptyAnswerAfterRows(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			fmt.Fprintf(w, `{"MediaContainer":{"totalSize":6,"size":2,"Metadata":[%s]}}`,
+				updatedRowsJSON([]updatedRow{{key: "a", updated: 1000}, {key: "b", updated: 1001}}))
+			return
+		}
+		fmt.Fprint(w, `{"MediaContainer":{"size":0,"Metadata":[]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
+	if got, want := strings.Join(keys, ","), "a,b"; got != want || len(errs) != 1 {
+		t.Fatalf("UpdatedSince = %q, errors %v, want %q and one error", got, errs, want)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopNoTotal || iw.Read != 2 {
+		t.Errorf("Stop, Read = %v, %d, want %v and 2", iw.Stop, iw.Read, StopNoTotal)
 	}
 }
 

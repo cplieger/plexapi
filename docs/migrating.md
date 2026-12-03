@@ -15,12 +15,13 @@ What changed in the answers you get:
 
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
-| a page listing no row while its `totalSize` advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
+| a page listing no row while a `totalSize` the walk has seen, that page's own or an earlier one's, advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
 | an answer listing rows under no `totalSize` at all | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` 0 and `Read` the rows yielded | nothing in the answer says how big the listing is, so its rows cannot be placed in one |
 | the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
-| an envelope listing no row under no `totalSize`, or one whose `totalSize` is 0 | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
-| an `UpdatedSince` answer whose bound second holds more rows than `WithMaxTieRows` allows | `*TieOverflowError` with `Bound`, `Rows` and `Limit` | the incremental walk cannot step into that second by offset without risking a skipped row, so it stops there |
-| an `UpdatedSince` answer over the read cap, after rows were already read at the bound | `*TieOverflowError` rather than `*ResponseTooLargeError` | the request grew by the rows read at that second, so what the answer outgrew is the second, not the listing |
+| an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
+| an envelope listing no row under no `totalSize` later in the same walk | `*IncompleteReadError` with `Stop` `StopNoTotal` for `UpdatedSince`, `StopBelowTotal` for the offset walks | an answer counting nothing contradicts an earlier answer of the walk that counted rows it never delivered |
+| an `UpdatedSince` answer whose bound second holds more rows than `WithMaxTieRows` allows | `*TieOverflowError` with `Bound`, `Rows`, `Limit` and `Cause` nil | the incremental walk cannot step into that second by offset without risking a skipped row, so it stops there |
+| an `UpdatedSince` answer over the read cap, after rows were already read at the bound | `*TieOverflowError` carrying that refusal as `Cause`, which `errors.As` still matches as `*ResponseTooLargeError` | the request grew by the rows read at that second, so what the answer outgrew is the second, not the listing |
 
 Steps:
 
@@ -37,10 +38,16 @@ Steps:
   `WalkSectionItems` and reconciling, then resuming incremental polling from the largest
   `updatedAt` that read returned; `WithMaxTieRows` raises the limit for a library whose ordinary
   editing stamps more rows into one second than the default allows. `DefaultMaxTieRows` is 5000,
-  derived in its own documentation.
-- The section listing reads now send `includeGuids=1`, so `SectionItems` and `SectionItemsPage`
-  rows carry their external `Guid` array. A test or proxy rule that pins those request strings has
-  to be updated; nothing in the decoded rows was removed.
+  derived in its own documentation. A second holding exactly the limit is read out rather than
+  refused: the walk ends only where a second holds more rows than the limit.
+- The section listing reads now send `includeGuids=1`, so `SectionItems` and `SectionItemsPage` rows
+  carry their external `Guid` array. A test or proxy rule that pins those request strings has to be
+  updated; nothing in the decoded rows was removed. `UpdatedSince` and `RecentlyAdded` do not ask for
+  it, because a tie-grown incremental request carrying bigger rows would move the read-cap arithmetic
+  `DefaultMaxTieRows` rests on, so their rows carry an empty `Guid` array. Take those identifiers from
+  a `WalkSectionItems` or `SectionItems` read and keep them when an incremental poll refreshes a row,
+  or an index loses them. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the
+  escape hatch `README.md` documents, is asking the plain listing and gets no `Guid` array either.
 - `UpdatedSince` now sends `sort=updatedAt:asc,id:asc`, measured honoured, so a resumed walk reads
   a tied second in the same order. `WalkHistory` cannot: that route answers 400 to a comma-bearing
   sort, so it keeps one key and has no order inside a tied `viewedAt` second. The two walks have

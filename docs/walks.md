@@ -11,7 +11,7 @@ Two answers that a page alone cannot tell apart end a walk with `*IncompleteRead
 | `Stop` | The answer that ended the walk | What `Total` holds |
 | --- | --- | --- |
 | `StopNoTotal` | listed rows under no `totalSize`, so nothing in it says how many rows the listing holds and its rows cannot be placed in one | 0, because the answer named no number, not because it named zero |
-| `StopBelowTotal` | listed no row while its `totalSize` advertised more rows than the walk had yielded | that advertised number |
+| `StopBelowTotal` | listed no row while a `totalSize` the walk had seen, that answer's own or an earlier one's, advertised more rows than the walk had yielded | that advertised number |
 
 `Read` is the rows the walk handed you before it stopped, and `ReadStop.String` names the stop for a log line or a metric label. Match the `Stop` field rather than the numbers:
 
@@ -31,8 +31,8 @@ for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, p
 
 Two answers do **not** end a walk incomplete:
 
-- An envelope that lists no row under no `totalSize` is the answer a server genuinely holding nothing writes, so it ends the walk with no error and no row.
-- A zero-row page whose `totalSize` is 0 is the same case with the number spelled out.
+- A walk's **first** answer that lists no row under no `totalSize` is the answer a server genuinely holding nothing writes, so it ends the walk with no error and no row. A later answer of that shape does not: once an answer of the walk has counted rows, one that lists none and counts none contradicts it, and the walk ends incomplete.
+- A zero-row page whose `totalSize` is 0 is the same case with the number spelled out, at any point in the walk.
 
 A page carrying no `MediaContainer` envelope at all, which an empty body, `null` and `{}` are, ends the walk with `*UnknownAnswerError` and code 200 instead: it holds no row list, so it is not a page listing no rows, and a wrong base URL or a non-Plex JSON origin answers that way.
 
@@ -56,7 +56,7 @@ A page carrying no `MediaContainer` envelope at all, which an empty body, `null`
 
 - `UpdatedSince(key, type, sinceUnix, size, wait)` returns an iterator over a section's movies (`MetadataTypeMovie`) or episodes (`MetadataTypeEpisode`) whose `updatedAt` is at or after a time, oldest change first. Plex moves `updatedAt` on a file upgrade, a rescan and a metadata change. Every request brings up to `size` new items.
 - Each request starts again at the first item of the newest `updatedAt` the walk has returned. It skips the items of that second it has already returned, by their rating key. So an item updated, added or removed during the walk never makes it skip another. An item updated during the walk comes again at its new place.
-- Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests.
+- Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests. The rows `UpdatedSince` and `RecentlyAdded` return carry no external `Guid` array: their requests do not ask for one, so an index keyed on those identifiers takes them from a `WalkSectionItems` or `SectionItems` read and keeps them when an incremental poll refreshes a row.
 - Code that stores the largest `updatedAt` it has read and resumes from it reads the items of that second again. The request sends `sort=updatedAt:asc,id:asc`, so a resumed walk reads a tied second in the same order, by rating key, as the walk before it.
 
 ## Items with no updatedAt never reach an incremental walk
@@ -69,12 +69,12 @@ So such an item can never reach a consumer through `UpdatedSince`, however far b
 
 A second shared by more items than the tie limit (`WithMaxTieRows`, default `DefaultMaxTieRows`) ends an `UpdatedSince` walk with `*TieOverflowError`. The walk reads such a second whole, because stepping into it by offset can skip a row that leaves the second mid-walk, so the limit is where it stops growing the request instead of asking for an ever larger page.
 
-The error carries `Bound`, the `updatedAt` second it could not get past, `Rows`, the rows already read there, and `Limit`. The rows yielded before that second stand. To get past it:
+The error carries `Bound`, the `updatedAt` second it could not get past, `Rows`, the rows already read there, `Limit`, and `Cause`, which is set only when a read-cap refusal inside that second stopped the walk rather than the row limit. The rows yielded before that second stand. To get past it:
 
 - Read the section out with `WalkSectionItems(key, type, Page{Size: n}, wait)` and reconcile. That costs one request per page over the whole section and returns every row, not only the changed ones, which is the same work as a first-time index build.
 - Then resume incremental polling from the largest `updatedAt` that read returned.
 
-Raising `WithMaxTieRows` is the other lever, for a library whose ordinary editing stamps more rows into one second than the default allows. It buys larger requests: the walk asks for the rows already read at the bound plus `size`, so the limit is also the largest page the walk will ever ask for.
+Raising `WithMaxTieRows` is the other lever, for a library whose ordinary editing stamps more rows into one second than the default allows. It buys larger requests: the walk asks for the rows already read at the bound plus `size`, so the largest page it will ever ask for is the limit plus `size`.
 
 ## When UpdatedSince stops with an error
 
@@ -86,7 +86,7 @@ Raising `WithMaxTieRows` is the other lever, for a library whose ordinary editin
 - rows under no `totalSize`, or no row below a `totalSize` that advertises some, both `*IncompleteReadError`
 - no item the walk has not returned yet.
 
-It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request or `wait` ends it as it ends `WalkSectionItems`. An answer larger than the read cap is `*ResponseTooLargeError`, except when the walk had already read rows at the bound: a request grown inside a tie outgrew the cap because of that second, so it reports `*TieOverflowError`.
+It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request or `wait` ends it as it ends `WalkSectionItems`. An answer larger than the read cap is `*ResponseTooLargeError`, except when the walk had already read rows at the bound: a request grown inside a tie outgrew the cap because of that second, so it reports `*TieOverflowError` carrying that refusal as `Cause`, which `errors.As` still matches as `*ResponseTooLargeError`.
 
 ## A complete walk is evidence, not proof
 
