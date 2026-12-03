@@ -77,7 +77,7 @@ func TestSectionItems(t *testing.T) {
 	if len(got) != 1 || got[0].RatingKey != "100" || len(got[0].GUIDs) != 2 {
 		t.Errorf("SectionItems = %+v", got)
 	}
-	if (*seen)[0] != "GET /library/sections/2/all?includeGuids=1" {
+	if (*seen)[0] != "GET /library/sections/2/all?X-Plex-Container-Size=1000&X-Plex-Container-Start=0&includeGuids=1" {
 		t.Errorf("request = %q", (*seen)[0])
 	}
 	// Invalid section key must be rejected before any request.
@@ -1225,9 +1225,9 @@ func TestUpdatedSincePages(t *testing.T) {
 			t.Errorf("keys = %s, want %s", got, want)
 		}
 		wantQueries := []string{
-			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1002&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
-			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1005&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1002&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1005&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
 		}
 		if got := s.recorded(); !slices.Equal(got, wantQueries) {
 			t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1350,9 +1350,9 @@ func TestUpdatedSinceTiesSpanPages(t *testing.T) {
 		t.Errorf("keys %s, errors %v, want %s and none", got, errs, want)
 	}
 	wantQueries := []string{
-		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
-		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
+		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
+		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
 	}
 	if got := s.recorded(); !slices.Equal(got, wantQueries) {
 		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)

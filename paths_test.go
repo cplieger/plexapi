@@ -44,7 +44,7 @@ func TestPathBuilders(t *testing.T) {
 		},
 		{
 			name: "recently added", build: func() (string, error) { p, err := RecentlyAddedPath("5", 4, 1700000000); return p.String(), err },
-			want: "/library/sections/5/all?type=4&sort=addedAt:desc&addedAt>=1700000000",
+			want: "/library/sections/5/all?type=4&sort=addedAt:desc,id:asc&addedAt>=1700000000&includeGuids=1",
 		},
 		{
 			name: "recently added invalid key", build: func() (string, error) { p, err := RecentlyAddedPath("abc", 4, 0); return p.String(), err },
@@ -193,14 +193,14 @@ func TestUpdatedSincePathValidates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "/library/sections/3/all?type=4&sort=updatedAt:asc,id:asc&updatedAt>=1792199733"; got.String() != want {
+		if want := "/library/sections/3/all?type=4&sort=updatedAt:asc,id:asc&updatedAt>=1792199733&includeGuids=1"; got.String() != want {
 			t.Errorf("path = %q, want %q", got.String(), want)
 		}
 		movies, err := UpdatedSincePath("1", MetadataTypeMovie, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "/library/sections/1/all?type=1&sort=updatedAt:asc,id:asc&updatedAt>=0"; movies.String() != want {
+		if want := "/library/sections/1/all?type=1&sort=updatedAt:asc,id:asc&updatedAt>=0&includeGuids=1"; movies.String() != want {
 			t.Errorf("path = %q, want %q", movies.String(), want)
 		}
 	})

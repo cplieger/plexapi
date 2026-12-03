@@ -381,26 +381,40 @@ func TestWalkSectionItemsZeroRowPage(t *testing.T) {
 	})
 }
 
-// An answer that lists rows but no totalSize places none of them in a
-// listing, so the walk cannot report having read the section out.
-func TestWalkSectionItemsMissingTotalIsIncomplete(t *testing.T) {
+// A listing whose answers never carry a totalSize is read out page by page and
+// ends complete: nothing in such an answer counts rows, so the only end it
+// offers is a page shorter than the window asked for. A server dialect that
+// advertises no count therefore walks whole rather than reporting incomplete.
+func TestWalkSectionItemsNoTotalReadsComplete(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply { return pageReply{keys: window(p, 10), noTotal: true} })
 	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
-	if len(keys) != 3 || len(errs) != 1 {
-		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
+	if len(keys) != 10 || len(errs) != 0 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want all 10 keys and none", len(keys), errs)
 	}
-	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	if n := len(ps.recorded()); n != 4 {
+		t.Errorf("requests = %d, want 4 (three full pages and the short one that ended it)", n)
 	}
-	if !IsIncompleteRead(errs[0]) {
-		t.Error("IsIncompleteRead = false, want true")
+}
+
+// A totalless answer holding more rows than asked ends the walk: the server
+// answered something other than the window, and reading its rows as the
+// listing would ask the same offset for the same rows without end.
+func TestWalkSectionItemsNoTotalOversizedPageEndsWalk(t *testing.T) {
+	c, ps := newPageServer(t, func(Page) pageReply {
+		return pageReply{keys: window(Page{Size: 10}, 10), noTotal: true}
+	})
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	if len(keys) != 10 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the page's rows and one error", len(keys), errs)
 	}
-	if iw.Stop != StopNoTotal || iw.Total != 0 || iw.Read != 3 {
-		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 3", iw.Stop, iw.Total, iw.Read, StopNoTotal)
+	if IsIncompleteRead(errs[0]) {
+		t.Errorf("error = %v, want a plain error: the answer was not a page of the listing", errs[0])
+	}
+	if !strings.Contains(errs[0].Error(), "ignored the page size") {
+		t.Errorf("error = %v, want it to name the ignored page size", errs[0])
 	}
 	if n := len(ps.recorded()); n != 1 {
-		t.Errorf("requests = %d, want 1 (no page after an answer it cannot place)", n)
+		t.Errorf("requests = %d, want 1 (no page after an answer outside the window)", n)
 	}
 }
 
@@ -617,26 +631,16 @@ func collectHistory(seq func(func(HistoryEntry, error) bool)) (keys []string, er
 	return keys, errs
 }
 
-// The history walk reads through the same pager, so it reports the same two
-// ends on the route that cannot page inside a tie.
-func TestWalkHistoryMissingTotalIsIncomplete(t *testing.T) {
+// The history walk reads through the same pager, so a history dialect that
+// counts nothing is read out by pages too.
+func TestWalkHistoryNoTotalReadsComplete(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply { return pageReply{keys: window(p, 6), noTotal: true} })
 	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
-	if len(keys) != 2 || len(errs) != 1 {
-		t.Fatalf("WalkHistory = %d rows, errors %v, want 2 rows and one error", len(keys), errs)
+	if len(keys) != 6 || len(errs) != 0 {
+		t.Fatalf("WalkHistory = %d rows, errors %v, want all 6 rows and none", len(keys), errs)
 	}
-	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-	}
-	if iw.Stop != StopNoTotal || iw.Total != 0 || iw.Read != 2 {
-		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 2", iw.Stop, iw.Total, iw.Read, StopNoTotal)
-	}
-	if !strings.Contains(iw.Path, "/status/sessions/history/all") {
-		t.Errorf("Path = %q, want the history request", iw.Path)
-	}
-	if n := len(ps.recorded()); n != 1 {
-		t.Errorf("requests = %d, want 1", n)
+	if n := len(ps.recorded()); n != 4 {
+		t.Errorf("requests = %d, want 4 (three full pages and the empty one that ended it)", n)
 	}
 }
 
@@ -912,5 +916,105 @@ func TestWalkHistoryDeletedItemRow(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("WalkHistory rows = %+v, want %+v", got, want)
+	}
+}
+
+// SectionItems reads the section out through the same pager, so a page that
+// stops short of the total it advertised reports the stop rather than handing
+// back a short slice. The two cases subflux filed read the same way here: a
+// zero-row page under a live total, and a count that never arrives.
+func TestSectionItemsReportsAnIncompleteRead(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		if p.Start > 0 {
+			return pageReply{total: 6}
+		}
+		return pageReply{keys: window(Page{Size: 3}, 3), total: 6}
+	})
+	items, err := c.SectionItems(t.Context(), "2")
+	if items != nil {
+		t.Errorf("SectionItems = %d rows with an error, want none", len(items))
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](err)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
+	}
+	if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 3 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 3", iw.Stop, iw.Total, iw.Read, StopBelowTotal)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2", n)
+	}
+}
+
+// A server that advertises no count is the dialect the paged read must not
+// turn into a false incomplete: it reads the listing out by pages and ends
+// with no error, which is what the one-answer read did before it was paged.
+func TestSectionItemsNoTotalReadsComplete(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		return pageReply{keys: window(p, listingPageRows+500), noTotal: true}
+	})
+	items, err := c.SectionItems(t.Context(), "2")
+	if err != nil {
+		t.Fatalf("SectionItems = %v, want every row and no error", err)
+	}
+	if len(items) != listingPageRows+500 {
+		t.Errorf("SectionItems = %d rows, want %d", len(items), listingPageRows+500)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2 (one full page and the short one that ended the read)", n)
+	}
+}
+
+// RecentlyAdded pages the same way on its own route, and its requests carry
+// the window, the literal addedAt filter and the GUID query.
+func TestRecentlyAddedReportsAnIncompleteRead(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		if p.Start > 0 {
+			return pageReply{total: 6}
+		}
+		return pageReply{keys: window(Page{Size: 3}, 3), total: 6}
+	})
+	items, err := c.RecentlyAdded(t.Context(), "2", MetadataTypeEpisode, 1700000000)
+	if items != nil {
+		t.Errorf("RecentlyAdded = %d rows with an error, want none", len(items))
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](err)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
+	}
+	if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 3 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 3", iw.Stop, iw.Total, iw.Read, StopBelowTotal)
+	}
+	want := []string{
+		"type=4&sort=addedAt:desc,id:asc&addedAt>=1700000000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=1000",
+		"type=4&sort=addedAt:desc,id:asc&addedAt>=1700000000&includeGuids=1&X-Plex-Container-Start=3&X-Plex-Container-Size=1000",
+	}
+	if got := ps.recorded(); !slices.Equal(got, want) {
+		t.Errorf("RawQuery per page = %q, want %q", got, want)
+	}
+}
+
+// An answer listing rows under no totalSize, after an answer of the same walk
+// carried one, places neither its own rows nor the rows that count promised.
+func TestWalkSectionItemsTotallessRowsAfterATotal(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		if p.Start >= 3 {
+			return pageReply{keys: window(p, 6), noTotal: true}
+		}
+		return pageReply{keys: window(p, 6), total: 6}
+	})
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	if len(keys) != 6 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 6 keys and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopNoTotal || iw.Total != 0 || iw.Read != 6 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 6", iw.Stop, iw.Total, iw.Read, StopNoTotal)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2 (no page after an answer it cannot place)", n)
 	}
 }

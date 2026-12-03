@@ -10,7 +10,7 @@ Two answers that a page alone cannot tell apart end a walk with `*IncompleteRead
 
 | `Stop` | The answer that ended the walk | What `Total` holds |
 | --- | --- | --- |
-| `StopNoTotal` | listed rows under no `totalSize`, so nothing in it says how many rows the listing holds and its rows cannot be placed in one | 0, because the answer named no number, not because it named zero |
+| `StopNoTotal` | listed rows under no `totalSize` after an answer of the same read had carried one, so it places neither its own rows nor the rows that count promised | 0, because the answer named no number, not because it named zero |
 | `StopBelowTotal` | listed no row while a `totalSize` the walk had seen, that answer's own or an earlier one's, advertised more rows than the walk had yielded | that advertised number |
 
 `Read` is the rows the walk handed you before it stopped, and `ReadStop.String` names the stop for a log line or a metric label. Match the `Stop` field rather than the numbers:
@@ -29,14 +29,19 @@ for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, p
 // No error: every row the section's answers advertised was read.
 ```
 
-Two answers do **not** end a walk incomplete:
+These answers do **not** end a walk incomplete:
 
 - A walk's **first** answer that lists no row under no `totalSize` is the answer a server genuinely holding nothing writes, so it ends the walk with no error and no row. A later answer of that shape does not: once an answer of the walk has counted rows, one that lists none and counts none contradicts it, and the walk ends incomplete.
 - A zero-row page whose `totalSize` is 0 is the same case with the number spelled out, at any point in the walk.
+- A listing **no** answer of which carries a `totalSize` is read out page by page, and ends with no error at the first answer shorter than the window asked for. Nothing in such an answer counts rows, so there is no number to report a read against, and a server dialect that advertises none therefore walks whole rather than reading as incomplete. An answer holding **more** rows than the window asked for ends an offset walk with a plain error instead: the server answered something other than the page, so reading its rows as the listing would ask the same offset for the same rows without end.
 
 A page carrying no `MediaContainer` envelope at all, which an empty body, `null` and `{}` are, ends the walk with `*UnknownAnswerError` and code 200 instead: it holds no row list, so it is not a page listing no rows, and a wrong base URL or a non-Plex JSON origin answers that way.
 
+`SectionItems` and `RecentlyAdded` answer a slice rather than an iterator, and they read their listing out by pages, so the same rule covers them: a nil error means the read got every row its answers advertised, and an error means it stopped early and no row comes back with it. There is no page size to pass, because a caller sizing its own window walks the section with `WalkSectionItems` instead.
+
 `SectionItemsPage` and `CountSectionItems` read one answer rather than a listing, and they report `*IncompleteReadError` with `StopNoTotal` for an answer that lists a row under no `totalSize`: rows that cannot be placed in a listing are not a page of a listing, and they are not a count of 0. Their `Read` is 0, because they hand the caller nothing.
+
+`UpdatedSince` is the one read that cannot page a listing whose answers carry no `totalSize`: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer listing rows under no count ends it on `StopNoTotal` whatever came before. Read such a server's sections with `WalkSectionItems` or `SectionItems`.
 
 ## Pacing a walk
 
@@ -56,7 +61,7 @@ A page carrying no `MediaContainer` envelope at all, which an empty body, `null`
 
 - `UpdatedSince(key, type, sinceUnix, size, wait)` returns an iterator over a section's movies (`MetadataTypeMovie`) or episodes (`MetadataTypeEpisode`) whose `updatedAt` is at or after a time, oldest change first. Plex moves `updatedAt` on a file upgrade, a rescan and a metadata change. Every request brings up to `size` new items.
 - Each request starts again at the first item of the newest `updatedAt` the walk has returned. It skips the items of that second it has already returned, by their rating key. So an item updated, added or removed during the walk never makes it skip another. An item updated during the walk comes again at its new place.
-- Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests. The rows `UpdatedSince` and `RecentlyAdded` return carry no external `Guid` array: their requests do not ask for one, so an index keyed on those identifiers takes them from a `WalkSectionItems` or `SectionItems` read and keeps them when an incremental poll refreshes a row.
+- Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests. Every listing read asks for each row's external `Guid` array, `UpdatedSince` and `RecentlyAdded` included, so an index keyed on those identifiers can be built from one read and refreshed from another without a poll emptying the field. It costs no extra request, only the identifiers' bytes in each answer. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch `README.md` documents, asks the plain listing and gets rows without that array.
 - Code that stores the largest `updatedAt` it has read and resumes from it reads the items of that second again. The request sends `sort=updatedAt:asc,id:asc`, so a resumed walk reads a tied second in the same order, by rating key, as the walk before it.
 
 ## Items with no updatedAt never reach an incremental walk

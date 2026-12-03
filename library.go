@@ -21,20 +21,37 @@ func (c *Client) Sections(ctx context.Context) ([]Section, error) {
 	return c.FetchDirectory[Section](ctx, SectionsPath())
 }
 
-// SectionItems returns all items in a library section — the full listing
-// used to index a library (rating keys, titles, years, GUIDs). Uses the
-// large-body cap: a big section's listing is far larger than any other
-// Plex response. The answer says what the section listed, not what the server
-// holds: it names no server, and a section whose storage is unmounted lists
-// zero rows with a 200.
-func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item, error) {
-	path, err := SectionItemsPath(sectionKey)
-	if err != nil {
-		return nil, err
+// listingPageRows is the window the whole-listing reads page with. The
+// captured answers (testdata/README.md) hold 3.4 KB rows, so a page of this
+// many is about 3.4 MB, an order of magnitude inside DefaultMaxListBodyBytes,
+// and the largest captured section, 4461 items, reads out in five requests. It
+// is deliberately no caller's choice: a caller sizing its own window walks the
+// section with [Client.WalkSectionItems].
+const listingPageRows = 1000
+
+// collectRows reads a walk out into one slice, returning the walk's terminal
+// error and no rows: a read answering a slice cannot hand back half a listing
+// and an error beside it.
+func collectRows(rows iter.Seq2[Item, error]) ([]Item, error) {
+	var out []Item
+	for item, err := range rows {
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
 	}
-	// SectionItemsPagePath owns why a listing read asks for the GUIDs.
-	path.path += "?includeGuids=1"
-	return c.FetchMetadataList[Item](ctx, path)
+	return out, nil
+}
+
+// SectionItems returns all items in a library section — the full listing
+// used to index a library (rating keys, titles, years, GUIDs). It reads the
+// section out by pages, as [Client.WalkSectionItems] does and with the same
+// ends: a section larger than one capped answer comes back whole, and a read
+// that stopped early is *IncompleteReadError rather than a short slice. The
+// answer says what the section listed, not what the server holds: it names no
+// server, and a section whose storage is unmounted lists zero rows with a 200.
+func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item, error) {
+	return collectRows(c.WalkSectionItems(ctx, sectionKey, 0, Page{Size: listingPageRows}, nil))
 }
 
 // SectionItemsPage returns one page of a section listing (see
@@ -91,16 +108,20 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 
 // RecentlyAdded returns a section's items of the given metadata type added
 // at or after sinceUnix, newest first, filtered server-side (see
-// RecentlyAddedPath for the literal-operator wire contract). Its rows carry no
-// external Guid array, which this request does not ask for. The answer says
-// what the section listed, not what the server holds: it names no server, and
-// a section whose storage is unmounted lists zero rows with a 200.
+// RecentlyAddedPath for the literal-operator wire contract). It pages the
+// window out and reports the ends [Client.SectionItems] reports; an item added
+// during the read can be read twice or missed, as in any offset walk. The
+// answer says what the section listed, not what the server holds: it names no
+// server, and an unmounted section lists zero rows with a 200.
 func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metadataType int, sinceUnix int64) ([]Item, error) {
-	path, err := RecentlyAddedPath(sectionKey, metadataType, sinceUnix)
-	if err != nil {
-		return nil, err
-	}
-	return c.FetchMetadataList[Item](ctx, path)
+	return collectRows(walkPages(ctx, Page{Size: listingPageRows}, nil, func(ctx context.Context, p Page) (listedPage[Item], error) {
+		path, err := recentlyAddedPagePath(sectionKey, metadataType, sinceUnix, p)
+		if err != nil {
+			return listedPage[Item]{}, err
+		}
+		items, total, err := c.listPage(ctx, path)
+		return listedPage[Item]{path: path.String(), total: total, rows: items}, err
+	}))
 }
 
 // UpdatedSince walks a section's items of metadataType updated at or after

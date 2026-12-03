@@ -97,28 +97,44 @@ func SectionItemsPath(section RatingKey) (ListPath, error) {
 }
 
 // RecentlyAddedPath returns a section's listing path filtered server-side
-// to items of metadataType added at or after sinceUnix, newest first. A
-// recently-added window is a section listing (ListPath): a generous window
-// on a large section outgrows the general cap.
+// to items of metadataType added at or after sinceUnix, newest first and ties
+// by rating key, asking for each row's external GUIDs. A recently-added
+// window is a section listing (ListPath): a generous window on a large
+// section outgrows the general cap. The second sort key is what makes an
+// offset window of this listing stable: without it the rows of one addedAt
+// second come back in no fixed order, and a read paging through them can miss
+// one (testdata/README.md measures that the route applies it).
 func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
 	}
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc&addedAt>=%d",
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc,id:asc&addedAt>=%d&includeGuids=1",
 			section.String(), metadataType, sinceUnix),
 		kind: callByObject,
 	}, nil
 }
 
+func recentlyAddedPagePath(section RatingKey, metadataType int, sinceUnix int64, page Page) (ListPath, error) {
+	p, err := RecentlyAddedPath(section, metadataType, sinceUnix)
+	if err != nil {
+		return ListPath{}, err
+	}
+	if err := page.validate(); err != nil {
+		return ListPath{}, err
+	}
+	p.path += fmt.Sprintf("&X-Plex-Container-Start=%d&X-Plex-Container-Size=%d", page.Start, page.Size)
+	return p, nil
+}
+
 // UpdatedSincePath returns a section's listing path filtered server-side to
 // items of metadataType (MetadataTypeMovie or MetadataTypeEpisode) whose
 // updatedAt is at or after sinceUnix, oldest update first and ties by rating
-// key. It refuses an invalid section key, any other metadata type and a
-// negative bound. Both sort keys are measured honoured on this route and an
-// unknown sort field is a 500, so the sort string is part of the wire contract
-// (testdata/README.md). The filter excludes every row carrying no updatedAt at
-// all, whatever the bound, so only a full section read ever sees such an item.
+// key, asking for each row's external GUIDs. It refuses an invalid section
+// key, any other metadata type and a negative bound. Both sort keys are
+// measured honoured here and an unknown field is a 500, so the sort string is
+// part of the wire contract; the filter drops every row carrying no updatedAt
+// at all, so only a full section read sees such an item (testdata/README.md).
 func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
@@ -134,7 +150,7 @@ func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (Lis
 
 func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc,id:asc&updatedAt>=%d",
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc,id:asc&updatedAt>=%d&includeGuids=1",
 			section.String(), metadataType, sinceUnix),
 		kind: callByObject,
 	}

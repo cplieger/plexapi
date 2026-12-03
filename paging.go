@@ -20,13 +20,9 @@ type listedPage[T any] struct {
 }
 
 // walkPages yields every row of an offset-paged listing from page.Start,
-// page.Size rows per request, one in flight, ending complete at the advertised
-// total or at a zero-row page no total the walk has read contradicts. A first
-// page holding more rows than asked ends it too: complete when it covers the
-// total, on an error otherwise. An answer listing rows under no totalSize, or
-// no row below a total the walk has read, ends it on *IncompleteReadError; a
-// failed request or wait, an out-of-window page and the growth bound
-// (rowLimit) end it plainly. A non-nil wait runs before each request.
+// page.Size rows per request, one in flight, calling a non-nil wait before
+// each. advanceCounted and advanceUncounted own where it ends and whether
+// that end is complete; a failed request or wait ends it plainly.
 func walkPages[T any](ctx context.Context, page Page, wait func(context.Context) error, fetch func(ctx context.Context, page Page) (listedPage[T], error)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		if err := page.validate(); err != nil {
@@ -106,42 +102,70 @@ func (p *pager) advance(n int, total *int64) (bool, error) {
 	if n > math.MaxInt-p.next.Start {
 		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
 	}
-	end := p.next.Start + n
 	if total == nil {
-		// Rows under no totalSize cannot be placed in the listing they came
-		// from, so the walk cannot say it read them all.
+		return p.advanceUncounted(n)
+	}
+	return p.advanceCounted(n, *total)
+}
+
+// advanceUncounted ends the walk after an answer that carried no totalSize.
+func (p *pager) advanceUncounted(n int) (bool, error) {
+	if p.sawTotal {
+		// Such an answer places neither its own rows nor the rows an earlier
+		// answer counted and did not deliver.
 		if n > 0 {
 			return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopNoTotal, Read: p.read + int64(n)}
 		}
-		// An envelope listing no row lists nothing, which ends the walk unless
-		// one of its own earlier answers counted rows it has not read.
-		if p.sawTotal && p.read < p.lastTotal {
+		if p.read < p.lastTotal {
 			return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopBelowTotal, Total: p.lastTotal, Read: p.read}
 		}
 		return true, nil
 	}
-	p.lastTotal, p.sawTotal = *total, true
+	// With no count to read its rows against, the walk pages on while an
+	// answer fills the window asked for. An answer wider than the window ends
+	// it plainly: a server ignoring the window would otherwise answer every
+	// offset with the same rows forever.
+	switch {
+	case n > p.next.Size:
+		return true, fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, p.next.Size)
+	case n < p.next.Size:
+		return true, nil
+	}
+	p.step(n)
+	return false, nil
+}
+
+// advanceCounted ends the walk after an answer advertising total rows, against
+// that count and the growth bound the first one set.
+func (p *pager) advanceCounted(n int, total int64) (bool, error) {
+	p.lastTotal, p.sawTotal = total, true
+	end := p.next.Start + n
 	if p.pages == 0 {
 		if n > p.next.Size {
-			if int64(end) < *total {
-				return true, fmt.Errorf("plexapi: server ignored paging and sent rows %d to %d of %d", p.next.Start, end, *total)
+			if int64(end) < total {
+				return true, fmt.Errorf("plexapi: server ignored paging and sent rows %d to %d of %d", p.next.Start, end, total)
 			}
 			return true, nil
 		}
-		p.maxRows = rowLimit(*total, p.next.Size)
+		p.maxRows = rowLimit(total, p.next.Size)
 	}
-	p.pages++
-	p.read += int64(n)
-	p.next.Start = end
+	p.step(n)
 	switch {
-	case int64(end) >= *total:
+	case int64(end) >= total:
 		return true, nil
 	case n == 0:
-		return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopBelowTotal, Total: *total, Read: p.read}
+		return true, &IncompleteReadError{Method: http.MethodGet, Path: p.path, Stop: StopBelowTotal, Total: total, Read: p.read}
 	case p.read >= p.maxRows:
-		return true, fmt.Errorf("plexapi: listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, *total)
+		return true, fmt.Errorf("plexapi: listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, total)
 	}
 	return false, nil
+}
+
+// step moves the cursor past a page of n rows the walk has read.
+func (p *pager) step(n int) {
+	p.pages++
+	p.read += int64(n)
+	p.next.Start += n
 }
 
 // rowLimit ends a walk whose total keeps growing: total + size rows read,

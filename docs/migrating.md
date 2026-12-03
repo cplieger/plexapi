@@ -16,7 +16,8 @@ What changed in the answers you get:
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
 | a page listing no row while a `totalSize` the walk has seen, that page's own or an earlier one's, advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
-| an answer listing rows under no `totalSize` at all | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` 0 and `Read` the rows yielded | nothing in the answer says how big the listing is, so its rows cannot be placed in one |
+| an answer listing rows under no `totalSize`, after an answer of the same read carried one | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` 0 and `Read` the rows yielded | that answer places neither its own rows nor the rows the earlier count promised |
+| a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back shorter than the window asked for | nothing counts rows there, so there is no number to report a read against, and a server dialect that advertises none is not a fault |
 | the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
 | an envelope listing no row under no `totalSize` later in the same walk | `*IncompleteReadError` with `Stop` `StopNoTotal` for `UpdatedSince`, `StopBelowTotal` for the offset walks | an answer counting nothing contradicts an earlier answer of the walk that counted rows it never delivered |
@@ -34,24 +35,39 @@ Steps:
 - `SectionItemsPage` keeps its `([]Item, int64, error)` signature and `CountSectionItems` its
   `(int64, error)`, so nothing recompiles, but both can now return an error where they used to
   return 0 for an answer carrying rows and no `totalSize`.
+- **`SectionItems` and `RecentlyAdded` now report an incomplete read too, where they used to hand
+  back a short slice and a nil error.** Their signatures are unchanged. Both read their listing out
+  by pages instead of in one answer, so one sentence covers every listing read in the library rather
+  than five call sites a caller has to remember. Two consequences to check: a section bigger than
+  `WithMaxListBodyBytes` now comes back whole instead of as `*ResponseTooLargeError`, and the memory
+  a call needs is the section's rows, so a caller that wants to stream a large section reads it
+  through `WalkSectionItems`. A caller holding a recorded fixture or a proxy rule that matches exact
+  query strings has to update it: both calls now send `X-Plex-Container-Start` and
+  `X-Plex-Container-Size`, which they never sent before, and `RecentlyAdded` sends
+  `sort=addedAt:desc,id:asc`, whose second key is what makes an offset window of that listing
+  stable.
 - `UpdatedSince` can now end on `*TieOverflowError`. Handle it by reading the section out with
   `WalkSectionItems` and reconciling, then resuming incremental polling from the largest
   `updatedAt` that read returned; `WithMaxTieRows` raises the limit for a library whose ordinary
   editing stamps more rows into one second than the default allows. `DefaultMaxTieRows` is 5000,
   derived in its own documentation. A second holding exactly the limit is read out rather than
   refused: the walk ends only where a second holds more rows than the limit.
-- The section listing reads now send `includeGuids=1`, so `SectionItems` and `SectionItemsPage` rows
-  carry their external `Guid` array. A test or proxy rule that pins those request strings has to be
-  updated; nothing in the decoded rows was removed. `UpdatedSince` and `RecentlyAdded` do not ask for
-  it, because a tie-grown incremental request carrying bigger rows would move the read-cap arithmetic
-  `DefaultMaxTieRows` rests on, so their rows carry an empty `Guid` array. Take those identifiers from
-  a `WalkSectionItems` or `SectionItems` read and keep them when an incremental poll refreshes a row,
-  or an index loses them. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the
-  escape hatch `README.md` documents, is asking the plain listing and gets no `Guid` array either.
+- Every listing read now sends `includeGuids=1`, so the rows from `SectionItems`,
+  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince` all carry their external
+  `Guid` array. A test or proxy rule that pins those request strings has to be updated; nothing in the
+  decoded rows was removed. It is the same request count as before, and it means an empty `Guid` array
+  says the item has no external identifier rather than saying which call fetched the row, so an index
+  fed by a full read and refreshed by an incremental poll no longer overwrites identifiers with
+  blanks. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch
+  `README.md` documents, is asking the plain listing and gets rows without that array.
 - `UpdatedSince` now sends `sort=updatedAt:asc,id:asc`, measured honoured, so a resumed walk reads
   a tied second in the same order. `WalkHistory` cannot: that route answers 400 to a comma-bearing
   sort, so it keeps one key and has no order inside a tied `viewedAt` second. The two walks have
   different shapes for that reason, which `docs/walks.md` states.
+- `UpdatedSince` is the one listing read that still refuses a server advertising no `totalSize` at
+  all: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer
+  listing rows under no count ends it on `StopNoTotal`. Read such a server's sections with
+  `WalkSectionItems` or `SectionItems`, which page on instead.
 - Nothing about identity pinning moves into the library. `plex-language-sync`, `plex-exporter` and
   `tautulli-remap` keep checking `Identity`'s `machineIdentifier` themselves, because no listing or
   by-key answer names the server that answered it, so plexapi cannot do it for them. What this
