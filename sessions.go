@@ -22,22 +22,26 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 // WalkHistory pages through watch history viewed at or after sinceUnix,
 // oldest first (see HistoryPagePath), from page.Start, page.Size rows per
 // request, under the general read cap. It stops, fails and calls a non-nil
-// wait as WalkSectionItems does.
+// wait as WalkSectionItems does, *IncompleteWalkError included.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wait func(context.Context) error) iter.Seq2[HistoryEntry, error] {
-	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) ([]HistoryEntry, int64, error) {
+	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
 		var resp MC[struct {
 			Metadata  []historyRow `json:"Metadata"`
-			TotalSize int64        `json:"totalSize"`
+			TotalSize *int64       `json:"totalSize"`
 		}]
 		path := historyPagePath(sinceUnix, p) // walkPages validated the page
 		if err := fetchPath(ctx, c, path, &resp); err != nil {
-			return nil, 0, err
+			return listedPage[HistoryEntry]{path: path.String()}, err
 		}
 		entries := make([]HistoryEntry, 0, len(resp.MediaContainer.Metadata))
 		for _, r := range resp.MediaContainer.Metadata {
 			entries = append(entries, r.entry())
 		}
-		return entries, resp.MediaContainer.TotalSize, nil
+		return listedPage[HistoryEntry]{
+			path:  path.String(),
+			total: resp.MediaContainer.TotalSize,
+			rows:  entries,
+		}, nil
 	})
 }
 

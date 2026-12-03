@@ -205,3 +205,71 @@ type ResponseTooLargeError struct {
 func (e *ResponseTooLargeError) Error() string {
 	return fmt.Sprintf("plex API %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
 }
+
+// IncompleteWalkError is returned when a read could not place its rows in the
+// listing they came from: the answer that ended it listed rows under no
+// totalSize, or listed no row while a totalSize said more were there. A walk
+// ending with no error read every row its own answers advertised, and any
+// error ends it incomplete. Neither end is a verdict on an item: no listing
+// answer names the server that answered it, so a complete walk is evidence
+// about what that server listed, and absence stays the caller's conclusion
+// from a complete walk plus a pinned server ([Client.Identity]).
+type IncompleteWalkError struct {
+	// Method is the request method.
+	Method string
+	// Path is the server-relative path of the request whose answer ended the
+	// read.
+	Path string
+	// Total is the row count that answer's envelope advertised, nil when it
+	// carried no totalSize.
+	Total *int64
+	// Read is the rows the read handed the caller before it stopped. A
+	// one-shot read ([Client.SectionItemsPage], [Client.CountSectionItems])
+	// hands over none, so it reports 0.
+	Read int64
+}
+
+// Error implements the error interface.
+func (e *IncompleteWalkError) Error() string {
+	if e.Total == nil {
+		return fmt.Sprintf("plex %s %s: Plex's answer listed rows under no totalSize, so they cannot "+
+			"be placed in the listing they came from and the read stopped after %d rows: that reports "+
+			"this read, never that the listing holds nothing more", e.Method, e.Path, e.Read)
+	}
+	return fmt.Sprintf("plex %s %s: Plex answered no row while its envelope advertised %d, so the "+
+		"read stopped after %d rows instead of reading the listing out: that reports this read, "+
+		"never that the rows it did not reach are gone", e.Method, e.Path, *e.Total, e.Read)
+}
+
+// IsIncompleteWalk reports whether err is (or wraps) an *IncompleteWalkError.
+func IsIncompleteWalk(err error) bool {
+	_, ok := errors.AsType[*IncompleteWalkError](err)
+	return ok
+}
+
+// TieOverflowError ends an [Client.UpdatedSince] walk whose next request would
+// have to ask for more rows than the tie limit ([WithMaxTieRows]) because that
+// many items share one updatedAt second. The walk reads such a second whole,
+// since stepping into it by offset can skip a row that leaves the second
+// mid-walk, so the limit is where it gives up rather than grow further; the
+// rows before the second were yielded and stand. Read the section out with
+// [Client.WalkSectionItems] to get past it (docs/walks.md).
+type TieOverflowError struct {
+	// Method is the request method.
+	Method string
+	// Path is the server-relative path of the last request the walk sent.
+	Path string
+	// Bound is the updatedAt second the walk could not get past.
+	Bound int64
+	// Rows is the rows already read at Bound when the walk stopped.
+	Rows int64
+	// Limit is the row limit in force ([WithMaxTieRows]).
+	Limit int64
+}
+
+// Error implements the error interface.
+func (e *TieOverflowError) Error() string {
+	return fmt.Sprintf("plex %s %s: more than %d items share updatedAt %d (%d read there), so this "+
+		"incremental walk cannot reach the rest of that second: read the section out instead",
+		e.Method, e.Path, e.Limit, e.Bound, e.Rows)
+}

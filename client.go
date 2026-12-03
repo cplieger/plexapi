@@ -24,6 +24,14 @@ const DefaultMaxBodyBytes = 10 << 20
 // DefaultMaxListBodyBytes caps full section listings (40 MB).
 const DefaultMaxListBodyBytes = 40 << 20
 
+// DefaultMaxTieRows caps how many items sharing one updatedAt second an
+// [Client.UpdatedSince] walk reads before it ends on *TieOverflowError
+// (5000). It is a bound, not a measurement: the captured sections' tie groups
+// hold single digits of rows (testdata/README.md), and a second holding
+// thousands is a bulk edit a full listing read handles better than a request
+// that keeps growing.
+const DefaultMaxTieRows = 5000
+
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2
 // retries). The per-attempt response-header timeout lives on the
 // transport, not as an http.Client.Timeout, which would cap the whole
@@ -46,6 +54,7 @@ type Client struct {
 	timeout       time.Duration
 	maxBody       int64
 	maxListBody   int64
+	maxTieRows    int64
 }
 
 // Option configures New.
@@ -61,6 +70,7 @@ type options struct {
 	baseDelay   time.Duration
 	maxBody     int64
 	maxListBody int64
+	maxTieRows  int64
 	caSet       bool
 }
 
@@ -135,6 +145,17 @@ func WithMaxListBodyBytes(n int64) Option {
 	}
 }
 
+// WithMaxTieRows sets how many items sharing one updatedAt second an
+// [Client.UpdatedSince] walk reads before it ends on *TieOverflowError
+// (default DefaultMaxTieRows). Non-positive values are ignored.
+func WithMaxTieRows(n int64) Option {
+	return func(o *options) {
+		if n > 0 {
+			o.maxTieRows = n
+		}
+	}
+}
+
 // Token is a Plex authentication token, the credential sent as X-Plex-Token.
 //
 // It is a distinct type so it cannot be transposed with the server URL on
@@ -169,6 +190,7 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 		baseDelay:   defaultBaseDelay,
 		maxBody:     DefaultMaxBodyBytes,
 		maxListBody: DefaultMaxListBodyBytes,
+		maxTieRows:  DefaultMaxTieRows,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -192,6 +214,7 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 		timeout:       o.timeout,
 		maxBody:       o.maxBody,
 		maxListBody:   o.maxListBody,
+		maxTieRows:    o.maxTieRows,
 	}, nil
 }
 

@@ -2,19 +2,33 @@ package plexapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"math"
+	"net/http"
 )
 
+// listedPage is one answered page of a walk: its rows, the row count its
+// envelope advertised (nil when it carried no totalSize) and the request path
+// that got it, which names the answer in an *IncompleteWalkError. A fetch that
+// fails still carries the path of the request it sent.
+type listedPage[T any] struct {
+	path  string
+	total *int64
+	rows  []T
+}
+
 // walkPages yields every row of an offset-paged listing from page.Start,
-// page.Size rows per request, one request in flight. It stops at an empty
-// page, once the offset reaches the total, or after a first page holding
-// more rows than asked (the server ignored paging). A page from a nonzero
-// offset holding more rows than asked and ending past the total yields only
-// an error. The first error ends the walk, as does the growth bound
-// (rowLimit). A non-nil wait runs before every request.
-func walkPages[T any](ctx context.Context, page Page, wait func(context.Context) error, fetch func(ctx context.Context, page Page) ([]T, int64, error)) iter.Seq2[T, error] {
+// page.Size rows per request, one in flight, ending complete at the advertised
+// total or at a zero-row page the total does not contradict. A first page
+// holding more rows than asked ends it too: complete when it covers the total,
+// on an error otherwise. An answer listing rows under no totalSize, or no row
+// before the total it advertises, ends it on *IncompleteWalkError; a failed
+// request or wait, an out-of-window page and the growth bound (rowLimit) end
+// it plainly. The first error ends the walk. A non-nil wait runs before each
+// request.
+func walkPages[T any](ctx context.Context, page Page, wait func(context.Context) error, fetch func(ctx context.Context, page Page) (listedPage[T], error)) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		if err := page.validate(); err != nil {
 			var zero T
@@ -27,7 +41,7 @@ func walkPages[T any](ctx context.Context, page Page, wait func(context.Context)
 	}
 }
 
-func walkPage[T any](ctx context.Context, p *pager, fetch func(ctx context.Context, page Page) ([]T, int64, error), yield func(T, error) bool) bool {
+func walkPage[T any](ctx context.Context, p *pager, fetch func(ctx context.Context, page Page) (listedPage[T], error), yield func(T, error) bool) bool {
 	var zero T
 	if p.wait != nil {
 		if err := p.wait(ctx); err != nil {
@@ -35,20 +49,23 @@ func walkPage[T any](ctx context.Context, p *pager, fetch func(ctx context.Conte
 			return false
 		}
 	}
-	rows, total, err := fetch(ctx, p.next)
-	if err == nil && p.offsetIgnored(len(rows), total) {
-		err = fmt.Errorf("plexapi: server ignored the page offset and sent %d rows from %d of %d", len(rows), p.next.Start, total)
+	got, err := fetch(ctx, p.next)
+	if got.path != "" {
+		p.path = got.path
+	}
+	if err == nil {
+		err = p.offsetIgnored(len(got.rows), got.total)
 	}
 	if err != nil {
 		yield(zero, err)
 		return false
 	}
-	for _, r := range rows {
+	for _, r := range got.rows {
 		if !yield(r, nil) {
 			return false
 		}
 	}
-	done, err := p.advance(len(rows), total)
+	done, err := p.advance(len(got.rows), got.total)
 	if err != nil {
 		yield(zero, err)
 	}
@@ -57,44 +74,67 @@ func walkPage[T any](ctx context.Context, p *pager, fetch func(ctx context.Conte
 
 type pager struct {
 	wait                 func(context.Context) error
+	path                 string
 	next                 Page
 	pages, read, maxRows int64
 }
 
-// offsetIgnored reports whether a page from a nonzero offset holds more rows
-// than asked and ends past total: its rows are not the requested window.
-// It compares against total-start so the sum cannot overflow.
-func (p *pager) offsetIgnored(n int, total int64) bool {
+// offsetIgnored reports a page from a nonzero offset that holds more rows than
+// asked and ends past total: its rows are not the requested window. It
+// compares against total-start so the sum cannot overflow, and judges nothing
+// about an answer carrying no total, which advance ends the walk on.
+func (p *pager) offsetIgnored(n int, total *int64) error {
 	start := int64(p.next.Start)
-	return start > 0 && n > p.next.Size && (total < start || int64(n) > total-start)
+	if total == nil || start == 0 || n <= p.next.Size {
+		return nil
+	}
+	if *total < start || int64(n) > *total-start {
+		return fmt.Errorf("plexapi: server ignored the page offset and sent %d rows from %d of %d", n, start, *total)
+	}
+	return nil
 }
 
-// advance reports whether the walk has ended after a page of n rows from a
-// listing of total rows; the error says why an ended walk is incomplete.
-func (p *pager) advance(n int, total int64) (bool, error) {
+// advance reports whether the walk has ended after a page of n rows whose
+// envelope advertised total rows, nil when it carried no totalSize; the error
+// says why an ended walk is incomplete.
+func (p *pager) advance(n int, total *int64) (bool, error) {
 	if n > math.MaxInt-p.next.Start {
 		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
 	}
 	end := p.next.Start + n
+	if total == nil {
+		// An envelope listing no row lists nothing; rows under no totalSize
+		// cannot be placed in it, so the walk cannot say it read them all.
+		if n == 0 {
+			return true, nil
+		}
+		return true, p.incomplete(nil, p.read+int64(n))
+	}
 	if p.pages == 0 {
 		if n > p.next.Size {
-			if int64(end) < total {
-				return true, fmt.Errorf("plexapi: server ignored paging and sent rows %d to %d of %d", p.next.Start, end, total)
+			if int64(end) < *total {
+				return true, fmt.Errorf("plexapi: server ignored paging and sent rows %d to %d of %d", p.next.Start, end, *total)
 			}
 			return true, nil
 		}
-		p.maxRows = rowLimit(total, p.next.Size)
+		p.maxRows = rowLimit(*total, p.next.Size)
 	}
 	p.pages++
 	p.read += int64(n)
 	p.next.Start = end
 	switch {
-	case n == 0 || int64(end) >= total:
+	case int64(end) >= *total:
 		return true, nil
+	case n == 0:
+		return true, p.incomplete(total, p.read)
 	case p.read >= p.maxRows:
-		return true, fmt.Errorf("plexapi: listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, total)
+		return true, fmt.Errorf("plexapi: listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, *total)
 	}
 	return false, nil
+}
+
+func (p *pager) incomplete(total *int64, read int64) *IncompleteWalkError {
+	return &IncompleteWalkError{Method: http.MethodGet, Path: p.path, Total: total, Read: read}
 }
 
 // rowLimit ends a walk whose total keeps growing: total + size rows read,
@@ -112,14 +152,16 @@ func rowLimit(total int64, size int) int64 {
 // a bound, ascending by UpdatedAt, reading every page from offset 0 with room
 // for size new rows and yielding at most size of them. It never skips by
 // offset: a row is new unless it sits at the bound with a key already yielded
-// there, so a row that moves, goes or arrives mid-walk cannot hide an unread one.
-func walkUpdated(ctx context.Context, sinceUnix int64, size int, wait func(context.Context) error, fetch func(ctx context.Context, since int64, size int) ([]Item, int64, error)) iter.Seq2[Item, error] {
+// there, so a row that moves, goes or arrives mid-walk cannot hide an unread
+// one. tieLimit caps the rows read at one bound, since each of them grows the
+// next request; past it the walk ends on *TieOverflowError.
+func walkUpdated(ctx context.Context, sinceUnix int64, size int, tieLimit int64, wait func(context.Context) error, fetch func(ctx context.Context, since int64, size int) (listedPage[Item], error)) iter.Seq2[Item, error] {
 	return func(yield func(Item, error) bool) {
 		if size <= 0 {
 			yield(Item{}, fmt.Errorf("invalid page size %d", size))
 			return
 		}
-		w := updatedWalk{bound: sinceUnix, size: size, seen: map[string]struct{}{}}
+		w := updatedWalk{bound: sinceUnix, size: size, limit: tieLimit, seen: map[string]struct{}{}}
 		for w.step(ctx, wait, fetch, yield) {
 		}
 	}
@@ -132,8 +174,10 @@ func walkUpdated(ctx context.Context, sinceUnix int64, size int, wait func(conte
 // them from rows past it would count an unyielded row as read.
 type updatedWalk struct {
 	seen          map[string]struct{}
+	path          string
 	bound         int64
 	read, maxRows int64
+	limit         int64
 	size          int
 	started       bool
 }
@@ -145,7 +189,11 @@ func (w *updatedWalk) want() int {
 	return len(w.seen) + w.size
 }
 
-func (w *updatedWalk) step(ctx context.Context, wait func(context.Context) error, fetch func(ctx context.Context, since int64, size int) ([]Item, int64, error), yield func(Item, error) bool) bool {
+func (w *updatedWalk) step(ctx context.Context, wait func(context.Context) error, fetch func(ctx context.Context, since int64, size int) (listedPage[Item], error), yield func(Item, error) bool) bool {
+	if int64(len(w.seen)) >= w.limit {
+		yield(Item{}, w.tieOverflow())
+		return false
+	}
 	if wait != nil {
 		if err := wait(ctx); err != nil {
 			yield(Item{}, err)
@@ -153,39 +201,54 @@ func (w *updatedWalk) step(ctx context.Context, wait func(context.Context) error
 		}
 	}
 	want := w.want()
-	rows, total, err := fetch(ctx, w.bound, want)
+	got, err := fetch(ctx, w.bound, want)
+	if got.path != "" {
+		w.path = got.path
+	}
 	if err == nil {
-		err = w.check(rows, want, total)
+		err = w.check(got.rows, want, got.total)
 	}
 	if err != nil {
-		yield(Item{}, err)
+		yield(Item{}, w.inTie(err))
 		return false
 	}
-	used, fresh := w.take(rows)
+	if got.total == nil {
+		// check refused an answer listing rows under no totalSize, so this
+		// one lists nothing: the listing holds no row past the bound.
+		return false
+	}
+	total := *got.total
+	used, fresh := w.take(got.rows)
 	for i := range fresh {
 		if !yield(fresh[i], nil) {
 			return false
 		}
 	}
-	if used == len(rows) && int64(used) >= total {
+	if used == len(got.rows) && int64(used) >= total {
 		return false
 	}
-	if err := w.advance(rows[:used], fresh, total); err != nil {
+	if err := w.advance(got.rows[:used], fresh, total); err != nil {
 		yield(Item{}, err)
 		return false
 	}
 	return true
 }
 
-func (w *updatedWalk) check(rows []Item, want int, total int64) error {
+func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 	n := len(rows)
+	if total == nil {
+		if n == 0 {
+			return nil
+		}
+		return w.incomplete(nil)
+	}
 	switch {
 	case n > want:
 		return fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, want)
-	case int64(n) > total:
-		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize missing or wrong)", n, total)
-	case n == 0 && total > 0:
-		return fmt.Errorf("plexapi: server sent an empty page of a listing of %d updated at or after %d", total, w.bound)
+	case int64(n) > *total:
+		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, *total)
+	case n == 0 && *total > 0:
+		return w.incomplete(total)
 	}
 	keys := make(map[string]struct{}, n)
 	prev := w.bound
@@ -208,6 +271,34 @@ func (w *updatedWalk) check(rows []Item, want int, total int64) error {
 		}
 	}
 	return nil
+}
+
+// inTie reports an over-cap answer read inside a tie as the tie error: the
+// request that got it grew by every row already read at the bound, so what
+// the answer outgrew is that second and not the listing. Outside a tie the
+// class stands, since the caller's lever there is the read cap.
+func (w *updatedWalk) inTie(err error) error {
+	if len(w.seen) == 0 {
+		return err
+	}
+	if _, ok := errors.AsType[*ResponseTooLargeError](err); !ok {
+		return err
+	}
+	return w.tieOverflow()
+}
+
+func (w *updatedWalk) tieOverflow() *TieOverflowError {
+	return &TieOverflowError{
+		Method: http.MethodGet,
+		Path:   w.path,
+		Bound:  w.bound,
+		Rows:   int64(len(w.seen)),
+		Limit:  w.limit,
+	}
+}
+
+func (w *updatedWalk) incomplete(total *int64) *IncompleteWalkError {
+	return &IncompleteWalkError{Method: http.MethodGet, Path: w.path, Total: total, Read: w.read}
 }
 
 func (w *updatedWalk) take(rows []Item) (used int, fresh []Item) {

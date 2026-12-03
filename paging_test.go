@@ -21,11 +21,13 @@ type pageServer struct {
 	queries []string
 }
 
-// pageReply is one served page; a nonzero status replaces the body.
+// pageReply is one served page; a nonzero status replaces the body, and
+// noTotal omits totalSize from the envelope.
 type pageReply struct {
-	keys   []int
-	total  int64
-	status int
+	keys    []int
+	total   int64
+	status  int
+	noTotal bool
 }
 
 func (p *pageServer) recorded() []string {
@@ -55,6 +57,10 @@ func newPageServer(t *testing.T, page func(Page) pageReply) (*Client, *pageServe
 		rows := make([]string, 0, len(reply.keys))
 		for _, k := range reply.keys {
 			rows = append(rows, fmt.Sprintf(`{"ratingKey":"%d","viewedAt":%d}`, k, 1700000000+k))
+		}
+		if reply.noTotal {
+			fmt.Fprintf(w, `{"MediaContainer":{"size":%d,"Metadata":[%s]}}`, len(reply.keys), strings.Join(rows, ","))
+			return
 		}
 		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, reply.total, len(reply.keys), strings.Join(rows, ","))
 	}))
@@ -333,19 +339,71 @@ func TestWalkSectionItemsTotalGrowsMidWalk(t *testing.T) {
 	}
 }
 
-func TestWalkSectionItemsStopsAtEmptyPage(t *testing.T) {
-	c, ps := newPageServer(t, func(p Page) pageReply {
-		if p.Start >= 3 {
-			return pageReply{total: 10}
+// TestWalkSectionItemsZeroRowPage separates the two zero-row ends: an
+// envelope listing none is a section holding none, and one still advertising
+// rows is a walk that stopped before reading them.
+func TestWalkSectionItemsZeroRowPage(t *testing.T) {
+	t.Run("a listing of none ends complete", func(t *testing.T) {
+		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 0} })
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		if len(keys) != 0 || len(errs) != 0 {
+			t.Errorf("WalkSectionItems over an envelope listing 0 of 0 = %d keys, errors %v, want neither", len(keys), errs)
 		}
-		return pageReply{keys: window(p, 10), total: 10}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
 	})
+
+	t.Run("no row before the total is incomplete", func(t *testing.T) {
+		c, ps := newPageServer(t, func(p Page) pageReply {
+			if p.Start >= 3 {
+				return pageReply{total: 10}
+			}
+			return pageReply{keys: window(p, 10), total: 10}
+		})
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		if len(keys) != 3 || len(errs) != 1 {
+			t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
+		}
+		iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+		}
+		if iw.Total == nil {
+			t.Fatalf("Total = nil, want the 10 rows the envelope advertised")
+		}
+		if *iw.Total != 10 || iw.Read != 3 {
+			t.Errorf("Total, Read = %d, %d, want 10 and 3", *iw.Total, iw.Read)
+		}
+		if !strings.Contains(iw.Path, "X-Plex-Container-Start=3") {
+			t.Errorf("Path = %q, want the zero-row page's own request", iw.Path)
+		}
+		if n := len(ps.recorded()); n != 2 {
+			t.Errorf("requests = %d, want 2 (none after the zero-row page)", n)
+		}
+	})
+}
+
+// An answer that lists rows but no totalSize places none of them in a
+// listing, so the walk cannot report having read the section out.
+func TestWalkSectionItemsMissingTotalIsIncomplete(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply { return pageReply{keys: window(p, 10), noTotal: true} })
 	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
-	if len(errs) != 0 || len(keys) != 3 {
-		t.Errorf("WalkSectionItems = %d keys, errors %v, want 3 keys and none", len(keys), errs)
+	if len(keys) != 3 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
 	}
-	if n := len(ps.recorded()); n != 2 {
-		t.Errorf("requests = %d, want 2 (stop at the empty page)", n)
+	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+	}
+	if !IsIncompleteWalk(errs[0]) {
+		t.Error("IsIncompleteWalk = false, want true")
+	}
+	if iw.Total != nil || iw.Read != 3 {
+		t.Errorf("Total, Read = %v, %d, want nil and 3", iw.Total, iw.Read)
+	}
+	if n := len(ps.recorded()); n != 1 {
+		t.Errorf("requests = %d, want 1 (no page after an answer it cannot place)", n)
 	}
 }
 
@@ -476,17 +534,92 @@ func TestWalkSectionItemsHardPageLimit(t *testing.T) {
 
 // TestWalkSectionItemsPageLimitAtMaxTotal pins that the page budget saturates
 // rather than wrapping when the first page reports totalSize MaxInt64 with a
-// page size of 1: the walk reads page 1, finds it empty, and ends cleanly.
+// page size of 1: the walk reads page 1, finds it empty, and ends there,
+// reporting the rows it read against a total it never reached.
 func TestWalkSectionItemsPageLimitAtMaxTotal(t *testing.T) {
-	c, _ := newPageServer(t, func(p Page) pageReply {
+	c, ps := newPageServer(t, func(p Page) pageReply {
 		if p.Start == 0 {
 			return pageReply{keys: []int{0}, total: math.MaxInt64}
 		}
 		return pageReply{total: math.MaxInt64}
 	})
 	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 1}, nil))
-	if len(keys) != 1 || len(errs) != 0 {
-		t.Errorf("WalkSectionItems(totalSize MaxInt64, size 1) = %d keys, errors %v, want 1 key and none", len(keys), errs)
+	if len(keys) != 1 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems(totalSize MaxInt64, size 1) = %d keys, errors %v, want 1 key and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+	}
+	if iw.Total == nil {
+		t.Fatalf("Total = nil, want the advertised MaxInt64")
+	}
+	if *iw.Total != math.MaxInt64 || iw.Read != 1 {
+		t.Errorf("Total, Read = %d, %d, want %d and 1", *iw.Total, iw.Read, int64(math.MaxInt64))
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2 (the budget saturates instead of wrapping)", n)
+	}
+}
+
+// collectHistory drains a history walk into rating keys and errors.
+func collectHistory(seq func(func(HistoryEntry, error) bool)) (keys []string, errs []error) {
+	for e, err := range seq {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		keys = append(keys, e.RatingKey)
+	}
+	return keys, errs
+}
+
+// The history walk reads through the same pager, so it reports the same two
+// ends on the route that cannot page inside a tie.
+func TestWalkHistoryMissingTotalIsIncomplete(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply { return pageReply{keys: window(p, 6), noTotal: true} })
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	if len(keys) != 2 || len(errs) != 1 {
+		t.Fatalf("WalkHistory = %d rows, errors %v, want 2 rows and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+	}
+	if iw.Total != nil || iw.Read != 2 {
+		t.Errorf("Total, Read = %v, %d, want nil and 2", iw.Total, iw.Read)
+	}
+	if !strings.Contains(iw.Path, "/status/sessions/history/all") {
+		t.Errorf("Path = %q, want the history request", iw.Path)
+	}
+	if n := len(ps.recorded()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+}
+
+func TestWalkHistoryEmptyPageBeforeTotalIsIncomplete(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		if p.Start >= 2 {
+			return pageReply{total: 6}
+		}
+		return pageReply{keys: window(p, 6), total: 6}
+	})
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	if len(keys) != 2 || len(errs) != 1 {
+		t.Fatalf("WalkHistory = %d rows, errors %v, want 2 rows and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteWalkError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteWalkError", errs[0], errs[0])
+	}
+	if iw.Total == nil {
+		t.Fatalf("Total = nil, want the 6 rows the envelope advertised")
+	}
+	if *iw.Total != 6 || iw.Read != 2 {
+		t.Errorf("Total, Read = %d, %d, want 6 and 2", *iw.Total, iw.Read)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2 (none after the zero-row page)", n)
 	}
 }
 

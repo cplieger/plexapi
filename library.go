@@ -36,38 +36,54 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 }
 
 // SectionItemsPage returns one page of a section listing (see
-// SectionItemsPagePath) and the section's totalSize, 0 when Plex omits it.
-// It decodes under the list cap.
+// SectionItemsPagePath) and the section's totalSize. An answer listing rows
+// under no totalSize cannot place them in their listing and is
+// *IncompleteWalkError; one listing no row under none is the empty answer a
+// server holding nothing writes, no rows of 0. It decodes under the list cap.
 func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metadataType int, page Page) ([]Item, int64, error) {
 	path, err := SectionItemsPagePath(section, metadataType, page)
 	if err != nil {
 		return nil, 0, err
 	}
-	return c.listPage(ctx, path)
+	items, total, err := c.listPage(ctx, path)
+	switch {
+	case err != nil:
+		return nil, 0, err
+	case total != nil:
+		return items, *total, nil
+	case len(items) > 0:
+		return nil, 0, &IncompleteWalkError{Method: http.MethodGet, Path: path.String()}
+	}
+	return items, 0, nil
 }
 
-func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, int64, error) {
+func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, *int64, error) {
 	var resp MC[struct {
 		Metadata  []Item `json:"Metadata"`
-		TotalSize int64  `json:"totalSize"`
+		TotalSize *int64 `json:"totalSize"`
 	}]
 	if err := fetchList(ctx, c, path, &resp); err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	return resp.MediaContainer.Metadata, resp.MediaContainer.TotalSize, nil
 }
 
-// WalkSectionItems pages through a section listing from page.Start,
-// page.Size items per request with one request in flight; metadataType
-// filters as in SectionItemsPagePath. It ends at an empty page, one an
-// answer's nonzero totalSize contradicts included, or after totalSize items,
-// and with an error once a growing listing has given page.Size rows past the
-// first page's totalSize. An item added or removed mid-walk can be skipped or
-// read twice. The first error, a cancelled ctx included, is yielded once and
-// ends the walk, as does a non-nil wait's, called before every page request.
+// WalkSectionItems pages through a section listing from page.Start, page.Size
+// items per request with one request in flight; metadataType filters as in
+// SectionItemsPagePath. An end with no error read out every row the answers
+// advertised; *IncompleteWalkError ends a walk whose answer carried no
+// totalSize or no row before the total it advertised, and a plain error one
+// whose request or wait failed, whose answer contradicted the paging asked
+// for, or whose listing still grew page.Size rows past the first totalSize.
+// An item added or removed mid-walk can be skipped or read twice.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
-	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) ([]Item, int64, error) {
-		return c.SectionItemsPage(ctx, section, metadataType, p)
+	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) (listedPage[Item], error) {
+		path, err := SectionItemsPagePath(section, metadataType, p)
+		if err != nil {
+			return listedPage[Item]{}, err
+		}
+		items, total, err := c.listPage(ctx, path)
+		return listedPage[Item]{path: path.String(), total: total, rows: items}, err
 	})
 }
 
@@ -87,18 +103,20 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 // UpdatedSince walks a section's items of metadataType updated at or after
 // sinceUnix (UpdatedSincePath), oldest update first, up to size new items per
 // request, calling a non-nil wait before each. Each request reads from the
-// first item updated at or after the newest updatedAt yielded, so an item that
-// changes mid-walk never hides an unread one; an updated one comes again.
-// Every error is yielded once and ends the walk: a bad argument, a failed wait
-// or request, an answer that ignores the filter, sort, size or totalSize or
-// repeats or omits a ratingKey, and growth past the first totalSize plus size.
+// first item updated at or after the newest updatedAt yielded, so an item
+// changing mid-walk never hides an unread one; an updated one comes again.
+// Errors end the walk: *IncompleteWalkError for an answer carrying no
+// totalSize or no row before the total it advertises, *TieOverflowError past
+// [WithMaxTieRows] rows in one second, a plain one otherwise (docs/walks.md).
 func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int, wait func(context.Context) error) iter.Seq2[Item, error] {
 	if _, err := UpdatedSincePath(section, metadataType, sinceUnix); err != nil {
 		return func(yield func(Item, error) bool) { yield(Item{}, err) }
 	}
-	return walkUpdated(ctx, sinceUnix, size, wait, func(ctx context.Context, since int64, size int) ([]Item, int64, error) {
+	return walkUpdated(ctx, sinceUnix, size, c.maxTieRows, wait, func(ctx context.Context, since int64, size int) (listedPage[Item], error) {
 		// UpdatedSincePath validated the arguments; a later bound is a checked row's, at or above sinceUnix.
-		return c.listPage(ctx, updatedSincePagePath(section, metadataType, since, size))
+		path := updatedSincePagePath(section, metadataType, since, size)
+		rows, total, err := c.listPage(ctx, path)
+		return listedPage[Item]{path: path.String(), total: total, rows: rows}, err
 	})
 }
 
@@ -218,9 +236,9 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 // 0 means unfiltered). It requests a single item and reads the container's
 // totalSize field, because the X-Plex-Container-Total-Size header is empty on
 // a type-filtered query; one row is no listing, so it decodes under the
-// general cap. An answer carrying no envelope counts nothing rather than zero.
-// The count is what the section listed, not what the server holds: it names no
-// server, and a section whose storage is unmounted counts 0 with a 200.
+// general cap. An answer carrying no envelope, or one listing a row under no
+// totalSize, counts nothing rather than zero. The count is what the section
+// listed: it names no server, and an unmounted section counts 0 with a 200.
 func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metadataType int) (int64, error) {
 	listing, err := SectionItemsPath(section)
 	if err != nil {
@@ -235,10 +253,17 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	count := Path{path: listing.path + "?" + q.Encode(), kind: listing.kind}
 
 	var resp MC[struct {
-		TotalSize int64 `json:"totalSize"`
+		Metadata  []struct{} `json:"Metadata"`
+		TotalSize *int64     `json:"totalSize"`
 	}]
 	if err := fetchPath(ctx, c, count, &resp); err != nil {
 		return 0, err
 	}
-	return resp.MediaContainer.TotalSize, nil
+	switch {
+	case resp.MediaContainer.TotalSize != nil:
+		return *resp.MediaContainer.TotalSize, nil
+	case len(resp.MediaContainer.Metadata) > 0:
+		return 0, &IncompleteWalkError{Method: http.MethodGet, Path: count.path}
+	}
+	return 0, nil
 }

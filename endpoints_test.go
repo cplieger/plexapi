@@ -397,6 +397,25 @@ func TestShowForEpisodeGUID(t *testing.T) {
 	})
 }
 
+// An answer listing rows under no totalSize places them in no listing, so the
+// page read refuses it instead of reporting a total of 0.
+func TestSectionItemsPageMissingTotal(t *testing.T) {
+	srv, _ := fixtureServer(t, map[string]string{
+		"/library/sections/2/all": `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7","title":"Movie"}]}}`,
+	})
+	items, total, err := newTestClient(t, srv).SectionItemsPage(t.Context(), "2", 0, Page{Size: 1})
+	iw, ok := errors.AsType[*IncompleteWalkError](err)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *IncompleteWalkError", err, err)
+	}
+	if iw.Total != nil {
+		t.Errorf("Total = %v, want nil: the answer advertised none", iw.Total)
+	}
+	if len(items) != 0 || total != 0 {
+		t.Errorf("SectionItemsPage = %d items, total %d with an error, want no row and 0", len(items), total)
+	}
+}
+
 func TestCountSectionItems(t *testing.T) {
 	srv, seen := fixtureServer(t, map[string]string{
 		"/library/sections/2/all": `{"MediaContainer":{"totalSize":4360}}`,
@@ -428,6 +447,18 @@ func TestCountSectionItems(t *testing.T) {
 		}
 		if strings.Contains((*seen2)[0], "type=") {
 			t.Errorf("unfiltered request %q must not carry a type param", (*seen2)[0])
+		}
+	})
+	t.Run("a row under no totalSize counts nothing", func(t *testing.T) {
+		srv3, _ := fixtureServer(t, map[string]string{
+			"/library/sections/4/all": `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7"}]}}`,
+		})
+		got, err := newTestClient(t, srv3).CountSectionItems(t.Context(), "4", 4)
+		if !IsIncompleteWalk(err) {
+			t.Fatalf("err = %v (%T), want *IncompleteWalkError", err, err)
+		}
+		if got != 0 {
+			t.Errorf("count = %d with an error, want 0", got)
 		}
 	})
 	t.Run("invalid section key rejected before any request", func(t *testing.T) {
@@ -1442,10 +1473,11 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 	}
 	r := func(key string, at int64) updatedRow { return updatedRow{key: key, updated: at} }
 	tests := []struct {
-		name    string
-		answers []string
-		want    string
-		keys    string
+		name       string
+		answers    []string
+		want       string
+		keys       string
+		incomplete bool
 	}{
 		{name: "row below the bound", answers: []string{page(2, r("a", 999), r("b", 1001))}, want: "below"},
 		{name: "rows out of order", answers: []string{page(3, r("a", 1002), r("b", 1001))}, want: "order"},
@@ -1454,11 +1486,14 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 		{name: "row without a ratingKey", answers: []string{page(2, r("a", 1000), r("", 1000))}, want: "no ratingKey"},
 		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: "ratingKey a twice"},
 		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: "ratingKey a twice"},
-		{name: "empty first page below totalSize", answers: []string{page(3)}, want: "empty page"},
+		{
+			name: "empty first page below totalSize", answers: []string{page(3)},
+			want: "no row while its envelope advertised 3", incomplete: true,
+		},
 		{
 			name:    "empty later page below totalSize",
 			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(4)},
-			want:    "empty page", keys: "a,b,c",
+			want:    "no row while its envelope advertised 4", keys: "a,b,c", incomplete: true,
 		},
 		{
 			name:    "no row past the rows already read",
@@ -1481,6 +1516,9 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 			keys, errs := collectItems(newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
 			if got := strings.Join(keys, ","); got != tt.keys || len(errs) != 1 || !strings.Contains(errs[0].Error(), tt.want) {
 				t.Errorf("keys %q, errors %v, want keys %q and one error naming %q", got, errs, tt.keys, tt.want)
+			}
+			if tt.incomplete && (len(errs) != 1 || !IsIncompleteWalk(errs[0])) {
+				t.Errorf("errors %v, want one *IncompleteWalkError: the answer ended the walk short of its own total", errs)
 			}
 			if n := int(requests.Load()); n != len(tt.answers) {
 				t.Errorf("requests = %d, want %d", n, len(tt.answers))
