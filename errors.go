@@ -219,28 +219,30 @@ const (
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised
 	// more rows than it had delivered: rows the server itself counted never
-	// arrived.
+	// arrived. A read starting at or past that count is not this stop: it
+	// ends complete with no row, there being none at or past its offset.
 	StopBelowTotal
 	// StopRowLimit is a read whose answers advertised, or kept delivering,
 	// more rows than the row cap in force ([WithMaxListRows]) lets one read
 	// hold. The read stops there rather than asking for the rows past the
 	// cap; an answer that already held them is yielded first, so what bounds
-	// one answer is [WithMaxListBodyBytes].
+	// one answer is the read cap its path carries.
 	StopRowLimit
 	// StopNoProgress is a page repeating the rows the page before it
 	// delivered: the server is answering every offset with the same window,
-	// so the rest of the listing cannot be reached by paging.
+	// so the rest of the listing cannot be reached by paging. That page's
+	// rows are yielded a second time before the stop and Read counts them.
 	StopNoProgress
 )
 
 // IncompleteReadError is returned when a listing read did not deliver the
 // rows it accounted for: Stop names which stop happened, Read is the rows the
 // read got through, and Total the highest row count its answers advertised (0
-// when none did). A walk ending with no error read every row its answers
-// advertised, and any error ends it incomplete. No end here is a verdict on an
-// item: no listing answer names the server that answered it, so absence stays
-// the caller's conclusion from a complete walk plus a pinned server
-// ([Client.Identity]).
+// when none did). A walk ending with no error read every row at or past
+// page.Start its answers advertised, and any error ends it incomplete. No end
+// here is a verdict on an item: no listing answer names the server that
+// answered it, so absence stays the caller's conclusion from a complete walk
+// plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
@@ -253,8 +255,9 @@ type IncompleteReadError struct {
 	// Total is the row count the read had been told to expect, the highest
 	// totalSize it saw, and 0 when no answer carried one.
 	Total int64
-	// Read is the rows the read got through before it stopped. A one-shot
-	// read ([Client.SectionItemsPage], [Client.CountSectionItems]) reads no
+	// Read is the rows the read got through before it stopped, the rows a
+	// StopNoProgress page handed over twice included. A one-shot read
+	// ([Client.SectionItemsPage], [Client.CountSectionItems]) reads no
 	// page, so it reports 0, and [Client.SectionItems] discards the rows it
 	// counts here rather than handing back half a listing.
 	Read int64

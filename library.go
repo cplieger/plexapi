@@ -81,10 +81,10 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, *int64, e
 
 // WalkSectionItems pages through a section listing from page.Start, page.Size
 // items per request with one in flight, in SectionItemsPagePath's order and
-// filter. An end with no error read out every row the answers advertised;
-// *IncompleteReadError ends a walk an answer stopped short, its Stop naming
-// which (docs/walks.md), and a plain error one whose request or wait failed,
-// whose answer contradicted the paging asked for, or whose listing still grew
+// filter. An end with no error read out every row at or past page.Start its
+// answers advertised; *IncompleteReadError ends one an answer stopped short
+// (docs/walks.md), and a plain error one whose request or wait failed, whose
+// answer contradicted the paging asked for, or whose listing still grew
 // page.Size rows past the first totalSize. An item added, removed or updated
 // mid-walk can be skipped or read twice, updatedAt being the sort's first key.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
@@ -99,7 +99,10 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 				return listedPage[Item]{}, err
 			}
 			items, total, err := c.listPage(ctx, path)
-			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: items}, err
+			if err != nil {
+				return listedPage[Item]{}, err
+			}
+			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: items}, nil
 		},
 	})
 }
@@ -137,7 +140,10 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 			// UpdatedSincePath validated the arguments; a later bound is a checked row's, at or above sinceUnix.
 			path := updatedSincePagePath(section, metadataType, since, size)
 			rows, total, err := c.listPage(ctx, path)
-			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: rows}, err
+			if err != nil {
+				return listedPage[Item]{}, err
+			}
+			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: rows}, nil
 		},
 	})
 }

@@ -1562,6 +1562,44 @@ func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
 	}
 }
 
+// A listing whose at-or-after-bound count stays under the cap while its rows
+// keep arriving is stopped by the rows the walk has read, as the offset walks
+// are. No recording covers a section edited as fast as it is read, so this
+// runs against a fake server.
+func TestUpdatedSinceStopsAtTheRowCapWhileReading(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		since, err := strconv.ParseInt(r.URL.Query().Get("updatedAt>"), 10, 64)
+		if err != nil {
+			http.Error(w, "want the updatedAt filter", http.StatusBadRequest)
+			return
+		}
+		rows := tiedRows(since+1, fmt.Sprintf("a%d", since+1))
+		rows = append(rows, tiedRows(since+2, fmt.Sprintf("a%d", since+2))...)
+		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":3,"size":2,"Metadata":[%s]}}`, updatedRowsJSON(rows))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1), WithMaxListRows(3))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
+	if got, want := strings.Join(keys, ","), "a1001,a1002,a1003,a1004"; got != want {
+		t.Errorf("keys = %s, want %s (every row read before the cap is yielded)", got, want)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errors = %v, want exactly one", errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopRowLimit || iw.Read != 4 || iw.Limit != 3 {
+		t.Errorf("Stop, Read, Limit = %v, %d, %d, want %v, 4 and 3", iw.Stop, iw.Read, iw.Limit, StopRowLimit)
+	}
+	if n := requests.Load(); n != 2 {
+		t.Errorf("requests = %d, want 2", n)
+	}
+}
+
 // A second holding exactly the limit in rows is read out: every row of it came
 // back, so the next request moves past it instead of growing again.
 func TestUpdatedSinceTieAtTheLimitReadsOut(t *testing.T) {
@@ -1611,6 +1649,9 @@ func TestUpdatedSinceTieOverflowOnOverCapAnswer(t *testing.T) {
 	}
 	if to.Bound != 1000 || to.Rows != 2 {
 		t.Errorf("Bound, Rows = %d, %d, want 1000 and 2", to.Bound, to.Rows)
+	}
+	if to.Path != "/library/sections/2/all" {
+		t.Errorf("Path = %q, want /library/sections/2/all, the route of the answer the cap refused", to.Path)
 	}
 	if _, ok := errors.AsType[*ResponseTooLargeError](errs[0]); !ok {
 		t.Errorf("error = %v, want the read-cap refusal recoverable as its Cause", errs[0])

@@ -12,8 +12,9 @@ import (
 
 // listedPage is one answered page of a walk: its rows, the row count its
 // envelope advertised (nil when it carried no totalSize) and the route the
-// request went to, which names the answer in an *IncompleteReadError. A fetch
-// that fails still carries the route of the request it sent.
+// request went to, which names the answer in an *IncompleteReadError. Only an
+// answered page carries a route: no stop is reported for a request that
+// failed, so a failed fetch leaves the route the page before it set.
 type listedPage[T any] struct {
 	route string
 	total *int64
@@ -21,9 +22,9 @@ type listedPage[T any] struct {
 }
 
 // listWalk is one offset-paged read: where it starts and how wide its
-// requests are (page), the rows one read may hold (rowCap, 0 for no cap), the
-// row identity that lets a repeated page be recognised (key), a wait called
-// before each request and the fetch that sends it.
+// requests are (page), the rows one read may hold (rowCap), the row identity
+// that lets a repeated page be recognised (key), a wait called before each
+// request and the fetch that sends it.
 type listWalk[T any] struct {
 	key    func(T) string
 	wait   func(context.Context) error
@@ -152,6 +153,12 @@ func (p *pager) advance(n int, total *int64, keys []string) (bool, error) {
 	if n > math.MaxInt-p.next.Start {
 		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
 	}
+	// A page after the first holding more rows than asked places none of
+	// them: stepping past its rows would skip the rows it never sent, which
+	// the first page's own arms refuse below for the same reason.
+	if p.pages > 0 && n > p.next.Size {
+		return true, fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, p.next.Size)
+	}
 	if keys != nil && slices.Equal(keys, p.prevKeys) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
@@ -220,10 +227,10 @@ func (p *pager) advanceCounted(n int, total int64) (bool, error) {
 // capped ends a read that has held, or has been told to expect, more rows than
 // the row cap allows. The read stops here rather than asking for the rows past
 // the cap; an answer that already held them is yielded first, so what bounds
-// one answer is WithMaxListBodyBytes. It is the backstop under which a
-// totalless server ignoring the offset cannot page for ever.
+// one answer is the read cap its path carries. It is the backstop under which
+// a totalless server ignoring the offset cannot page for ever.
 func (p *pager) capped() (bool, error) {
-	if p.rowCap <= 0 || (p.read <= p.rowCap && p.lastTotal <= p.rowCap) {
+	if p.read <= p.rowCap && p.lastTotal <= p.rowCap {
 		return false, nil
 	}
 	err := p.incomplete(StopRowLimit, p.read)
@@ -393,7 +400,7 @@ func (w *updatedWalk) checkCounts(n, want int, total int64) error {
 		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, total)
 	case n == 0 && w.lastTotal > 0:
 		return w.incomplete(StopBelowTotal)
-	case w.spec.rowCap > 0 && total > w.spec.rowCap:
+	case total > w.spec.rowCap:
 		return w.rowCapped()
 	}
 	return nil
@@ -492,6 +499,8 @@ func (w *updatedWalk) advance(consumed, fresh []Item, total int64) error {
 	switch {
 	case len(fresh) == 0:
 		return fmt.Errorf("plexapi: server sent no unread row updated at or after %d (%d rows of %d, all read)", w.bound, len(consumed), total)
+	case w.read > w.spec.rowCap:
+		return w.rowCapped()
 	case w.read >= w.maxRows:
 		return fmt.Errorf("plexapi: updated-since listing still growing after %d rows (%d at or after %d)", w.read, total, w.bound)
 	}

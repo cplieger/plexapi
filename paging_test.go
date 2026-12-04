@@ -223,6 +223,62 @@ func TestWalkSectionItemsLaterPageIgnoringOffset(t *testing.T) {
 	}
 }
 
+// TestWalkSectionItemsLaterPageIgnoringPageSize pins that a page after the
+// first holding more rows than asked ends the walk: its rows place nothing,
+// and stepping past them would skip the rows the server never sent. The rows
+// it did send are yielded before the stop, as every page's are.
+func TestWalkSectionItemsLaterPageIgnoringPageSize(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		if p.Start == 0 {
+			return pageReply{keys: window(p, 10), total: 10}
+		}
+		return pageReply{keys: window(Page{Size: 6}, 6), total: 10}
+	})
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}, nil))
+	if len(errs) != 1 {
+		t.Fatalf("WalkSectionItems errors = %v, want exactly one", errs)
+	}
+	if got, want := errs[0].Error(), "plexapi: server ignored the page size and sent 6 rows for 2"; got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+	if IsIncompleteRead(errs[0]) {
+		t.Errorf("error = %v, want a plain wire fault rather than an incomplete read", errs[0])
+	}
+	if got, want := strings.Join(keys, ","), "0,1,0,1,2,3,4,5"; got != want {
+		t.Errorf("keys = %s, want %s", got, want)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2", n)
+	}
+}
+
+// TestWalkSectionItemsStartAtOrPastTheTotal pins the rule against the window
+// the walk asked for: a walk starting at or past the advertised count has no
+// row to read and is complete, while one below it that gets no row is not.
+func TestWalkSectionItemsStartAtOrPastTheTotal(t *testing.T) {
+	t.Run("start at the total reads complete", func(t *testing.T) {
+		c, _ := newPageServer(t, listing(5))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 5, Size: 10}, nil))
+		if len(keys) != 0 || len(errs) != 0 {
+			t.Errorf("WalkSectionItems(Start 5) of 5 rows = keys %v, errors %v, want no key and no error", keys, errs)
+		}
+	})
+	t.Run("no row below the total is incomplete", func(t *testing.T) {
+		c, _ := newPageServer(t, func(Page) pageReply { return pageReply{total: 5} })
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 2, Size: 10}, nil))
+		if len(keys) != 0 || len(errs) != 1 {
+			t.Fatalf("WalkSectionItems(Start 2) of 5 rows = keys %v, errors %v, want no key and one error", keys, errs)
+		}
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if iw.Stop != StopBelowTotal || iw.Total != 5 || iw.Read != 0 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 5 and 0", iw.Stop, iw.Total, iw.Read, StopBelowTotal)
+		}
+	})
+}
+
 // TestWalkSectionItemsRowsPastTheTotalIsAWireFault pins the verdict both
 // walks give one answer: a totalSize below the rows delivered, a negative one
 // included, is the server contradicting itself, so no row of it is yielded.

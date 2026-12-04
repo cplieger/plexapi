@@ -8,8 +8,8 @@ and behaves.
 A walk used to be able to end early and silently: a page of zero rows ended it with a nil error even
 when that same answer's `totalSize` said the listing held more. This release makes a walk report
 whether it read everything, so the rule is one sentence: **a walk that ends with no error read every
-row its own answers advertised, and any error ends it incomplete.** Match the new error, and keep
-reading none of them as absence.
+row at or past `page.Start` that its own answers advertised, and any error ends it incomplete.**
+Match the new error, and keep reading none of them as absence.
 
 What changed in the answers you get:
 
@@ -23,6 +23,7 @@ What changed in the answers you get:
 | an answer whose `totalSize` is below the rows it delivered, a negative one included | a plain error naming the wrong `totalSize`, and none of its rows | the server contradicted itself: a wire fault, not an incomplete read, and both walks now give that answer the same verdict |
 | the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 with no earlier answer of the read counting more | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
+| a page answered from a `page.Start` at or past the `totalSize` it advertises | no error, no row | the walk asked for a window the listing has no row in, so it read that window out; a caller resuming at the offset it stopped at gets this answer |
 | an envelope listing no row under no `totalSize` later in the same walk | `*IncompleteReadError` with `Stop` `StopBelowTotal` | an answer counting nothing contradicts an earlier answer of the walk that counted rows it never delivered, and both walks give that answer the same stop |
 | an `UpdatedSince` answer whose bound second holds more rows than `WithMaxTieRows` allows | `*TieOverflowError` with `Bound`, `Rows`, `Limit` and `Cause` nil | the incremental walk cannot step into that second by offset without risking a skipped row, so it stops there |
 | an `UpdatedSince` answer over the read cap, after rows were already read at the bound | `*TieOverflowError` carrying that refusal as `Cause`, which `errors.As` still matches as `*ResponseTooLargeError` | the request grew by the rows read at that second, so what the answer outgrew is the second, not the listing |
@@ -73,17 +74,22 @@ Steps:
   derived in its own documentation. A second holding exactly the limit is read out rather than
   refused: the walk ends only where a second holds more rows than the limit.
 - Every section listing read now sends `includeGuids=1`, so the rows from `SectionItems`,
-  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince` all carry their external
+  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince` ask for their external
   `Guid` array. A test or proxy rule that pins those request strings has to be updated; nothing in the
-  decoded rows was removed. It is the same request count as before, and it means an empty `Guid` array
-  says the item has no external identifier rather than saying which call fetched the row, so an index
-  fed by a full read and refreshed by an incremental poll no longer overwrites identifiers with
-  blanks. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch
+  decoded rows was removed. It is the same request count as before. What a listing row does with the
+  parameter is not measured: the capture set predates it and the measurement is owed in
+  `testdata/README.md`, so read a blank `Guid` array on a listing row as unmeasured rather than as an
+  item with no external identifier, and confirm it by key, where an empty array is measured to mean
+  exactly that. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch
   `README.md` documents, is asking the plain listing and gets rows without that array.
 - `UpdatedSince` and the section reads now send `sort=updatedAt:asc,id:asc`, measured honoured, so a
   resumed walk reads a tied second in the same order. `WalkHistory` cannot: that route answers 400 to
   a comma-bearing sort, so it keeps one key and has no order inside a tied `viewedAt` second. The two
-  walks have different shapes for that reason, which `docs/walks.md` states.
+  walks have different shapes for that reason, which `docs/walks.md` states. What it costs a caller:
+  a `WalkHistory` nil end counts rows rather than identifying them, so a `viewedAt` second split
+  across two pages can hand one row over twice and leave another unread with no error at all. Where
+  that matters, narrow `sinceUnix` until one answer covers the window, and reconcile the rows by
+  `HistoryKey`. A section walk has no such gap inside a second.
 - `UpdatedSince` is the one listing read that still refuses a server advertising no `totalSize` at
   all: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer
   listing rows under no count ends it on `StopNoTotal`. Read such a server's sections with
