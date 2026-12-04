@@ -5,11 +5,13 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1142,7 +1144,7 @@ func rowReads() []rowRead {
 			rows, err := c.AllLeaves(t.Context(), "7")
 			return len(rows), err
 		}},
-		{name: "ItemsByGUID", path: "GET /library/all?guid=", call: func(t *testing.T, c *Client) (int, error) {
+		{name: "ItemsByGUID", path: "GET /library/all", call: func(t *testing.T, c *Client) (int, error) {
 			rows, err := c.ItemsByGUID(t.Context(), "plex://episode/abc")
 			return len(rows), err
 		}},
@@ -1168,11 +1170,11 @@ func rowReads() []rowRead {
 			rows, err := c.Accounts(t.Context())
 			return len(rows), err
 		}},
-		{name: "StatisticsResources", path: "GET /statistics/resources?timespan=6", call: func(t *testing.T, c *Client) (int, error) {
+		{name: "StatisticsResources", path: "GET /statistics/resources", call: func(t *testing.T, c *Client) (int, error) {
 			rows, err := c.StatisticsResources(t.Context(), 6)
 			return len(rows), err
 		}},
-		{name: "StatisticsBandwidth", path: "GET /statistics/bandwidth?timespan=6", call: func(t *testing.T, c *Client) (int, error) {
+		{name: "StatisticsBandwidth", path: "GET /statistics/bandwidth", call: func(t *testing.T, c *Client) (int, error) {
 			rows, err := c.StatisticsBandwidth(t.Context(), 6)
 			return len(rows), err
 		}},
@@ -1285,7 +1287,7 @@ func valueReads() []valueRead {
 			}
 			return err
 		}},
-		{name: "Providers", path: "GET /media/providers?includeStorage=1", call: func(t *testing.T, c *Client) error {
+		{name: "Providers", path: "GET /media/providers", call: func(t *testing.T, c *Client) error {
 			got, err := c.Providers(t.Context())
 			if got != nil {
 				t.Errorf("Providers = %+v, want no provider tree", got)
@@ -1502,4 +1504,165 @@ func TestGetDecodesTheCallersResultUnchecked(t *testing.T) {
 			t.Errorf("Size = %d, want the 7 the answer carried", got.MediaContainer.Size)
 		}
 	})
+}
+
+// TestBodyCutAfterItsValueIsAnUnfinishedTransfer pins the edge of the rule at
+// the one input the probe for data after the JSON value cannot judge by
+// content: a transfer that stopped short of its promised length once the value
+// was complete carries no appended data, so it is an incomplete answer like a
+// body cut mid-value and the same request can answer completely next time.
+func TestBodyCutAfterItsValueIsAnUnfinishedTransfer(t *testing.T) {
+	const body = `{"MediaContainer":{"size":1}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(plexProtocolHeader, "1.0")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)+50))
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+
+	var got struct {
+		MediaContainer struct {
+			Size int `json:"size"`
+		} `json:"MediaContainer"`
+	}
+	err := newTestClient(t, srv).Get(t.Context(), "/:/prefs", &got)
+	if err == nil {
+		t.Fatal("Get = nil error, want the unfinished transfer reported")
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("err = %v (%T), want the io.ErrUnexpectedEOF the cut carries", err, err)
+	}
+	if IsUnknownAnswer(err) {
+		t.Error("the transfer did not finish, so the answer is incomplete rather than unusable")
+	}
+	if !httpclient.IsTransient(err) {
+		t.Error("the same request can answer completely next time, so it is worth re-asking")
+	}
+	if strings.Contains(err.Error(), "data after the JSON value") {
+		t.Errorf("message %q names appended data, which a cut transfer does not carry", err)
+	}
+}
+
+// TestUnusable200IsUnknownAnswer pins the one rule a 200 follows: a body that
+// is not a usable Plex answer is an unknown answer whatever its shape. Each
+// shape below is what a wrong base URL or a proxy writes and no Plex server
+// does; returned untyped, they reached a consumer as transient faults, so a
+// refresh loop re-asked every few seconds behind a warning instead of naming
+// the misconfiguration. A body cut mid-value is the edge of the rule: that
+// transfer did not finish, so it stays a transient decode error
+// (TestStreamDecodeEdges).
+func TestUnusable200IsUnknownAnswer(t *testing.T) {
+	bodies := []struct {
+		name string
+		body string
+		says string
+	}{
+		{
+			name: "two concatenated envelopes",
+			body: `{"MediaContainer":{"machineIdentifier":"id1"}}{"MediaContainer":{}}`,
+			says: "data after the JSON value",
+		},
+		{
+			name: "an envelope with an error page appended",
+			body: `{"MediaContainer":{"machineIdentifier":"id1"}}<html>502 Bad Gateway</html>`,
+			says: "data after the JSON value",
+		},
+		{name: "two empty objects", body: `{}{}`, says: "data after the JSON value"},
+		{
+			name: "a stream of JSON values",
+			body: "{\"MediaContainer\":{}}\n{\"MediaContainer\":{}}\n",
+			says: "data after the JSON value",
+		},
+		{name: "a single space", body: " ", says: "starts no JSON value"},
+		{name: "a newline alone", body: "\n", says: "starts no JSON value"},
+		{name: "whitespace alone", body: " \t\r\n ", says: "starts no JSON value"},
+		// A trailer that begins a JSON scalar and stops mid-token makes
+		// encoding/json synthesise the io.ErrUnexpectedEOF a cut transfer
+		// also produces, so the presence of the byte, not what it parses
+		// as, is what separates these from TestBodyCutAfter...Transfer.
+		{
+			name: "a trailing true that runs out",
+			body: `{"MediaContainer":{}} tru`,
+			says: "data after the JSON value",
+		},
+		{
+			name: "a trailing false that runs out",
+			body: `{"MediaContainer":{}} fals`,
+			says: "data after the JSON value",
+		},
+		{
+			name: "a trailing null that runs out",
+			body: `{"MediaContainer":{}} nul`,
+			says: "data after the JSON value",
+		},
+		{
+			name: "a trailing string left unterminated",
+			body: `{"MediaContainer":{}} "abc`,
+			says: "data after the JSON value",
+		},
+	}
+	reads := []struct {
+		name  string
+		route string
+		call  func(t *testing.T, c *Client) error
+	}{
+		{name: "Identity", route: "GET /", call: func(t *testing.T, c *Client) error {
+			got, err := c.Identity(t.Context())
+			if got != nil {
+				t.Errorf("Identity = %+v, want no identity", got)
+			}
+			return err
+		}},
+		{name: "Sections", route: "GET /library/sections", call: func(t *testing.T, c *Client) error {
+			rows, err := c.Sections(t.Context())
+			if len(rows) != 0 {
+				t.Errorf("Sections = %d rows, want none", len(rows))
+			}
+			return err
+		}},
+		// Get with a caller-owned decode target is the call shape where this
+		// class replaces what used to be a decode error, so the rule is pinned
+		// on an endpoint the library has no typed method for too.
+		{name: "Get", route: "GET /:/prefs", call: func(t *testing.T, c *Client) error {
+			var got struct {
+				MediaContainer struct {
+					Size int `json:"size"`
+				} `json:"MediaContainer"`
+			}
+			err := c.Get(t.Context(), "/:/prefs", &got)
+			if got.MediaContainer.Size != 0 {
+				t.Errorf("Get decoded size %d, want nothing", got.MediaContainer.Size)
+			}
+			return err
+		}},
+	}
+	for _, read := range reads {
+		for _, tt := range bodies {
+			t.Run(read.name+", "+tt.name, func(t *testing.T) {
+				err := read.call(t, newTestClient(t, keylessAnswerServer(tt.body)(t)))
+				if err == nil {
+					t.Fatalf("%s = nil error: a caller reads this answer as the server's own", read.name)
+				}
+				if !IsUnknownAnswer(err) {
+					t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+				}
+				ua, _ := errors.AsType[*UnknownAnswerError](err)
+				if ua.Code != http.StatusOK {
+					t.Errorf("Code = %d, want 200", ua.Code)
+				}
+				if httpclient.IsTransient(err) {
+					t.Error("the same origin answers the same way, so this is not worth re-asking")
+				}
+				if IsConfigError(err) {
+					t.Error("IsConfigError reports a 4xx StatusError, not an unusable 200")
+				}
+				if !strings.Contains(err.Error(), tt.says) {
+					t.Errorf("message %q does not say what made the answer unusable", err)
+				}
+				if !strings.Contains(err.Error(), read.route) {
+					t.Errorf("message %q does not name the call", err)
+				}
+			})
+		}
+	}
 }

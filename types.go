@@ -3,6 +3,7 @@ package plexapi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 )
@@ -156,21 +157,24 @@ func (r RatingKey) String() string { return string(r) }
 // against the key Plex answers with.
 func (r RatingKey) Validate() error {
 	if r == "" || r[0] == '0' {
-		return invalidKey(r)
+		return invalidKey()
 	}
 	for i := range len(r) {
 		if r[i] < '0' || r[i] > '9' {
-			return invalidKey(r)
+			return invalidKey()
 		}
 	}
 	if _, err := strconv.ParseInt(string(r), 10, 64); err != nil {
-		return invalidKey(r)
+		return invalidKey()
 	}
 	return nil
 }
 
-func invalidKey(r RatingKey) error {
-	return fmt.Errorf("invalid rating key %q", string(r))
+// invalidKey names the rule the key broke and never renders the key: a rating
+// key is a caller-supplied value, which can carry a credential into a
+// consumer's logs, and the caller holds the value it passed.
+func invalidKey() error {
+	return errors.New("invalid rating key: a rating key must be a canonical decimal integer")
 }
 
 // Item is Plex's polymorphic metadata item: episodes, seasons, shows,

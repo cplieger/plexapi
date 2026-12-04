@@ -17,6 +17,12 @@ import (
 // via WithTVBaseURL.
 const plexTVBase = "https://plex.tv"
 
+// sharedServersRoute is the shared_servers endpoint's route, which is what its
+// errors name. The machine identifier reaches the request path and never an
+// error: no rule bounds its shape, so it can carry a credential into a
+// consumer's logs, and the caller holds the value it passed.
+const sharedServersRoute = "/api/servers/{machineIdentifier}/shared_servers"
+
 // SharedServer is one <SharedServer> element from the plex.tv
 // shared_servers endpoint: a user the server is shared with, and the
 // user-scoped access token for it.
@@ -92,7 +98,7 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 	apiPath := "/api/servers/" + url.PathEscape(machineIdentifier) + "/shared_servers"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.base+apiPath, http.NoBody)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("plex.tv shared_servers: building request: %w", httpclient.LogSafeError(err))
 	}
 	req.Header.Set("Accept", "application/xml")
 	req.Header.Set("X-Plex-Token", string(t.token))
@@ -105,14 +111,19 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 
 	if resp.StatusCode != http.StatusOK {
 		httpclient.DrainClose(resp.Body)
-		return nil, &StatusError{Method: http.MethodGet, Path: apiPath, Status: resp.Status, Code: resp.StatusCode}
+		return nil, &StatusError{
+			Method: http.MethodGet, Path: sharedServersRoute,
+			Status: resp.Status, Code: resp.StatusCode,
+		}
 	}
 	body, err := httpclient.ReadLimitedBody(resp.Body, DefaultMaxBodyBytes)
 	if err != nil {
 		if _, ok := errors.AsType[*httpclient.ResponseTooLargeError](err); ok {
-			return nil, &ResponseTooLargeError{Method: http.MethodGet, Path: apiPath, Limit: DefaultMaxBodyBytes}
+			return nil, &ResponseTooLargeError{
+				Method: http.MethodGet, Path: sharedServersRoute, Limit: DefaultMaxBodyBytes,
+			}
 		}
-		return nil, fmt.Errorf("plex.tv shared_servers: reading body: %w", err)
+		return nil, fmt.Errorf("plex.tv shared_servers: reading body: %w", httpclient.LogSafeError(err))
 	}
 	if len(body) == 0 {
 		return nil, nil

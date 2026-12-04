@@ -9,20 +9,25 @@ import (
 )
 
 // UnknownAnswerError is returned when Plex's answer does not say whether this
-// server holds what the request named. Its 404 answers a call naming an
-// object (an item, a section, a media part) and one no builder classified
-// ([RawPath], [RawListPath]); its 200 answers a by-key read whose envelope
-// lacks the asked key, and a read with a typed decode target whose answer
-// carried no MediaContainer at all ([Client.Get] judges no answer's shape, so
-// there the caller owns that check). A 404 names no server, so four different
-// causes answer identically (testdata/README.md).
+// server holds what the request named. Its 404 answers a call naming an object
+// (an item, a section, a media part) and one no builder classified ([RawPath],
+// [RawListPath]); its 200 answers a body no read can use whatever its shape,
+// which its message names. A 404 names no server, so four different causes
+// answer identically (testdata/README.md).
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string
-	// Path is the server-relative request path.
+	// Path is the request's route: the server-relative path alone, with the
+	// query string stripped. A path a caller builds ([Client.Get],
+	// [Client.GetInto], [RawPath]) is rendered as written, so a credential
+	// pasted into one of its route segments survives here; the one route this
+	// package builds from an argument, [TV.SharedServers], names that
+	// segment's placeholder rather than the identifier passed. Plex accepts
+	// X-Plex-Token as a query parameter, so a query a caller built can carry
+	// the credential, and this field reaches a consumer's logs.
 	Path string
-	// Code is the answer's status: 404, or 200 for an answer that held neither
-	// the asked rating key nor a MediaContainer envelope.
+	// Code is the answer's status: 404, or 200 for an answer Plex wrote that no
+	// read can use.
 	Code int
 
 	// namedObject records that the request's path addressed an object, which
@@ -31,21 +36,49 @@ type UnknownAnswerError struct {
 	// one the builder never claimed.
 	namedObject bool
 
-	// envelopeless records that the answer carried no MediaContainer envelope,
-	// so it carries no payload at all. An envelope with zero rows is a
-	// complete answer and never produces this error.
-	envelopeless bool
+	// flaw records what made a 200 unusable, which is what Error names. Its
+	// zero value is the keyless answer, so a value built outside this package
+	// reports the case its exported fields describe rather than one only this
+	// package detects.
+	flaw answerFlaw
 }
+
+// answerFlaw says what made a 200 unusable: one rule, "a 200 that is not a
+// usable Plex answer is an unknown answer", holds for every body shape, so a
+// new shape adds a message here rather than a second error class.
+type answerFlaw int
+
+const (
+	// answerKeyless is an envelope that does not hold the asked rating key.
+	answerKeyless answerFlaw = iota
+	// answerEnvelopeless is a body carrying no MediaContainer envelope at all.
+	answerEnvelopeless
+	// answerTrailingData is a body carrying more than one JSON value.
+	answerTrailingData
+	// answerValueless is a non-empty body that starts no JSON value at all.
+	answerValueless
+)
 
 // Error implements the error interface.
 func (e *UnknownAnswerError) Error() string {
 	if e.Code == http.StatusOK {
-		if e.envelopeless {
+		switch e.flaw {
+		case answerEnvelopeless:
 			return fmt.Sprintf("plex %s %s: Plex answered 200 with no MediaContainer envelope, so "+
 				"the answer carries no payload at all, which is not an envelope carrying nothing: "+
 				"an empty body, null or {} is what a wrong base URL or a non-Plex origin answers, "+
 				"while a Plex server answers an envelope whatever it holds, one with zero rows "+
 				"when it holds nothing", e.Method, e.Path)
+		case answerTrailingData:
+			return fmt.Sprintf("plex %s %s: Plex answered 200 with data after the JSON value, so "+
+				"the body is not one Plex answer: two concatenated answers, a stream of JSON "+
+				"values or an error page appended to an envelope is what a wrong base URL or a "+
+				"proxy answers, while a Plex server answers exactly one JSON value", e.Method, e.Path)
+		case answerValueless:
+			return fmt.Sprintf("plex %s %s: Plex answered 200 with a body that starts no JSON "+
+				"value, so the answer carries no payload at all: whitespace alone is what a wrong "+
+				"base URL, a non-Plex origin or a proxy answers, and the same origin answers it "+
+				"the same way, while a Plex server answers exactly one JSON value", e.Method, e.Path)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
@@ -125,6 +158,8 @@ var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than on
 // non-200 answer, 404 included, and checks no marker.
 type StatusError struct {
 	Method string
+	// Path is the request's route, with no query string, for the reason
+	// [UnknownAnswerError.Path] gives.
 	Path   string
 	Status string
 	Code   int
@@ -160,8 +195,10 @@ func IsConfigError(err error) bool {
 // endpoint's read cap.
 type ResponseTooLargeError struct {
 	Method string
-	Path   string
-	Limit  int64
+	// Path is the request's route, with no query string, for the reason
+	// [UnknownAnswerError.Path] gives.
+	Path  string
+	Limit int64
 }
 
 // Error implements the error interface.
