@@ -401,6 +401,33 @@ func TestWalkSectionItemsZeroRowPage(t *testing.T) {
 	})
 }
 
+// A mid-walk answer counting nothing does not end a walk complete: a read is
+// judged against the highest count its own answers gave, so an answer
+// contradicting an earlier count of the same read stops it short.
+func TestWalkSectionItemsZeroTotalAfterACountedAnswer(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		if p.Start >= 3 {
+			return pageReply{total: 0}
+		}
+		return pageReply{keys: window(p, 6), total: 6}
+	})
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	if len(keys) != 3 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 3 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 3: the first page counted 6",
+			iw.Stop, iw.Total, iw.Read, StopBelowTotal)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2 (none after the answer counting nothing)", n)
+	}
+}
+
 // A listing whose answers never carry a totalSize is read out page by page and
 // ends complete. Nothing in such an answer counts rows, so the end has to be
 // the server's own: a rowless answer. A page shorter than the window is a
@@ -453,6 +480,28 @@ func TestWalkSectionItemsNoTotalRepeatedPageStops(t *testing.T) {
 	}
 }
 
+// A server answering every offset with the same window cannot be paged
+// whatever its envelopes count, so a counted listing reports it too.
+func TestWalkSectionItemsRepeatedCountedPageStops(t *testing.T) {
+	c, ps := newPageServer(t, func(p Page) pageReply {
+		return pageReply{keys: window(Page{Size: p.Size}, 3), total: 9}
+	})
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	if len(keys) != 6 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the two answers' rows and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopNoProgress || iw.Total != 9 || iw.Read != 6 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 9 and 6", iw.Stop, iw.Total, iw.Read, StopNoProgress)
+	}
+	if n := len(ps.recorded()); n != 2 {
+		t.Errorf("requests = %d, want 2 (the repeat is recognised at once)", n)
+	}
+}
+
 // A count above the row cap ends the read on its first answer: the rows past
 // the cap are never asked for, so an origin advertising millions of them does
 // not decide how much one read holds.
@@ -474,6 +523,30 @@ func TestWalkSectionItemsAdvertisedTotalPastTheRowCap(t *testing.T) {
 	}
 	if n := len(ps.recorded()); n != 1 {
 		t.Errorf("requests = %d, want 1 (the count is read before the next request)", n)
+	}
+}
+
+// A server that ignores paging and answers the listing whole is held to the
+// row cap too, so the cap bounds what one read holds whatever shape the rows
+// arrive in.
+func TestWalkSectionItemsWholeListingPastTheRowCap(t *testing.T) {
+	c, ps := newPageServer(t, func(Page) pageReply {
+		return pageReply{keys: window(Page{Size: 50}, 50), total: 50}
+	}, WithMaxListRows(10))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	if len(keys) != 50 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the answer's rows and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopRowLimit || iw.Total != 50 || iw.Read != 50 || iw.Limit != 10 {
+		t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 50, 50 and 10",
+			iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
+	}
+	if n := len(ps.recorded()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
 	}
 }
 

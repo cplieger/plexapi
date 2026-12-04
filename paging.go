@@ -82,9 +82,8 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 }
 
 // rowKeys is the page's rows by identity, nil when the row type has none or
-// any row's is empty: an unidentified page cannot be compared with the page
-// before it, and treating one as new would hide a server that answers every
-// offset with the same window.
+// any row's is empty: slices.Equal(nil, nil) is true, so a page that cannot be
+// identified must not be compared with the page before it.
 func rowKeys[T any](rows []T, key func(T) string) []string {
 	if key == nil || len(rows) == 0 {
 		return nil
@@ -106,10 +105,10 @@ type pager struct {
 	prevKeys             []string
 	next                 Page
 	pages, read, maxRows int64
-	// lastTotal is the row count the walk's most recent answer carrying a
-	// totalSize advertised, and sawTotal whether any answer carried one. An
-	// answer that carries none is read against them, so a walk cannot end
-	// complete below a count one of its own answers stated.
+	// lastTotal is the highest row count any answer of the walk advertised,
+	// and sawTotal whether any answer carried one. Every end is judged
+	// against it, so no later answer, counting fewer rows or none, can end a
+	// walk complete below a count one of its own answers stated.
 	lastTotal int64
 	rowCap    int64
 	sawTotal  bool
@@ -145,24 +144,28 @@ func (p *pager) offsetIgnored(n int, total int64) error {
 
 // advance reports whether the walk has ended after a page of n rows whose
 // envelope advertised total rows, nil when it carried no totalSize; keys is
-// that page's rows by identity, nil when they have none. The error says why
-// an ended walk is incomplete.
+// that page's rows by identity, nil when they have none. A page repeating the
+// page before it is a server whose rest cannot be paged to, whatever its
+// envelope counted. The error says why an ended walk is incomplete.
 func (p *pager) advance(n int, total *int64, keys []string) (bool, error) {
 	if n > math.MaxInt-p.next.Start {
 		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
 	}
+	if keys != nil && slices.Equal(keys, p.prevKeys) {
+		return true, p.incomplete(StopNoProgress, p.read+int64(n))
+	}
+	p.prevKeys = keys
 	if total == nil {
-		return p.advanceUncounted(n, keys)
+		return p.advanceUncounted(n)
 	}
 	return p.advanceCounted(n, *total)
 }
 
 // advanceUncounted ends the walk after an answer that carried no totalSize.
 // With no count to read the rows against, the end has to come from the
-// server's own stopping behaviour: a rowless answer is the listing's end, a
-// short answer is the server capping the window and not its end, and a page
-// repeating the page before it is a server whose rest cannot be paged to.
-func (p *pager) advanceUncounted(n int, keys []string) (bool, error) {
+// server's own stopping behaviour: a rowless answer is the listing's end and a
+// short answer is the server capping the window and not its end.
+func (p *pager) advanceUncounted(n int) (bool, error) {
 	if p.sawTotal {
 		// Such an answer places neither its own rows nor the rows an earlier
 		// answer counted and did not deliver.
@@ -176,36 +179,38 @@ func (p *pager) advanceUncounted(n int, keys []string) (bool, error) {
 		return true, fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, p.next.Size)
 	case n == 0:
 		return true, nil
-	case keys != nil && slices.Equal(keys, p.prevKeys):
-		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
-	p.prevKeys = keys
 	p.step(n)
 	return p.capped()
 }
 
 // advanceCounted ends the walk after an answer advertising total rows, against
-// that count and the growth bound the first counted answer set.
+// the highest count the walk has seen and the growth bound the first counted
+// answer set.
 func (p *pager) advanceCounted(n int, total int64) (bool, error) {
-	p.lastTotal, p.sawTotal = total, true
+	p.lastTotal, p.sawTotal = max(p.lastTotal, total), true
 	end := p.next.Start + n
 	if p.pages == 0 && n > p.next.Size {
-		if int64(end) < total {
-			return true, fmt.Errorf("plexapi: server ignored paging and sent rows %d to %d of %d", p.next.Start, end, total)
+		if int64(end) < p.lastTotal {
+			return true, fmt.Errorf("plexapi: server ignored paging and sent rows %d to %d of %d", p.next.Start, end, p.lastTotal)
+		}
+		p.step(n)
+		if _, err := p.capped(); err != nil {
+			return true, err
 		}
 		return true, nil
 	}
 	if p.maxRows == 0 {
-		p.maxRows = rowLimit(total, p.next.Size)
+		p.maxRows = rowLimit(p.lastTotal, p.next.Size)
 	}
 	p.step(n)
 	switch {
-	case int64(end) >= total:
+	case int64(end) >= p.lastTotal:
 		return true, nil
 	case n == 0:
 		return true, p.incomplete(StopBelowTotal, p.read)
 	case p.read >= p.maxRows:
-		return true, fmt.Errorf("plexapi: listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, total)
+		return true, fmt.Errorf("plexapi: listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, p.lastTotal)
 	}
 	return p.capped()
 }
@@ -292,12 +297,12 @@ type updatedSpec struct {
 // bound and seen come only from the consumed prefix of a page (take): taking
 // them from rows past it would count an unyielded row as read.
 type updatedWalk struct {
-	seen          map[string]struct{}
-	route         string
-	spec          updatedSpec
-	bound         int64
-	read, maxRows int64
-	started       bool
+	seen                     map[string]struct{}
+	route                    string
+	spec                     updatedSpec
+	bound                    int64
+	read, maxRows, lastTotal int64
+	started                  bool
 }
 
 func (w *updatedWalk) want() int {
@@ -362,8 +367,9 @@ func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 		if len(rows) == 0 && !w.started {
 			return nil
 		}
-		return w.incomplete(StopNoTotal, 0)
+		return w.incomplete(StopNoTotal, w.lastTotal)
 	}
+	w.lastTotal = max(w.lastTotal, *total)
 	if err := w.checkCounts(len(rows), want, *total); err != nil {
 		return err
 	}
@@ -393,14 +399,14 @@ func (w *updatedWalk) checkRows(rows []Item) error {
 			return fmt.Errorf("plexapi: server sent an item updated at %d with no ratingKey", it.UpdatedAt)
 		}
 		if _, dup := keys[it.RatingKey]; dup {
-			return fmt.Errorf("plexapi: server sent ratingKey %s twice in one answer", it.RatingKey)
+			return fmt.Errorf("plexapi: server sent ratingKey %q twice in one answer", it.RatingKey)
 		}
 		keys[it.RatingKey] = struct{}{}
 		switch u := it.UpdatedAt; {
 		case i == 0 && u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt filter: item %s updated at %d is below %d", it.RatingKey, u, prev)
+			return fmt.Errorf("plexapi: server ignored the updatedAt filter: item %q updated at %d is below %d", it.RatingKey, u, prev)
 		case u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt sort: item %s updated at %d follows %d, out of order", it.RatingKey, u, prev)
+			return fmt.Errorf("plexapi: server ignored the updatedAt sort: item %q updated at %d follows %d, out of order", it.RatingKey, u, prev)
 		default:
 			prev = u
 		}

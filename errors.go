@@ -214,7 +214,8 @@ const (
 	// StopNoTotal is an answer carrying no totalSize, with or without rows,
 	// reached by a read an earlier answer had already told what to expect:
 	// nothing in it places its own rows or the rows that count still owes.
-	// IncompleteReadError.Total is then the count that earlier answer gave.
+	// IncompleteReadError.Total is then the highest count an earlier answer
+	// gave.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised
@@ -234,7 +235,7 @@ const (
 
 // IncompleteReadError is returned when a listing read did not deliver the
 // rows it accounted for: Stop names which stop happened, Read is the rows the
-// read handed the caller, and Total the row count its answers advertised (0
+// read got through, and Total the highest row count its answers advertised (0
 // when none did). A walk ending with no error read every row its answers
 // advertised, and any error ends it incomplete. No end here is a verdict on an
 // item: no listing answer names the server that answered it, so absence stays
@@ -249,12 +250,13 @@ type IncompleteReadError struct {
 	Path string
 	// Stop names which answer ended the read.
 	Stop ReadStop
-	// Total is the row count the read had been told to expect, the most
-	// recent totalSize it saw, and 0 when no answer carried one.
+	// Total is the row count the read had been told to expect, the highest
+	// totalSize it saw, and 0 when no answer carried one.
 	Total int64
-	// Read is the rows the read handed the caller before it stopped. A
-	// one-shot read ([Client.SectionItemsPage], [Client.CountSectionItems])
-	// hands over none, so it reports 0.
+	// Read is the rows the read got through before it stopped. A one-shot
+	// read ([Client.SectionItemsPage], [Client.CountSectionItems]) reads no
+	// page, so it reports 0, and [Client.SectionItems] discards the rows it
+	// counts here rather than handing back half a listing.
 	Read int64
 	// Limit is the row cap that stopped the read under StopRowLimit
 	// ([WithMaxListRows]), 0 under every other stop.

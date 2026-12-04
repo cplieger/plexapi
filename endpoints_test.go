@@ -1683,8 +1683,9 @@ func TestUpdatedSinceTotallessEmptyAnswerAfterRows(t *testing.T) {
 	if !ok {
 		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 	}
-	if iw.Stop != StopNoTotal || iw.Read != 2 {
-		t.Errorf("Stop, Read = %v, %d, want %v and 2", iw.Stop, iw.Read, StopNoTotal)
+	if iw.Stop != StopNoTotal || iw.Total != 6 || iw.Read != 2 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 2: the first answer counted 6",
+			iw.Stop, iw.Total, iw.Read, StopNoTotal)
 	}
 }
 
@@ -1707,8 +1708,8 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 		{name: "page larger than asked", answers: []string{page(4, r("a", 1000), r("b", 1001), r("c", 1002), r("d", 1003))}, want: "page size"},
 		{name: "totalSize missing", answers: []string{page(0, r("a", 1000), r("b", 1001), r("c", 1002))}, want: "totalSize"},
 		{name: "row without a ratingKey", answers: []string{page(2, r("a", 1000), r("", 1000))}, want: "no ratingKey"},
-		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: "ratingKey a twice"},
-		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: "ratingKey a twice"},
+		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: `ratingKey "a" twice`},
+		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: `ratingKey "a" twice`},
 		{
 			name: "empty first page below totalSize", answers: []string{page(3)},
 			want: "no row while its envelope advertised 3", incomplete: true,

@@ -10,12 +10,12 @@ Two answers that a page alone cannot tell apart end a walk with `*IncompleteRead
 
 | `Stop` | The answer that ended the walk | What `Total` holds |
 | --- | --- | --- |
-| `StopNoTotal` | carried no `totalSize`, with or without rows, after an answer of the same read had carried one, so it places neither its own rows nor the rows that count promised | the count that earlier answer gave |
+| `StopNoTotal` | carried no `totalSize`, with or without rows, after an answer of the same read had carried one, so it places neither its own rows nor the rows that count promised | the highest count an earlier answer gave |
 | `StopBelowTotal` | listed no row while a `totalSize` the walk had seen, that answer's own or an earlier one's, advertised more rows than the walk had yielded | that advertised number |
 | `StopRowLimit` | advertised, or kept delivering, more rows than the row cap in force (`WithMaxListRows`) lets one read hold | the count the answers advertised, 0 when none did; `Limit` holds the cap |
 | `StopNoProgress` | repeated the rows the answer before it delivered, so the server is answering every offset with the same window and paging cannot reach the rest | as above |
 
-`Read` is the rows the walk handed you before it stopped. Match the `Stop` field rather than the numbers:
+`Read` is the rows the read got through before it stopped. A one-shot read (`SectionItemsPage`, `CountSectionItems`) reads no page, so it reports 0, and `SectionItems` discards the rows it counts there rather than handing back half a listing. Match the `Stop` field rather than the numbers:
 
 ```go
 for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, page, nil) {
@@ -34,7 +34,7 @@ for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, p
 These answers do **not** end a walk incomplete:
 
 - A walk's **first** answer that lists no row under no `totalSize` is the answer a server genuinely holding nothing writes, so it ends the walk with no error and no row. A later answer of that shape does not: once an answer of the walk has counted rows, one that lists none and counts none contradicts it, and the walk ends incomplete.
-- A zero-row page whose `totalSize` is 0 is the same case with the number spelled out, at any point in the walk.
+- A zero-row page whose `totalSize` is 0 is the same case with the number spelled out, as long as no earlier answer of the same read counted more. A read is judged against the highest count its own answers gave, so an answer counting nothing after one that counted rows ends it on `StopBelowTotal` rather than completing it.
 - A listing **no** answer of which carries a `totalSize` is read out page by page, and the end has to come from the server rather than from a count. A rowless answer is that end, and it ends the walk with no error. An answer **shorter** than the window asked for is the server capping the page, not the listing running out, so the walk reads on from the advanced offset: a server that caps every page is read out in full. Two shapes end such a listing incomplete instead: an answer repeating the rows of the answer before it, `StopNoProgress`, which is a server ignoring the start offset, and a listing that never ends, `StopRowLimit` at the row cap. An answer holding **more** rows than the window asked for ends the walk with a plain error: the server answered something other than the page asked for.
 - An answer whose `totalSize` is **below** the rows it delivered, a negative one included, ends every walk with a plain error naming the wrong `totalSize`, and none of its rows is yielded. The server contradicted itself, which is a wire fault rather than an incomplete read, and both walks give that one answer the same verdict.
 
@@ -58,14 +58,14 @@ A page carrying no `MediaContainer` envelope at all, which an empty body, `null`
 - `WalkSectionItems(key, type, page, wait)` returns an iterator over a section from `page.Start`, `page.Size` items per request, so no single answer holds the whole section. It ends having read the listing out after `totalSize` items. The first error ends the walk and is yielded once.
 - If the listing keeps growing, the walk ends with an error once it has read `page.Size` items more than the first page's `totalSize`. The page that crosses that count is still read in full. The count is in items, not requests, so a server that sends pages shorter than `page.Size` is still read in full.
 - An item added or removed during a walk can be skipped or read twice.
-- A walk can tell that a server ignored the page size when a page holds more rows than asked. A first page like that ends the walk, with an error when it ends short of its `totalSize`. When such a page starts past row 0 and ends past `totalSize`, the server ignored the start offset. The walk then returns only an error, without that page's rows. A server ignoring the offset while it counts nothing is caught by the repeated page instead (`StopNoProgress`).
+- A walk can tell that a server ignored the page size when a page holds more rows than asked. A first page like that ends the walk, with an error when it ends short of its `totalSize`. When such a page starts past row 0 and ends past `totalSize`, the server ignored the start offset. The walk then returns only an error, without that page's rows. A server ignoring the offset while answering every page with the same rows is caught by the repeated page instead (`StopNoProgress`), whether or not its envelopes count rows.
 - Every page of a section listing is read in one order, `sort=updatedAt:asc,id:asc`, which is what makes an offset a window of anything. So `SectionItems`, `SectionItemsPage` and `WalkSectionItems` return a section in that order rather than in the server's default one.
 - `WalkHistory` pages through watch history by offset too, and reports the same ends. [How plexapi works](how-it-works.md#sessions-history-and-server-calls) covers what it returns.
 - The section listing route and the history route are not interchangeable: the section route takes `sort=updatedAt:asc,id:asc`, measured, so a tied second has one order on it, while `/status/sessions/history/all` answers 400 to any comma-bearing sort. The history walk therefore has no order inside a tied `viewedAt` second, and its only protection against a crowded one is the read cap (`WithMaxBodyBytes`).
 
 ## When a read is asked to hold too many rows
 
-A listing read holds at most `WithMaxListRows` rows (default `DefaultMaxListRows`), counting the rows it reads and the count its answers advertise. A read whose answers advertise more ends on `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force, after yielding what it had read. The cap is why no server can decide how much memory one read takes: a `totalSize` of five million rows stops the read instead of being read out. It is also the backstop under which a listing that never ends cannot be paged for ever.
+A listing read stops at `WithMaxListRows` rows (default `DefaultMaxListRows`), counting the rows it reads and the count its answers advertise. The cap is where the read stops rather than a bound on the rows already in hand: the answer that passes the cap is yielded before the read ends, so a read can hand over the cap plus that answer's rows. A read whose answers advertise more ends on `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force, after yielding what it had read. The cap is why no server can decide how much memory one read takes: a `totalSize` of five million rows stops the read instead of being read out. It is also the backstop under which a listing that never ends cannot be paged for ever.
 
 Raise it with `WithMaxListRows` for a library genuinely larger than the default, or walk the listing with `WalkSectionItems`, which holds one page at a time whatever the cap: the walk still stops at the cap, so a library above it needs the option either way.
 
