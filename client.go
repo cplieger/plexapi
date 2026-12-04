@@ -153,13 +153,13 @@ type Token string
 func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Plex server URL: %w", err)
+		return nil, errors.New("invalid Plex server URL: it does not parse as a URL")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, fmt.Errorf("plex server URL must use http or https scheme, got %q", parsed.Scheme)
+		return nil, errors.New("invalid Plex server URL: it must use the http or https scheme")
 	}
 	if parsed.Host == "" {
-		return nil, fmt.Errorf("plex server URL must include a host: %q", baseURL)
+		return nil, errors.New("invalid Plex server URL: it must include a host")
 	}
 
 	o := options{
@@ -293,9 +293,8 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 	} else if !strings.Contains(host, ".") {
 		return
 	}
-	logger.Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. "+
-		"Front Plex with a TLS proxy and use https:// for off-LAN deployments.",
-		"host", host)
+	logger.Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. " +
+		"Front Plex with a TLS proxy and use https:// for off-LAN deployments.")
 }
 
 // resolvePath validates that path is server-relative and resolves it
@@ -305,12 +304,26 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 func (c *Client) resolvePath(path string) (string, error) {
 	ref, err := url.Parse(path)
 	if err != nil {
-		return "", fmt.Errorf("parsing path %q: %w", path, err)
+		return "", errors.New("plex request path does not parse as a URL reference")
 	}
 	if ref.IsAbs() || ref.Host != "" {
-		return "", fmt.Errorf("plex request path must be relative to the configured server, got %q", path)
+		return "", errors.New("plex request path must be relative to the configured server")
 	}
 	return c.baseURL.ResolveReference(ref).String(), nil
+}
+
+// requestRoute returns a request path's route: its path component, carrying no
+// query string, no fragment and no authority. Plex accepts X-Plex-Token as a
+// query parameter and a caller builds its own path ([RawPath], [Client.Get]),
+// so whatever a request target holds can hold the credential, and no error
+// message or log line in this package renders more than the route. A path that
+// does not parse has no route; resolvePath refuses it before anything is sent.
+func requestRoute(path string) string {
+	ref, err := url.Parse(path)
+	if err != nil {
+		return ""
+	}
+	return ref.EscapedPath()
 }
 
 // plexProtocolHeader is the header Plex Media Server sets on every answer it
@@ -345,16 +358,16 @@ const (
 // header present with an empty value counts as absent, that is a config fault.
 // Only a stamped route call reports an unserved route: everything else falls to
 // the unknown answer rather than to the class a degradation arm swallows.
-func notFoundError(kind callKind, method, path, status string, h http.Header) error {
+func notFoundError(kind callKind, method, route, status string, h http.Header) error {
 	if h.Get(plexProtocolHeader) == "" {
-		return &StatusError{Method: method, Path: path, Status: status, Code: http.StatusNotFound}
+		return &StatusError{Method: method, Path: route, Status: status, Code: http.StatusNotFound}
 	}
 	if kind == callRoute {
-		return fmt.Errorf("plex %s %s: %w", method, path, ErrRouteNotServed)
+		return fmt.Errorf("plex %s %s: %w", method, route, ErrRouteNotServed)
 	}
 	return &UnknownAnswerError{
 		Method:      method,
-		Path:        path,
+		Path:        route,
 		Code:        http.StatusNotFound,
 		namedObject: kind == callByObject,
 	}
@@ -371,7 +384,7 @@ func readEnvelope[T any](ctx context.Context, c *Client, method, path string, ki
 		return err
 	}
 	if answer.MediaContainer == nil {
-		return envelopelessAnswer(method, path)
+		return envelopelessAnswer(method, requestRoute(path))
 	}
 	out.MediaContainer = *answer.MediaContainer
 	return nil
@@ -411,7 +424,7 @@ func (c *Client) refuseRowlessRoot(method, path string) error {
 	}
 	ref, err := url.Parse(path)
 	if err != nil {
-		return nil // resolvePath reports the parse failure, naming the path.
+		return nil // the caller's path is refused where it is resolved.
 	}
 	resolved := c.baseURL.ResolveReference(ref).EscapedPath()
 	if resolved != "" && resolved != "/" &&
@@ -420,7 +433,7 @@ func (c *Client) refuseRowlessRoot(method, path string) error {
 	}
 	return fmt.Errorf("plex %s %s: request path addresses nothing; it resolves to the server root, "+
 		"whose answer holds no rows, so nothing was sent: build the path with a path builder or "+
-		"RawPath, and read the root through Client.Identity", method, path)
+		"RawPath, and read the root through Client.Identity", method, requestRoute(path))
 }
 
 func errEmptyPath(method string) error {
@@ -446,44 +459,47 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 
 	target, err := c.resolvePath(path)
 	if err != nil {
-		return fmt.Errorf("plex %s %s: %w", method, path, err)
+		return fmt.Errorf("plex %s: %w", method, err)
 	}
+	route := requestRoute(path)
 	req, err := http.NewRequestWithContext(ctx, method, target, http.NoBody)
 	if err != nil {
-		return fmt.Errorf("plex %s %s: building request: %w", method, path, err)
+		return fmt.Errorf("plex %s %s: building request: %w", method, route, httpclient.LogSafeError(err))
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Plex-Token", string(c.token))
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("plex %s %s: %w", method, path, httpclient.LogSafeError(err))
+		return fmt.Errorf("plex %s %s: %w", method, route, httpclient.LogSafeError(err))
 	}
 	defer resp.Body.Close()
 
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		httpclient.DrainClose(resp.Body)
-		return notFoundError(kind, method, path, resp.Status, resp.Header)
+		return notFoundError(kind, method, route, resp.Status, resp.Header)
 	case resp.StatusCode != http.StatusOK:
 		httpclient.DrainClose(resp.Body)
-		return &StatusError{Method: method, Path: path, Status: resp.Status, Code: resp.StatusCode}
+		return &StatusError{Method: method, Path: route, Status: resp.Status, Code: resp.StatusCode}
 	}
 
 	if result == nil {
 		httpclient.DrainClose(resp.Body)
 		return nil
 	}
-	return c.decodeBody(method, path, resp.Body, maxBytes, result)
+	return c.decodeBody(method, route, resp.Body, maxBytes, result)
 }
 
 // decodeBody stream-decodes a capped JSON body into result. The over-cap
 // check outranks every decode error, so an oversized body always surfaces
-// as the typed *ResponseTooLargeError rather than a truncation-shaped
-// decode error. An empty body decodes to nothing, since some Plex
-// endpoints answer 200 with no payload. Trailing non-whitespace after the
-// JSON value stays an error, matching json.Unmarshal's contract.
-func (c *Client) decodeBody(method, path string, body io.Reader, maxBytes int64, result any) error {
+// as the typed *ResponseTooLargeError. An empty body decodes to nothing,
+// since some Plex endpoints answer 200 with no payload. Data after the JSON
+// value, and a non-empty body starting no JSON value, are each a 200 no read
+// can use, so they answer as the other such 200s do. A body cut short of its
+// promised length, mid-value or after one, is an unfinished transfer and
+// stays a decode error.
+func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64, result any) error {
 	// The probe reads one byte past the cap to detect an over-cap body. At the
 	// int64 maximum there is no next byte to ask for, and maxBytes+1 would wrap
 	// negative, which io.LimitReader reads as "no bytes at all".
@@ -497,8 +513,8 @@ func (c *Client) decodeBody(method, path string, body io.Reader, maxBytes int64,
 
 	overCap := func() error {
 		c.logger.Warn("plexapi: response exceeded read cap",
-			"method", method, "path", path, "cap_bytes", maxBytes)
-		return &ResponseTooLargeError{Method: method, Path: path, Limit: maxBytes}
+			"method", method, "route", route, "cap_bytes", maxBytes)
+		return &ResponseTooLargeError{Method: method, Path: route, Limit: maxBytes}
 	}
 	// drain consumes the capped remainder without buffering, restoring the
 	// pre-streaming ordering (over-cap wins over any decode error) while
@@ -506,18 +522,36 @@ func (c *Client) decodeBody(method, path string, body io.Reader, maxBytes int64,
 	drain := func() { _, _ = io.Copy(io.Discard, cr) }
 
 	if decErr == nil {
-		// The decoder stops at the end of the first JSON value; probe from
-		// its buffer BEFORE draining the raw remainder (the drain bypasses
-		// that buffer).
-		_, tokErr := dec.Token()
+		// The decoder stops at the end of the first JSON value. Whether the
+		// answer carried anything after it is a question about bytes, not
+		// about what those bytes parse as: encoding/json synthesises
+		// io.ErrUnexpectedEOF both for a trailing scalar that ends mid-token
+		// and for a transfer cut after the value, so a parse cannot tell a
+		// complete unusable answer from an incomplete one. The first
+		// non-whitespace byte answers it with no residue. Probe the
+		// decoder's buffer before the raw remainder, since the drain below
+		// bypasses that buffer.
+		extra, probeErr := firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
 		drain()
 		if cr.n > maxBytes {
 			return overCap()
 		}
-		if !errors.Is(tokErr, io.EOF) {
-			return fmt.Errorf("plex %s %s: decoding response: trailing data after JSON value", method, path)
+		switch {
+		// A byte is there, so the body carries data after the value,
+		// whether or not those bytes form a value of their own.
+		case extra:
+			return trailingDataAnswer(method, route)
+		case errors.Is(probeErr, io.EOF):
+			return nil // the value is the whole body
+		// Nothing but whitespace followed the value and the body then
+		// stopped short of the length the transfer promised, so this is an
+		// unfinished transfer like a body cut mid-value, not a complete
+		// answer with data appended.
+		case errors.Is(probeErr, io.ErrUnexpectedEOF):
+			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, probeErr)
+		default:
+			return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(probeErr))
 		}
-		return nil
 	}
 	drain()
 	switch {
@@ -525,10 +559,18 @@ func (c *Client) decodeBody(method, path string, body io.Reader, maxBytes int64,
 		return overCap()
 	case errors.Is(decErr, io.EOF) && cr.n == 0:
 		return nil // empty body
-	case errors.Is(decErr, io.EOF), errors.Is(decErr, io.ErrUnexpectedEOF), isJSONError(decErr):
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, path, decErr)
+	// io.EOF on a non-empty body is a complete answer that starts no JSON
+	// value, a body of whitespace alone, so it answers as the other unusable
+	// 200s do.
+	case errors.Is(decErr, io.EOF):
+		return valuelessAnswer(method, route)
+	// io.ErrUnexpectedEOF is an unfinished transfer rather than a complete
+	// answer no read can use, and the same request can answer completely next
+	// time, so it stays a decode error unwrapping to its io sentinel.
+	case errors.Is(decErr, io.ErrUnexpectedEOF), isJSONError(decErr):
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
 	default:
-		return fmt.Errorf("plex %s %s: reading body: %w", method, path, decErr)
+		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(decErr))
 	}
 }
 
@@ -538,6 +580,30 @@ func isJSONError(err error) bool {
 	_, isSyntax := errors.AsType[*json.SyntaxError](err)
 	_, isType := errors.AsType[*json.UnmarshalTypeError](err)
 	return isSyntax || isType
+}
+
+// firstNonSpaceByte reports whether r holds a byte that is not JSON
+// whitespace. The returned error is the read's own, so a caller can tell a
+// clean end (io.EOF) from a transfer cut short of its promised length
+// (io.ErrUnexpectedEOF); it is nil when a byte is found.
+func firstNonSpaceByte(r io.Reader) (bool, error) {
+	var b [1]byte
+	for {
+		n, err := r.Read(b[:])
+		if n > 0 && !isJSONSpace(b[0]) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+// isJSONSpace reports whether b is one of the four bytes JSON counts as
+// whitespace (RFC 8259 section 2), the only bytes that can follow a value
+// without being data.
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
 // countingReader counts the bytes read through it, so decodeBody can
@@ -606,12 +672,41 @@ func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, erro
 // holding nothing gives, and a caller rebuilding an index from a listing, or
 // pinning the server from its identity, cannot then tell a wrong base URL or
 // a non-Plex JSON origin from content that went away.
-func envelopelessAnswer(method, path string) *UnknownAnswerError {
+func envelopelessAnswer(method, route string) *UnknownAnswerError {
 	return &UnknownAnswerError{
-		Method:       method,
-		Path:         path,
-		Code:         http.StatusOK,
-		envelopeless: true,
+		Method: method,
+		Path:   route,
+		Code:   http.StatusOK,
+		flaw:   answerEnvelopeless,
+	}
+}
+
+// trailingDataAnswer reports a 200 whose body held data after its JSON value:
+// two concatenated answers, a stream of JSON values, or an error page appended
+// to an envelope. Only a wrong base URL, a non-Plex origin or an intermediary
+// writes one, and no read can use it, which is the unknown answer every other
+// unusable 200 already returns; an untyped error here classified as transient
+// at a consumer, so a refresh loop re-asked forever behind a warning.
+func trailingDataAnswer(method, route string) *UnknownAnswerError {
+	return &UnknownAnswerError{
+		Method: method,
+		Path:   route,
+		Code:   http.StatusOK,
+		flaw:   answerTrailingData,
+	}
+}
+
+// valuelessAnswer reports a 200 whose non-empty body starts no JSON value:
+// whitespace alone. The transfer finished, so the same origin answers it the
+// same way, which makes it a complete answer no read can use rather than a cut
+// one; a zero-byte body beside it already answers an unknown answer, and a
+// proxy writes the two interchangeably.
+func valuelessAnswer(method, route string) *UnknownAnswerError {
+	return &UnknownAnswerError{
+		Method: method,
+		Path:   route,
+		Code:   http.StatusOK,
+		flaw:   answerValueless,
 	}
 }
 
@@ -674,26 +769,28 @@ func fetchByKey[T any](ctx context.Context, c *Client, key RatingKey) (*T, error
 	if err != nil {
 		return nil, err
 	}
+	route := requestRoute(path.path)
 	for _, row := range rows {
 		var probe struct {
 			RatingKey string `json:"ratingKey"`
 		}
 		if err := json.Unmarshal(row, &probe); err != nil {
-			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, path.path, err)
+			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, err)
 		}
 		if probe.RatingKey != key.String() {
 			continue
 		}
 		var item T
 		if err := json.Unmarshal(row, &item); err != nil {
-			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, path.path, err)
+			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, err)
 		}
 		return &item, nil
 	}
 	return nil, &UnknownAnswerError{
 		Method:      http.MethodGet,
-		Path:        path.path,
+		Path:        route,
 		Code:        http.StatusOK,
 		namedObject: true,
+		flaw:        answerKeyless,
 	}
 }

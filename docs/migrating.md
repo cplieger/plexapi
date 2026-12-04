@@ -14,6 +14,8 @@ The error surface after this release:
 | --- | --- | --- |
 | 404 with `X-Plex-Protocol`, on a call whose path names an object (a validated rating key, or a stream write's media part) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read and not on a write | this server does not hold the item, section or media part the request named, which is not the same as that object being gone |
 | 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
+| 200 whose body holds data after its JSON value | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the body is not one Plex answer, so a wrong base URL, a proxy or an origin that is not Plex wrote it, and the same origin writes the same body again |
+| 200 whose non-empty body starts no JSON value | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the answer carries no payload at all, which is what whitespace alone is, so a wrong base URL, a proxy or an origin that is not Plex wrote it, and the same origin writes it again; a zero-byte body already answered this way |
 | 404 with `X-Plex-Protocol`, on a call the library could not classify (`RawPath`) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read | this server does not hold or does not serve what the request named, and no builder classified the call, so whether that is an object or a route is unknown too |
 | 404 with `X-Plex-Protocol`, on a call the library classified as a route (`Get`, `GetInto`, and a builder whose endpoint names no object) | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
@@ -175,8 +177,9 @@ Steps:
 - `Client.ShowForEpisodeGUID` refuses every answer it will not read. A match whose
   `grandparentRatingKey` is set but is not a canonical rating key returns an error, and matches
   that disagree on their show return `ErrAmbiguousGUID`; both errors are wrapped with the method
-  and the path the search used, the `?guid=` query included, so two lookups no longer produce the
-  same text. Both previously
+  and the route the search used, and the refused `grandparentRatingKey` is named with its value,
+  which came from the answer. Neither names the GUID you searched: it is your own argument, and a
+  value a caller passes can carry a credential into your logs. Both previously
   answered `("", nil)`, which reads at a caller exactly like "the GUID matched nothing", so a
   caller acting on no match was acting on an answer it must not act on. `("", nil)` now means only
   that no match named a show, either because nothing matched or because what matched is not an
@@ -206,3 +209,68 @@ Steps:
 - `*ResponseTooLargeError` carries a `Method` beside `Path` and `Limit`, so an over-cap read names
   the call that blew the cap. A composite literal without field names
   (`&plexapi.ResponseTooLargeError{"/x", 5}`) no longer compiles; name the fields.
+- A 200 whose body is not one Plex answer is `*UnknownAnswerError` with code 200, where it was an
+  unmatchable error built with `fmt.Errorf`. Two shapes reach this case. A body holding data after
+  its JSON value is two concatenated answers, a stream of JSON values or an envelope with an error
+  page appended. A non-empty body that starts no JSON value at all is whitespace alone, which a
+  zero-byte body already answered this way. A wrong base URL or a proxy in front of Plex is what
+  writes either. If you classified such an error by its text, or fell
+  through to a transient default, match `IsUnknownAnswer` instead: the answer is not transient, so a
+  refresh loop that re-asked it every few seconds now has a verdict to report to its operator.
+  Every other decode failure is unchanged: a malformed body still unwraps to the
+  `*json.SyntaxError` or `*json.UnmarshalTypeError` that `errors.As` reaches, and a body cut short
+  of the length its transfer promised still unwraps to the `io.ErrUnexpectedEOF` that `errors.Is`
+  reaches, whether the cut fell inside the JSON value or after it. That cut body is
+  the one shape left outside the rule, and the sentinel carries the whole distinction: the transfer
+  did not finish, so the answer is incomplete rather than complete and unusable, and the same
+  request can answer completely next time, which is the opposite of what a wrong base URL does. A
+  complete body holding no JSON value, which decoding reports as `io.EOF`, is the unknown answer
+  above instead, because the same origin writes it again.
+- `Path` on `*UnknownAnswerError`, `*StatusError` and `*ResponseTooLargeError` holds the route, the
+  request path with no query string, where it held whatever the request target held. Plex accepts
+  `X-Plex-Token` as a query parameter, so a target you build can carry the credential, and these
+  fields reach your log store. A listing read's `Path` therefore no longer shows its `?type=` and
+  paging parameters, and a message that quoted a filtered path now names the endpoint. Read the
+  filter from the call you made, not from the error. The query is all that is stripped: a path you
+  build yourself is rendered as you wrote it, so a credential pasted into one of its route segments
+  still reaches the field. The one route this library builds from an argument templates that
+  segment, so a `SharedServers` error names
+  `/api/servers/{machineIdentifier}/shared_servers` rather than the identifier you passed.
+- Every error that refuses an address names the rule it broke and renders no part of the address:
+  `New` answers "invalid Plex server URL" with "it does not parse as a URL", "it must use the http
+  or https scheme" or "it must include a host", and no longer quotes the URL or wraps the
+  `*url.Error` that quotes it. A rejected request path, a refused rating key and a searched GUID are
+  not rendered either. An operator who pastes a URL carrying `?X-Plex-Token=`, or the token itself,
+  into the server-URL setting used to get that value in the startup error a consumer logs. Nothing
+  actionable is lost: the rule says what to fix, and the value is the one you passed in. The
+  plain-HTTP warning drops its `host` attribute for the same reason, and the over-cap warning
+  renames its `path` attribute to `route`, carrying the same query-stripped value the error's
+  `Path` field does. A log query that matches on either attribute name needs updating.
+- `invalid rating key` no longer quotes the key. It names the rule instead: a rating key must be a
+  canonical decimal integer. Beyond the route of a path you build yourself, which the `Path` bullet
+  above covers, the two lists below are every value any error or log line in this package still
+  renders with its own text, and none of them can hold a credential. Caller-supplied, and all of
+  them numbers:
+
+  - the metadata type and the updated-since bound an updated-since listing refuses
+    (`UpdatedSincePath`)
+  - the start and size of a page that is refused (`Page.validate`, `walkUpdated`)
+  - the updated-since bound a paging check names when a server sends an empty page, sends no unread
+    row, or sends a listing that keeps growing (`updatedWalk.check`, `updatedWalk.advance`)
+
+  Answer-carried, so they come from the server rather than from you:
+
+  - the refused `grandparentRatingKey` of a GUID search (`ShowForEpisodeGUID`)
+  - the rating key a paging check names when a server repeats a row, or ignores the `updatedAt`
+    filter or sort, and the `updatedAt` of a row that arrives with no rating key
+    (`updatedWalk.check`)
+  - the row counts, page offsets and listing totals the paging checks compare (`walkPage`,
+    `pager.advance`, `updatedWalk.check`, `updatedWalk.advance`)
+  - the status code and the byte limit the typed errors name (`*StatusError`,
+    `*ResponseTooLargeError`)
+  - the value a `FlexInt` or `FlexInt64` field could not parse, quoted when the answer sent a string
+    and rendered bare when it sent a JSON number (`FlexInt.UnmarshalJSON`,
+    `FlexInt64.UnmarshalJSON`)
+
+  One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
+  a constant this package owns.

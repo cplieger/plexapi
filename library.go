@@ -163,18 +163,21 @@ func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 // library holds no item for, which is the absence an unset field must not buy.
 func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
-		return nil, fmt.Errorf("plex %s %s: invalid GUID %q for a library search",
-			http.MethodGet, itemsByGUIDPath(guid), guid)
+		return nil, fmt.Errorf("plex %s %s: invalid GUID for a library search: an empty GUID names "+
+			"nothing to match", http.MethodGet, itemsByGUIDRoute)
 	}
 	return c.FetchMetadata[Item](ctx, Path{path: itemsByGUIDPath(guid), kind: callRoute})
 }
 
-// itemsByGUIDPath is the GUID search's path. ShowForEpisodeGUID builds it too,
-// so its errors name the search that got the answer rather than the bare
-// endpoint every GUID shares. The path filters a listing and names no object,
-// so the search sends a route call.
+// itemsByGUIDRoute is the GUID search's route, which is what its errors name:
+// the GUID is the caller's own argument, and a caller-supplied value can carry
+// a credential into a consumer's logs.
+const itemsByGUIDRoute = "/library/all"
+
+// itemsByGUIDPath is the GUID search's request path. The path filters a listing
+// and names no object, so the search sends a route call.
 func itemsByGUIDPath(guid string) string {
-	return "/library/all?" + url.Values{"guid": {guid}}.Encode()
+	return itemsByGUIDRoute + "?" + url.Values{"guid": {guid}}.Encode()
 }
 
 // ShowForEpisodeGUID resolves an episode GUID to the rating key of the show
@@ -190,7 +193,6 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 	if err != nil {
 		return "", err
 	}
-	path := itemsByGUIDPath(episodeGUID)
 	show := ""
 	for i := range items {
 		gp := items[i].GrandparentRatingKey
@@ -198,14 +200,14 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 			continue // a row that is not an episode names no show
 		}
 		if err := RatingKey(gp).Validate(); err != nil {
-			return "", fmt.Errorf("plex %s %s: answer's grandparentRatingKey: %w",
-				http.MethodGet, path, err)
+			return "", fmt.Errorf("plex %s %s: answer's grandparentRatingKey %q: %w",
+				http.MethodGet, itemsByGUIDRoute, gp, err)
 		}
 		switch {
 		case show == "":
 			show = gp
 		case show != gp:
-			return "", fmt.Errorf("plex %s %s: %w", http.MethodGet, path, ErrAmbiguousGUID)
+			return "", fmt.Errorf("plex %s %s: %w", http.MethodGet, itemsByGUIDRoute, ErrAmbiguousGUID)
 		}
 	}
 	return show, nil

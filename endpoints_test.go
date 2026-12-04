@@ -348,8 +348,8 @@ func TestShowForEpisodeGUID(t *testing.T) {
 		if !strings.Contains(err.Error(), "GET /library/all") {
 			t.Errorf("message %q does not name the call", err)
 		}
-		if !strings.Contains(err.Error(), "guid=plex%3A%2F%2Fepisode%2Fabc") {
-			t.Errorf("message %q does not name the GUID searched, so two lookups read alike", err)
+		if strings.Contains(err.Error(), "abc") {
+			t.Errorf("message %q renders the GUID searched, a caller-supplied value", err)
 		}
 	})
 	for _, gp := range []string{"nope", "0", "007", "-7", "9223372036854775808"} {
@@ -366,8 +366,8 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			if !strings.Contains(err.Error(), "grandparentRatingKey") || !strings.Contains(err.Error(), gp) {
 				t.Errorf("err = %q, want it to name grandparentRatingKey and %q", err, gp)
 			}
-			if !strings.Contains(err.Error(), "guid=plex%3A%2F%2Fepisode%2Fabc") {
-				t.Errorf("err = %q, want it to name the GUID searched", err)
+			if strings.Contains(err.Error(), "abc") {
+				t.Errorf("err = %q renders the GUID searched, a caller-supplied value", err)
 			}
 		})
 	}
@@ -690,8 +690,8 @@ func TestSharedServers(t *testing.T) {
 		if !ok || se.Code != 401 {
 			t.Fatalf("err = %v, want 401 StatusError", err)
 		}
-		if se.Path != "/api/servers/m/shared_servers" {
-			t.Errorf("StatusError.Path = %q, want the real request path", se.Path)
+		if se.Path != sharedServersRoute {
+			t.Errorf("StatusError.Path = %q, want the endpoint's route", se.Path)
 		}
 	})
 	t.Run("machine id is path-escaped", func(t *testing.T) {

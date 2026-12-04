@@ -254,11 +254,11 @@ func TestStreamDecodeEdges(t *testing.T) {
 			t.Errorf("exactly-at-cap Get: %v", err)
 		}
 	})
-	t.Run("trailing non-whitespace within cap is a decode error", func(t *testing.T) {
+	t.Run("trailing non-whitespace within cap is an unknown answer", func(t *testing.T) {
 		c := serve(t, `{} garbage`)
 		err := c.Get(t.Context(), "/x", &out)
-		if err == nil || !strings.Contains(err.Error(), "decoding response") {
-			t.Errorf("err = %v, want a decoding-response error", err)
+		if !IsUnknownAnswer(err) {
+			t.Errorf("err = %v (%T), want *UnknownAnswerError", err, err)
 		}
 	})
 	t.Run("truncated JSON within cap is a decode error", func(t *testing.T) {

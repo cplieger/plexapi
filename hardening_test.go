@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"math"
@@ -14,19 +15,29 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
-// warnRecorder captures slog warnings for assertion.
+// warnRecorder captures slog warnings for assertion: msgs holds each message
+// and lines each message with its attributes, which is what a log pipeline
+// ships and so what a credential assertion has to read.
 type warnRecorder struct {
-	mu   sync.Mutex
-	msgs []string
+	mu    sync.Mutex
+	msgs  []string
+	lines []string
 }
 
 func (*warnRecorder) Enabled(context.Context, slog.Level) bool { return true }
 func (r *warnRecorder) Handle(_ context.Context, rec slog.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	line := rec.Message
+	rec.Attrs(func(a slog.Attr) bool {
+		line += " " + a.Key + "=" + a.Value.String()
+		return true
+	})
 	r.msgs = append(r.msgs, rec.Message)
+	r.lines = append(r.lines, line)
 	return nil
 }
 func (r *warnRecorder) WithAttrs([]slog.Attr) slog.Handler { return r }
@@ -437,4 +448,336 @@ func TestBodyCapOptions(t *testing.T) {
 			t.Error("ForToken dropped configuration")
 		}
 	})
+}
+
+// credentialToken is the value every credential-leak assertion looks for. Plex
+// accepts X-Plex-Token as a query parameter, so an operator pastes one into a
+// base URL, a hand-built path or a configured key, and the error that refuses
+// it reaches the consumer's log pipeline.
+const credentialToken = "tOkEn-s3cret-value"
+
+// assertNoCredential checks the three renderings a consumer logs: the message,
+// the %+v form a structured logger reaches for, and every cause in the unwrap
+// chain, which a wrapper above it can render on its own.
+func assertNoCredential(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("no error to check for the credential")
+	}
+	if strings.Contains(err.Error(), credentialToken) {
+		t.Errorf("Error() = %q renders the credential", err)
+	}
+	if v := fmt.Sprintf("%+v", err); strings.Contains(v, credentialToken) {
+		t.Errorf("%%+v = %q renders the credential", v)
+	}
+	for _, cause := range causeTree(err) {
+		if strings.Contains(cause.Error(), credentialToken) {
+			t.Errorf("a cause in the unwrap chain renders the credential: %q", cause)
+		}
+	}
+}
+
+// causeTree returns every error reachable from err by unwrapping, following
+// the multi-branch Unwrap() []error an errors.Join node implements as well as
+// the single-cause Unwrap() error that errors.Unwrap stops at, so a check
+// over the result covers the whole chain rather than its first spine. err
+// itself is not included.
+func causeTree(err error) []error {
+	var out []error
+	var walk func(error)
+	walk = func(e error) {
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			if c := u.Unwrap(); c != nil {
+				out = append(out, c)
+				walk(c)
+			}
+		case interface{ Unwrap() []error }:
+			for _, c := range u.Unwrap() {
+				if c != nil {
+					out = append(out, c)
+					walk(c)
+				}
+			}
+		}
+	}
+	walk(err)
+	return out
+}
+
+// TestAddressErrorsNameTheRuleAndRenderNoAddress pins what New says about an
+// address it refuses: the rule that failed, and nothing of the address. An
+// operator pastes a URL carrying ?X-Plex-Token=, or the token itself, into the
+// server-URL setting, and this error is what a consumer logs at startup.
+func TestAddressErrorsNameTheRuleAndRenderNoAddress(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		rule string
+	}{
+		{
+			name: "unparseable",
+			url:  "http://plex.example.com:32400/\x7f?X-Plex-Token=" + credentialToken,
+			rule: "does not parse as a URL",
+		},
+		{
+			name: "wrong scheme",
+			url:  "ftp://plex.example.com:32400?X-Plex-Token=" + credentialToken,
+			rule: "http or https scheme",
+		},
+		{
+			name: "no host",
+			url:  "http://?X-Plex-Token=" + credentialToken,
+			rule: "must include a host",
+		},
+		{
+			name: "the token pasted in as the address",
+			url:  credentialToken,
+			rule: "http or https scheme",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := New(tt.url, "tok")
+			if err == nil {
+				t.Fatalf("New(%q) = %v, nil error, want a refusal", tt.url, c)
+			}
+			if !strings.Contains(err.Error(), tt.rule) {
+				t.Errorf("err = %q, want it to name the rule %q", err, tt.rule)
+			}
+			if strings.Contains(err.Error(), "plex.example.com") {
+				t.Errorf("err = %q renders the address it refused", err)
+			}
+			assertNoCredential(t, err)
+		})
+	}
+}
+
+// TestPlaintextWarningRendersNoAddress covers the one log line New writes
+// itself: a base URL carrying the token in its query reaches it, so the
+// warning names the rule and no part of the address.
+func TestPlaintextWarningRendersNoAddress(t *testing.T) {
+	rec := captureLog(t)
+	if _, err := New("http://plex.example.com:32400?X-Plex-Token="+credentialToken, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	warned := false
+	rec.mu.Lock()
+	lines := append([]string(nil), rec.lines...)
+	rec.mu.Unlock()
+	for _, line := range lines {
+		if strings.Contains(line, "unencrypted") {
+			warned = true
+		}
+		if strings.Contains(line, credentialToken) {
+			t.Errorf("log line %q renders the credential", line)
+		}
+		if strings.Contains(line, "plex.example.com") {
+			t.Errorf("log line %q renders the address", line)
+		}
+	}
+	if !warned {
+		t.Errorf("no plaintext warning in %v", lines)
+	}
+}
+
+// TestErrorPathsRenderNoCredential walks every error a request target reaches,
+// built from a path carrying the credential as a query parameter, and the one
+// log line a request writes. Each error names its route and never the query:
+// Path holds whatever the request target held, and a consumer ships it to its
+// log store.
+func TestErrorPathsRenderNoCredential(t *testing.T) {
+	const query = "?X-Plex-Token=" + credentialToken
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stranger": // a 404 nothing identifying Plex wrote
+			http.NotFound(w, r)
+			return
+		case "/boom":
+			w.Header().Set(plexProtocolHeader, "1.0")
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/gone":
+			w.Header().Set(plexProtocolHeader, "1.0")
+			http.NotFound(w, r)
+		case "/empty":
+			w.Header().Set(plexProtocolHeader, "1.0")
+		case "/twice":
+			w.Header().Set(plexProtocolHeader, "1.0")
+			_, _ = w.Write([]byte(`{"MediaContainer":{}}{"MediaContainer":{}}`))
+		case "/huge":
+			w.Header().Set(plexProtocolHeader, "1.0")
+			_, _ = w.Write([]byte(`{"MediaContainer":{"friendlyName":"` + strings.Repeat("x", 200) + `"}}`))
+		case "/library/all":
+			w.Header().Set(plexProtocolHeader, "1.0")
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[` +
+				`{"grandparentRatingKey":"9"},{"grandparentRatingKey":"8"}]}}`))
+		default:
+			w.Header().Set(plexProtocolHeader, "1.0")
+			_, _ = w.Write([]byte(`{"MediaContainer":{}}`))
+		}
+	}))
+	defer srv.Close()
+	rec := captureLog(t)
+	c := newTestClient(t, srv, WithMaxAttempts(1), WithMaxBodyBytes(128))
+
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
+	unreachable, err := New(deadURL, "tok", WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out struct{}
+	var mc MC[struct{}]
+	tests := []struct {
+		name  string
+		call  func(t *testing.T) error
+		route string
+	}{
+		{name: "status error", route: "/boom", call: func(t *testing.T) error {
+			return c.Get(t.Context(), "/boom"+query, &out)
+		}},
+		{name: "404 no Plex marker", route: "/stranger", call: func(t *testing.T) error {
+			return c.Get(t.Context(), "/stranger"+query, &out)
+		}},
+		{name: "route not served", route: "/gone", call: func(t *testing.T) error {
+			return c.Get(t.Context(), "/gone"+query, &out)
+		}},
+		{name: "unclassified 404", route: "/gone", call: func(t *testing.T) error {
+			_, err := c.FetchMetadata[Item](t.Context(), RawPath("/gone"+query))
+			return err
+		}},
+		{name: "envelope-less 200", route: "/empty", call: func(t *testing.T) error {
+			return c.GetInto(t.Context(), "/empty"+query, &mc)
+		}},
+		{name: "data after the JSON value", route: "/twice", call: func(t *testing.T) error {
+			return c.GetInto(t.Context(), "/twice"+query, &mc)
+		}},
+		{name: "over the read cap", route: "/huge", call: func(t *testing.T) error {
+			return c.Get(t.Context(), "/huge"+query, &out)
+		}},
+		{name: "transport error", route: "/x", call: func(t *testing.T) error {
+			return unreachable.Get(t.Context(), "/x"+query, &out)
+		}},
+		{name: "path not relative to the server", route: "", call: func(t *testing.T) error {
+			return c.Get(t.Context(), "https://elsewhere.example.com/x"+query, &out)
+		}},
+		{name: "path addressing the server root", route: "/", call: func(t *testing.T) error {
+			_, err := c.FetchMetadata[Item](t.Context(), RawPath("/"+query))
+			return err
+		}},
+		{name: "ambiguous GUID", route: "/library/all", call: func(t *testing.T) error {
+			_, err := c.ShowForEpisodeGUID(t.Context(), "plex://episode/"+credentialToken)
+			return err
+		}},
+		{name: "rating key refused", route: "", call: func(t *testing.T) error {
+			_, err := c.Metadata(t.Context(), RatingKey(credentialToken))
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.call(t)
+			if err == nil {
+				t.Fatal("call returned a nil error, so nothing refused the target")
+			}
+			assertNoCredential(t, err)
+			if tt.route != "" && !strings.Contains(err.Error(), tt.route) {
+				t.Errorf("err = %q, want it to name the route %q", err, tt.route)
+			}
+		})
+	}
+	rec.mu.Lock()
+	lines := append([]string(nil), rec.lines...)
+	rec.mu.Unlock()
+	capped := false
+	for _, line := range lines {
+		if strings.Contains(line, "read cap") {
+			capped = true
+		}
+		if strings.Contains(line, credentialToken) {
+			t.Errorf("log line %q renders the credential", line)
+		}
+	}
+	if !capped {
+		t.Errorf("no over-cap warning in %v, so its log line went unchecked", lines)
+	}
+}
+
+// TestCredentialInPathSegmentIsRendered states the boundary of the rule above.
+// Stripping the query covers a credential passed as a query parameter; a
+// credential pasted into a route segment of a path the caller built is
+// rendered, because the route is what identifies the call. The one route this
+// package builds from an argument templates its segment away
+// (TestTVErrorPathsRenderNoCredential). A consumer reads the Path doc comment
+// to decide what may reach a log store, so which placement is covered is
+// asserted rather than claimed.
+func TestCredentialInPathSegmentIsRendered(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(plexProtocolHeader, "1.0")
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+
+	_, err := c.FetchMetadata[Item](t.Context(), RawPath("/library/metadata/"+credentialToken))
+	if err == nil {
+		t.Fatal("call returned a nil error, so nothing refused the target")
+	}
+	ua, ok := errors.AsType[*UnknownAnswerError](err)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+	}
+	if !strings.Contains(ua.Path, credentialToken) {
+		t.Errorf("Path = %q, want the caller's route segment as written: the query strip does "+
+			"not reach a path segment, which is what the field's doc comment says", ua.Path)
+	}
+}
+
+// TestTVErrorPathsRenderNoCredential walks the plex.tv client's errors with
+// the credential passed as the machine identifier. That argument reaches a
+// route segment and no rule bounds its shape, so the errors naming the call
+// must name the route and not the value.
+func TestTVErrorPathsRenderNoCredential(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(t *testing.T) error
+	}{
+		{name: "unparseable plex.tv target", call: func(t *testing.T) error {
+			tv := NewTV("tok", WithTVBaseURL("http://\x7f"))
+			_, err := tv.SharedServers(t.Context(), credentialToken)
+			return err
+		}},
+		{name: "transport error", call: func(t *testing.T) error {
+			tv := NewTV("tok", WithTVBaseURL("http://127.0.0.1:1"))
+			_, err := tv.SharedServers(t.Context(), credentialToken)
+			return err
+		}},
+		{name: "status error", call: func(t *testing.T) error {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer srv.Close()
+			_, err := NewTV("tok", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
+			return err
+		}},
+		{name: "over the read cap", call: func(t *testing.T) error {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(make([]byte, DefaultMaxBodyBytes+10))
+			}))
+			defer srv.Close()
+			_, err := NewTV("tok", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.call(t)
+			if err == nil {
+				t.Fatal("call returned a nil error, so nothing refused the target")
+			}
+			assertNoCredential(t, err)
+		})
+	}
 }
