@@ -211,11 +211,10 @@ func (e *ResponseTooLargeError) Error() string {
 type ReadStop int
 
 const (
-	// StopNoTotal is an answer carrying no totalSize, with or without rows,
-	// reached by a read an earlier answer had already told what to expect:
-	// nothing in it places its own rows or the rows that count still owes.
-	// IncompleteReadError.Total is then the highest count an earlier answer
-	// gave.
+	// StopNoTotal is an answer carrying rows under no totalSize, which places
+	// none of them in a listing: with no count to read them against, nothing
+	// says whether they are the whole of it. IncompleteReadError.Total is the
+	// highest count an earlier answer of the read gave, 0 when none did.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised
@@ -267,6 +266,11 @@ type IncompleteReadError struct {
 func (e *IncompleteReadError) Error() string {
 	switch e.Stop {
 	case StopNoTotal:
+		if e.Total == 0 {
+			return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so its rows cannot be "+
+				"placed in a listing and the read stopped after %d rows: that reports this read, never "+
+				"that the listing holds nothing more", e.Method, e.Path, e.Read)
+		}
 		return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so neither its own rows nor "+
 			"the %d rows an earlier answer counted can be placed and the read stopped after %d rows: "+
 			"that reports this read, never that the listing holds nothing more",
@@ -277,8 +281,8 @@ func (e *IncompleteReadError) Error() string {
 			"never that the rows it did not reach are gone", e.Method, e.Path, e.Total, e.Read)
 	case StopRowLimit:
 		return fmt.Sprintf("plex %s %s: Plex's answers held more rows than the %d-row read cap "+
-			"(WithMaxListRows), so the read stopped after %d rows: raise the cap, or walk the listing "+
-			"with Client.WalkSectionItems, which holds one page at a time",
+			"(WithMaxListRows), so the read stopped after %d rows: raise the cap for a library larger "+
+			"than it, which every listing read, the walks included, is held to",
 			e.Method, e.Path, e.Limit, e.Read)
 	case StopNoProgress:
 		return fmt.Sprintf("plex %s %s: Plex answered the next page with the rows of the page before "+

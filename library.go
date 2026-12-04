@@ -42,6 +42,7 @@ func collectRows(rows iter.Seq2[Item, error]) ([]Item, error) {
 // to index a library (rating keys, titles, years, GUIDs). It reads the section
 // out through [Client.WalkSectionItems], ends as that walk ends, and holds the
 // rows its answers advertise; one wanting a bounded footprint walks instead.
+// An item added, removed or updated mid-read can be skipped or read twice.
 func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item, error) {
 	return collectRows(c.WalkSectionItems(ctx, sectionKey, 0, Page{Size: listingPageRows}, nil))
 }
@@ -84,8 +85,8 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, *int64, e
 // *IncompleteReadError ends a walk an answer stopped short, its Stop naming
 // which (docs/walks.md), and a plain error one whose request or wait failed,
 // whose answer contradicted the paging asked for, or whose listing still grew
-// page.Size rows past the first totalSize. An item added or removed mid-walk
-// can be skipped or read twice.
+// page.Size rows past the first totalSize. An item added, removed or updated
+// mid-walk can be skipped or read twice, updatedAt being the sort's first key.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
 	return walkPages(ctx, listWalk[Item]{
 		page:   page,

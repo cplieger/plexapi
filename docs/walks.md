@@ -10,7 +10,7 @@ Two answers that a page alone cannot tell apart end a walk with `*IncompleteRead
 
 | `Stop` | The answer that ended the walk | What `Total` holds |
 | --- | --- | --- |
-| `StopNoTotal` | carried no `totalSize`, with or without rows, after an answer of the same read had carried one, so it places neither its own rows nor the rows that count promised | the highest count an earlier answer gave |
+| `StopNoTotal` | carried rows under no `totalSize`, so none of them can be placed in a listing: nothing says whether they are the whole of it | the highest count an earlier answer gave, 0 when none did |
 | `StopBelowTotal` | listed no row while a `totalSize` the walk had seen, that answer's own or an earlier one's, advertised more rows than the walk had yielded | that advertised number |
 | `StopRowLimit` | advertised, or kept delivering, more rows than the row cap in force (`WithMaxListRows`) lets one read hold | the count the answers advertised, 0 when none did; `Limit` holds the cap |
 | `StopNoProgress` | repeated the rows the answer before it delivered, so the server is answering every offset with the same window and paging cannot reach the rest | as above |
@@ -57,7 +57,7 @@ A page carrying no `MediaContainer` envelope at all, which an empty body, `null`
 
 - `WalkSectionItems(key, type, page, wait)` returns an iterator over a section from `page.Start`, `page.Size` items per request, so no single answer holds the whole section. It ends having read the listing out after `totalSize` items. The first error ends the walk and is yielded once.
 - If the listing keeps growing, the walk ends with an error once it has read `page.Size` items more than the first page's `totalSize`. The page that crosses that count is still read in full. The count is in items, not requests, so a server that sends pages shorter than `page.Size` is still read in full.
-- An item added or removed during a walk can be skipped or read twice.
+- An item added, removed or updated during a walk can be skipped or read twice. `updatedAt` is the sort's primary key, and Plex moves it on a scan, a file upgrade or a metadata edit, so a row updated between two requests re-sorts behind the window and shifts the rows after it one offset earlier. Reconcile the way a tie overflow is reconciled: read the section out again and resume from the largest `updatedAt` that read returned.
 - A walk can tell that a server ignored the page size when a page holds more rows than asked. A first page like that ends the walk, with an error when it ends short of its `totalSize`. When such a page starts past row 0 and ends past `totalSize`, the server ignored the start offset. The walk then returns only an error, without that page's rows. A server ignoring the offset while answering every page with the same rows is caught by the repeated page instead (`StopNoProgress`), whether or not its envelopes count rows.
 - Every page of a section listing is read in one order, `sort=updatedAt:asc,id:asc`, which is what makes an offset a window of anything. So `SectionItems`, `SectionItemsPage` and `WalkSectionItems` return a section in that order rather than in the server's default one.
 - `WalkHistory` pages through watch history by offset too, and reports the same ends. [How plexapi works](how-it-works.md#sessions-history-and-server-calls) covers what it returns.

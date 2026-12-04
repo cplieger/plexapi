@@ -16,14 +16,14 @@ What changed in the answers you get:
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
 | a page listing no row while a `totalSize` the walk has seen, that page's own or an earlier one's, advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
-| an answer carrying no `totalSize`, with or without rows, after an answer of the same read carried one | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | that answer places neither its own rows nor the rows the earlier count promised |
+| an answer carrying rows under no `totalSize` | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | nothing places those rows in a listing, so they are not a page of one |
 | a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back with no row | nothing counts rows there, so the end has to be the server's own; an answer shorter than the window is a capped page, not the end, and it is read on from |
 | any listing, answering every offset with the same rows, counted or not | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever |
 | any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the rows past the cap are never asked for, so an origin advertising millions of them does not decide how much one read holds |
 | an answer whose `totalSize` is below the rows it delivered, a negative one included | a plain error naming the wrong `totalSize`, and none of its rows | the server contradicted itself: a wire fault, not an incomplete read, and both walks now give that answer the same verdict |
 | the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 with no earlier answer of the read counting more | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
-| an envelope listing no row under no `totalSize` later in the same walk | `*IncompleteReadError` with `Stop` `StopNoTotal` for `UpdatedSince`, `StopBelowTotal` for the offset walks | an answer counting nothing contradicts an earlier answer of the walk that counted rows it never delivered |
+| an envelope listing no row under no `totalSize` later in the same walk | `*IncompleteReadError` with `Stop` `StopBelowTotal` | an answer counting nothing contradicts an earlier answer of the walk that counted rows it never delivered, and both walks give that answer the same stop |
 | an `UpdatedSince` answer whose bound second holds more rows than `WithMaxTieRows` allows | `*TieOverflowError` with `Bound`, `Rows`, `Limit` and `Cause` nil | the incremental walk cannot step into that second by offset without risking a skipped row, so it stops there |
 | an `UpdatedSince` answer over the read cap, after rows were already read at the bound | `*TieOverflowError` carrying that refusal as `Cause`, which `errors.As` still matches as `*ResponseTooLargeError` | the request grew by the rows read at that second, so what the answer outgrew is the second, not the listing |
 
@@ -49,7 +49,10 @@ Steps:
   `WalkSectionItems` now send `X-Plex-Container-Start`, `X-Plex-Container-Size` and
   `sort=updatedAt:asc,id:asc`, which is the only order measured on that route and what makes an
   offset a window of anything. **So a section now comes back in that order rather than in the
-  server's default one**, which a caller relying on the old order has to sort for itself.
+  server's default one**, which a caller relying on the old order has to sort for itself. The sort's
+  primary key is the field Plex moves on a scan, a file upgrade or a metadata edit, so an item
+  added, removed **or updated** mid-read can be skipped or read twice: reconcile by reading the
+  section out again and resuming from the largest `updatedAt` that read returned.
 - **`RecentlyAdded` is the one listing read that reports no completeness, and it does not page.** It
   reads its window in one capped answer, as it did before this release, and its godoc says so. Offset
   paging needs an order whose windows compose, and the only order measured on that route is the

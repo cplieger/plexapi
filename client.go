@@ -40,14 +40,13 @@ const DefaultMaxTieRows = 5000
 // At a listing row's measured 2.7 KB with its external GUIDs asked for
 // (testdata/README.md) this bound is 540 MB of answers, read in 200 windowed
 // requests, and it sits 45 times above the largest captured section (4461
-// items). A library larger than that raises it with [WithMaxListRows] or
-// walks the listing with [Client.WalkSectionItems], which holds one page.
+// items). A library larger than that raises it with [WithMaxListRows], which
+// bounds every listing read, [Client.WalkSectionItems] included.
 const DefaultMaxListRows = 200_000
 
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2
-// retries). The per-attempt response-header timeout lives on the
-// transport, not as an http.Client.Timeout, which would cap the whole
-// retry sequence instead of just one attempt.
+// retries). The response-header timeout is per attempt and lives on the
+// transport, so a whole retry sequence is not capped by it.
 const (
 	defaultMaxAttempts      = 3
 	defaultBaseDelay        = 200 * time.Millisecond
@@ -191,11 +190,10 @@ type Token string
 // New parses and validates baseURL (http/https scheme, non-empty host) and
 // returns a Client. Unless WithHTTPClient overrides it, the transport is:
 // OS trust store or the pinned CA from WithCACertPEM, a per-attempt
-// response-header timeout, an httpclient retry round-tripper (the statuses
-// [httpclient.IsRetryableStatus] accepts and transient transport errors,
-// honoring Retry-After), and a refuse-all
-// redirect policy. Construction warns via slog when baseURL is plain http
-// to a non-local host.
+// response-header timeout, an httpclient retry round-tripper (retryable
+// statuses and transient transport errors, honoring Retry-After), and a
+// refuse-all redirect policy. Construction warns via slog when baseURL is
+// plain http to a non-local host.
 func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -309,10 +307,8 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	}
 	base.ResponseHeaderTimeout = perAttemptHeaderTimeout
 
-	// httpclient's TransportConfig.MaxAttempts: 0 means "unset, take the
-	// default"; WithMaxAttempts's contract is "minimum 1 — 1 disables
-	// retries", so n < 1 maps to -1 (try once) rather than 0, which would
-	// silently restore the default 3.
+	// 0 reaches the round-tripper as "unset, take the default 3", so
+	// WithMaxAttempts's "1 disables retries" has to map to -1, not to 0.
 	attempts := o.attempts
 	if attempts < 1 {
 		attempts = -1
@@ -551,8 +547,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 // stays a decode error.
 func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64, result any) error {
 	// The probe reads one byte past the cap to detect an over-cap body. At the
-	// int64 maximum there is no next byte to ask for, and maxBytes+1 would wrap
-	// negative, which io.LimitReader reads as "no bytes at all".
+	// int64 maximum maxBytes+1 would wrap negative, which reads as no bytes.
 	limit := maxBytes
 	if limit < math.MaxInt64 {
 		limit++
@@ -566,37 +561,28 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 			"method", method, "route", route, "cap_bytes", maxBytes)
 		return &ResponseTooLargeError{Method: method, Path: route, Limit: maxBytes}
 	}
-	// drain consumes the capped remainder without buffering, restoring the
-	// pre-streaming ordering (over-cap wins over any decode error) while
-	// keeping the streaming memory profile.
+	// drain consumes the capped remainder without buffering, so an over-cap
+	// body outranks any decode error without the body being held.
 	drain := func() { _, _ = io.Copy(io.Discard, cr) }
 
 	if decErr == nil {
-		// The decoder stops at the end of the first JSON value. Whether the
-		// answer carried anything after it is a question about bytes, not
-		// about what those bytes parse as: encoding/json synthesises
-		// io.ErrUnexpectedEOF both for a trailing scalar that ends mid-token
-		// and for a transfer cut after the value, so a parse cannot tell a
-		// complete unusable answer from an incomplete one. The first
-		// non-whitespace byte answers it with no residue. Probe the
-		// decoder's buffer before the raw remainder, since the drain below
-		// bypasses that buffer.
+		// A decode gives io.ErrUnexpectedEOF both for a trailing scalar cut
+		// mid-token and for a transfer cut after the value, so it cannot tell
+		// a complete unusable answer from an incomplete one; the first
+		// non-whitespace byte can. Buffered() first: drain bypasses it.
 		extra, probeErr := firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
 		drain()
 		if cr.n > maxBytes {
 			return overCap()
 		}
 		switch {
-		// A byte is there, so the body carries data after the value,
-		// whether or not those bytes form a value of their own.
+		// A byte after the value is data, whether or not it parses as one.
 		case extra:
 			return trailingDataAnswer(method, route)
 		case errors.Is(probeErr, io.EOF):
 			return nil // the value is the whole body
-		// Nothing but whitespace followed the value and the body then
-		// stopped short of the length the transfer promised, so this is an
-		// unfinished transfer like a body cut mid-value, not a complete
-		// answer with data appended.
+		// Whitespace alone followed the value and the body then stopped short
+		// of its promised length, so the transfer is unfinished.
 		case errors.Is(probeErr, io.ErrUnexpectedEOF):
 			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, probeErr)
 		default:
@@ -610,13 +596,11 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	case errors.Is(decErr, io.EOF) && cr.n == 0:
 		return nil // empty body
 	// io.EOF on a non-empty body is a complete answer that starts no JSON
-	// value, a body of whitespace alone, so it answers as the other unusable
-	// 200s do.
+	// value, a body of whitespace alone: one more unusable 200.
 	case errors.Is(decErr, io.EOF):
 		return valuelessAnswer(method, route)
-	// io.ErrUnexpectedEOF is an unfinished transfer rather than a complete
-	// answer no read can use, and the same request can answer completely next
-	// time, so it stays a decode error unwrapping to its io sentinel.
+	// An unfinished transfer, which the same request can answer completely
+	// next time, stays a decode error unwrapping to its io sentinel.
 	case errors.Is(decErr, io.ErrUnexpectedEOF), isJSONError(decErr):
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
 	default:

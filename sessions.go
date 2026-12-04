@@ -52,7 +52,9 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 }
 
 // maxHistoryKeyBytes bounds HistoryEntry.HistoryKey. A longer key is
-// dropped rather than cut, because a cut key could collide with another.
+// dropped rather than cut, because a cut key could collide with another. A
+// page holding such a row cannot be compared with the page before it, so it
+// is the growth bound and the row cap that catch an unpaged history listing.
 const maxHistoryKeyBytes = 512
 
 type historyRow struct {

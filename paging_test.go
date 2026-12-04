@@ -520,6 +520,8 @@ func TestWalkSectionItemsAdvertisedTotalPastTheRowCap(t *testing.T) {
 	}
 	if msg := iw.Error(); !strings.Contains(msg, "WithMaxListRows") {
 		t.Errorf("Error() = %q, want it to name the lever that raises the cap", msg)
+	} else if strings.Contains(msg, "WalkSectionItems") {
+		t.Errorf("Error() = %q, want it not to offer the walk, which the same cap bounds", msg)
 	}
 	if n := len(ps.recorded()); n != 1 {
 		t.Errorf("requests = %d, want 1 (the count is read before the next request)", n)
@@ -1208,5 +1210,62 @@ func TestWalkSectionItemsTotallessRowsAfterATotal(t *testing.T) {
 	}
 	if n := len(ps.recorded()); n != 2 {
 		t.Errorf("requests = %d, want 2 (no page after an answer it cannot place)", n)
+	}
+}
+
+// One answer that finishes the listing is the shape that hands a caller a
+// whole section, so the row cap holds there too: a read is bounded by the cap
+// whatever shape the rows arrive in.
+func TestSectionItemsOneAnswerPastTheRowCap(t *testing.T) {
+	c, ps := newPageServer(t, listing(50), WithMaxListRows(10))
+	items, err := c.SectionItems(t.Context(), "2")
+	if items != nil {
+		t.Errorf("SectionItems = %d rows with an error, want none", len(items))
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](err)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
+	}
+	if iw.Stop != StopRowLimit || iw.Total != 50 || iw.Read != 50 || iw.Limit != 10 {
+		t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 50, 50 and 10",
+			iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
+	}
+	if n := len(ps.recorded()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+}
+
+// StopNoTotal reaches a one-answer read, which has no earlier answer, and a
+// walk that has one. The message states only the count it holds.
+func TestStopNoTotalMessageClaimsOnlyTheCountItHas(t *testing.T) {
+	tests := []struct {
+		name     string
+		absent   string
+		err      IncompleteReadError
+		wantRows string
+	}{
+		{
+			name:     "no earlier answer",
+			err:      IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopNoTotal},
+			wantRows: "its rows cannot be placed in a listing",
+			absent:   "an earlier answer",
+		},
+		{
+			name:     "an earlier answer counted rows",
+			err:      IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopNoTotal, Total: 6, Read: 2},
+			wantRows: "the 6 rows an earlier answer counted",
+			absent:   "the 0 rows",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := tt.err.Error()
+			if !strings.Contains(msg, tt.wantRows) {
+				t.Errorf("Error() = %q, want it to name %q", msg, tt.wantRows)
+			}
+			if strings.Contains(msg, tt.absent) {
+				t.Errorf("Error() = %q, want it not to claim %q", msg, tt.absent)
+			}
+		})
 	}
 }

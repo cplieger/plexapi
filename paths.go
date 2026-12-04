@@ -134,12 +134,11 @@ func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (Lis
 }
 
 // listingSort is the order every offset-paged section listing is read in.
-// Both keys are measured honoured on /library/sections/<key>/all, where the
-// second one orders a tied updatedAt second by rating key, and a sort field
-// the route does not know answers 500, so the string is part of the wire
-// contract (testdata/README.md). Offset paging needs a fixed order to be a
-// window of anything, which is why the same sort rides on a full section read
-// and on the incremental one.
+// Both keys are measured honoured on /library/sections/<key>/all of a video
+// section, the second ordering a tied updatedAt second by rating key, and an
+// unknown sort field answers 500 there, so the string is part of the wire
+// contract; a music or photo section is the owed capture (testdata/README.md).
+// Offset paging needs a fixed order to be a window of anything.
 const listingSort = "updatedAt:asc,id:asc"
 
 func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
@@ -210,7 +209,8 @@ func (p Page) validate() error {
 // and the page. It asks for each row's external GUIDs, which a section
 // listing otherwise omits, because the walk reading these pages is what an
 // index matches against those identifiers, and it sends listingSort, without
-// which an offset window of this listing is not a window of any fixed order.
+// which an offset window is not a window of any fixed order. That sort is
+// measured on a video section only and goes out for every section kind.
 func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListPath, error) {
 	path, err := SectionItemsPath(section)
 	if err != nil {

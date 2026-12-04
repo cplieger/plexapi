@@ -1662,7 +1662,8 @@ func TestUpdatedSinceMissingTotalIsIncomplete(t *testing.T) {
 
 // An answer listing no row and carrying no totalSize contradicts the walk once
 // a row has set the bound every later request carries, so only the walk's
-// first answer can be that envelope and mean it.
+// first answer can be that envelope and mean it. Both walks give that answer
+// the same stop: the rows an earlier count owes never arrived.
 func TestUpdatedSinceTotallessEmptyAnswerAfterRows(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1672,6 +1673,36 @@ func TestUpdatedSinceTotallessEmptyAnswerAfterRows(t *testing.T) {
 			return
 		}
 		fmt.Fprint(w, `{"MediaContainer":{"size":0,"Metadata":[]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
+	if got, want := strings.Join(keys, ","), "a,b"; got != want || len(errs) != 1 {
+		t.Fatalf("UpdatedSince = %q, errors %v, want %q and one error", got, errs, want)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 2 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 2: the first answer counted 6",
+			iw.Stop, iw.Total, iw.Read, StopBelowTotal)
+	}
+}
+
+// An answer listing rows under no totalSize places neither its own rows nor
+// the rows an earlier count of the same walk owes, so the walk reports that
+// count rather than nothing.
+func TestUpdatedSinceTotallessRowsAfterACount(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			fmt.Fprintf(w, `{"MediaContainer":{"totalSize":6,"size":2,"Metadata":[%s]}}`,
+				updatedRowsJSON([]updatedRow{{key: "a", updated: 1000}, {key: "b", updated: 1001}}))
+			return
+		}
+		fmt.Fprintf(w, `{"MediaContainer":{"size":1,"Metadata":[%s]}}`,
+			updatedRowsJSON([]updatedRow{{key: "c", updated: 1002}}))
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
@@ -1715,9 +1746,9 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 			want: "no row while its envelope advertised 3", incomplete: true,
 		},
 		{
-			name:    "empty later page below totalSize",
+			name:    "empty later page below the highest count seen",
 			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(4)},
-			want:    "no row while its envelope advertised 4", keys: "a,b,c", incomplete: true,
+			want:    "no row while its envelope advertised 6", keys: "a,b,c", incomplete: true,
 		},
 		{
 			name:    "no row past the rows already read",

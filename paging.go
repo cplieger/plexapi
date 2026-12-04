@@ -206,7 +206,8 @@ func (p *pager) advanceCounted(n int, total int64) (bool, error) {
 	p.step(n)
 	switch {
 	case int64(end) >= p.lastTotal:
-		return true, nil
+		_, err := p.capped()
+		return true, err
 	case n == 0:
 		return true, p.incomplete(StopBelowTotal, p.read)
 	case p.read >= p.maxRows:
@@ -361,11 +362,17 @@ func (w *updatedWalk) step(ctx context.Context, yield func(Item, error) bool) bo
 // rows against the filter and the sort it asked for.
 func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 	if total == nil {
+		switch {
 		// Only the walk's own first answer can list no row under no totalSize
 		// and mean it: later ones carry updatedAt>= a bound a yielded row set,
 		// so that row is itself at or after the bound.
-		if len(rows) == 0 && !w.started {
+		case len(rows) == 0 && !w.started:
 			return nil
+		// One answer shape has one stop in both walks: a rowless answer
+		// reaching a read an earlier count already told what to expect is the
+		// stop that names the rows that count still owes.
+		case len(rows) == 0:
+			return w.incomplete(StopBelowTotal, w.lastTotal)
 		}
 		return w.incomplete(StopNoTotal, w.lastTotal)
 	}
@@ -383,9 +390,9 @@ func (w *updatedWalk) checkCounts(n, want int, total int64) error {
 	case int64(n) > total:
 		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, total)
 	case n == 0 && total > 0:
-		return w.incomplete(StopBelowTotal, total)
+		return w.incomplete(StopBelowTotal, w.lastTotal)
 	case w.spec.rowCap > 0 && total > w.spec.rowCap:
-		return w.rowCapped(total)
+		return w.rowCapped()
 	}
 	return nil
 }
@@ -455,8 +462,8 @@ func (w *updatedWalk) incomplete(stop ReadStop, total int64) *IncompleteReadErro
 
 // rowCapped ends a walk whose answer advertised more rows than the row cap
 // allows one read to hold, as the offset pager's capped does.
-func (w *updatedWalk) rowCapped(total int64) *IncompleteReadError {
-	err := w.incomplete(StopRowLimit, total)
+func (w *updatedWalk) rowCapped() *IncompleteReadError {
+	err := w.incomplete(StopRowLimit, w.lastTotal)
 	err.Limit = w.spec.rowCap
 	return err
 }
