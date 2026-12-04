@@ -139,7 +139,7 @@ func (p *pager) offsetIgnored(n int, total int64) error {
 	if start == 0 || n == 0 {
 		return nil
 	}
-	if total < start || int64(n) > total-start {
+	if int64(n) > total-start {
 		return fmt.Errorf("plexapi: server ignored the page offset and sent %d rows from %d of %d", n, start, total)
 	}
 	return nil

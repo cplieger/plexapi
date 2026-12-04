@@ -224,12 +224,12 @@ const (
 	StopBelowTotal
 	// StopRowLimit is a read whose answers advertised, or kept delivering,
 	// more rows than the row cap in force ([WithMaxListRows]) lets one read
-	// hold. A read still under the cap asks for the next window, so an offset
-	// read holds up to the cap plus one answer's rows and yields the answer
-	// that reached it, while [Client.UpdatedSince] stops on an answer whose
-	// advertised count passes the cap before yielding its rows. No origin's
-	// count sets the budget either way, and what bounds one answer is the
-	// read cap its path carries.
+	// hold. An offset read yields the answer that reached the cap, so Read
+	// runs to the cap plus that answer's rows, and stays below the cap where
+	// a count alone passed it. [Client.UpdatedSince] weighs an advertised
+	// count before yielding, reporting the rows yielded before that answer,
+	// and ends as an offset read does once its own yielded rows pass the cap.
+	// No origin's count sets the budget, and a path's read cap bounds one answer.
 	StopRowLimit
 	// StopNoProgress is a page repeating the rows the page before it
 	// delivered: the server is answering every offset with the same window,
@@ -240,7 +240,7 @@ const (
 
 // String names the stop, so a log line or a metric label carries the name
 // rather than the number. A value this package did not produce renders as
-// its number, the fallback [IncompleteReadError.Error] takes.
+// its number.
 func (s ReadStop) String() string {
 	switch s {
 	case StopNoTotal:
@@ -300,14 +300,20 @@ func (e *IncompleteReadError) Error() string {
 			"that reports this read, never that the listing holds nothing more",
 			e.Method, e.Path, e.Total, e.Read)
 	case StopBelowTotal:
-		return fmt.Sprintf("plex %s %s: Plex answered no row while its envelope advertised %d, so the "+
-			"read stopped after %d rows instead of reading the listing out: that reports this read, "+
+		return fmt.Sprintf("plex %s %s: Plex answered no row while an answer of this read advertised %d, "+
+			"so the read stopped after %d rows instead of reading the listing out: that reports this read, "+
 			"never that the rows it did not reach are gone", e.Method, e.Path, e.Total, e.Read)
 	case StopRowLimit:
-		return fmt.Sprintf("plex %s %s: Plex's answers held more rows than the %d-row read cap "+
+		// A read whose own rows passed the cap held them; one a count alone
+		// passed never received them, so the two cannot share a verb.
+		carried := "advertised"
+		if e.Read > e.Limit {
+			carried = "held"
+		}
+		return fmt.Sprintf("plex %s %s: Plex's answers %s more rows than the %d-row read cap "+
 			"(WithMaxListRows), so the read stopped after %d rows: raise the cap for a library larger "+
 			"than it, which every paged listing read is held to",
-			e.Method, e.Path, e.Limit, e.Read)
+			e.Method, e.Path, carried, e.Limit, e.Read)
 	case StopNoProgress:
 		return fmt.Sprintf("plex %s %s: Plex answered the next page with the rows of the page before "+
 			"it, so paging cannot reach the rest of this listing and the read stopped after %d rows: "+

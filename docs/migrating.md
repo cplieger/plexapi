@@ -42,30 +42,32 @@ Steps:
 - **`SectionItems` now reports an incomplete read too, where it used to hand back a short slice and
   a nil error.** Its signature is unchanged. It reads the section out by pages instead of in one
   answer, so one sentence covers every paged listing read in the library rather than several call
-  sites a caller has to remember. Three consequences to check: a section bigger than
-  `WithMaxListBodyBytes` now comes back whole instead of as `*ResponseTooLargeError`; the call holds
-  the rows its answers advertise, so a caller that wants a bounded footprint reads the section
-  through `WalkSectionItems` instead; and the request string changed, which matters to a recorded
-  fixture or a proxy rule that matches one exactly. `SectionItems`, `SectionItemsPage` and
-  `WalkSectionItems` now send `X-Plex-Container-Start`, `X-Plex-Container-Size` and
-  `sort=updatedAt:asc,id:asc`, which is the only order measured on that route and what makes an
-  offset a window of anything. **So a section now comes back in that order rather than in the
-  server's default one**, which a caller relying on the old order has to sort for itself. The sort
-  goes out for every section kind and is measured on a video section only; an unknown sort field
-  answers 500 on that route rather than being ignored, so a caller walking a music, photo or
+  sites a caller has to remember.
+- Three consequences of that paging to check: a section bigger than `WithMaxListBodyBytes` now comes
+  back whole instead of as `*ResponseTooLargeError`; the call holds the rows its answers advertise,
+  so a caller that wants a bounded footprint reads the section through `WalkSectionItems` instead;
+  and the request string changed, which matters to a recorded fixture or a proxy rule that matches
+  one exactly.
+- `SectionItems`, `SectionItemsPage` and `WalkSectionItems` now send `X-Plex-Container-Start`,
+  `X-Plex-Container-Size` and `sort=updatedAt:asc,id:asc`, which is the only order measured on that
+  route and what makes an offset a window of anything. **So a section now comes back in that order
+  rather than in the server's default one**, which a caller relying on the old order has to sort for
+  itself.
+- That sort goes out for every section kind and is measured on a video section only. An unknown sort
+  field answers 500 on that route rather than being ignored, so a caller walking a music, photo or
   home-video section should expect a 500 `*StatusError` on the first pass after this upgrade and
-  report it, and the capture that settles it is owed in `testdata/README.md`. The sort's
-  primary key is the field Plex moves on a scan, a file upgrade or a metadata edit, so an item
-  added, removed **or updated** mid-read can be skipped or read twice: reconcile by reading the
+  report it, and the capture that settles it is owed in `testdata/README.md`.
+- The sort's primary key is the field Plex moves on a scan, a file upgrade or a metadata edit, so an
+  item added, removed **or updated** mid-read can be skipped or read twice: reconcile by reading the
   section out again and resuming from the largest `updatedAt` that read returned.
 - **`RecentlyAdded` is the one listing read that reports no completeness, and it does not page.** It
-  reads its window in one capped answer, as it did before this release, and its godoc says so. Offset
-  paging needs an order whose windows compose, and the only order measured on that route is the
-  `addedAt:desc` sort the capture was taken with, at a single offset; a sort field that route does not
-  know answers 500, so sending an unmeasured one risks breaking the call. A short answer there cannot
-  be told from a whole one, so read the section out with `WalkSectionItems` and filter app-side where
-  that matters. The measurement is owed and recorded in `testdata/README.md`; when it exists, this
-  call becomes a walk like the others.
+  reads its window in one capped answer, as it did before this release, and its godoc says so.
+- Offset paging needs an order whose windows compose, and the only order measured on that route is
+  the `addedAt:desc` sort the capture was taken with, at a single offset; a sort field that route
+  does not know answers 500, so sending an unmeasured one risks breaking the call. A short answer
+  there cannot be told from a whole one, so read the section out with `WalkSectionItems` and filter
+  app-side where that matters. The measurement is owed and recorded in `testdata/README.md`; when it
+  exists, this call becomes a walk like the others.
 - `WithMaxListRows` is new, defaulting to `DefaultMaxListRows`: the rows one paged listing read may
   hold.
   Every paged read and `UpdatedSince` end on `StopRowLimit` rather than reading out a count above it.
@@ -79,21 +81,23 @@ Steps:
   refused: the walk ends only where a second holds more rows than the limit.
 - Every section listing read now sends `includeGuids=1`, so the rows from `SectionItems`,
   `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince` ask for their external
-  `Guid` array. A test or proxy rule that pins those request strings has to be updated; nothing in the
-  decoded rows was removed. It is the same request count as before. What a listing row does with the
-  parameter is not measured: the capture set predates it and the measurement is owed in
-  `testdata/README.md`, so read a blank `Guid` array on a listing row as unmeasured rather than as an
-  item with no external identifier, and confirm it by key, where an empty array is measured to mean
-  exactly that. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch
-  `README.md` documents, is asking the plain listing and gets rows without that array.
+  `Guid` array. A test or proxy rule that pins those request strings has to be updated; nothing in
+  the decoded rows was removed. It is the same request count as before.
+- What a listing row does with that parameter is not measured: the capture set predates it and the
+  measurement is owed in `testdata/README.md`, so read a blank `Guid` array on a listing row as
+  unmeasured rather than as an item with no external identifier, and confirm it by key, where an
+  empty array is measured to mean exactly that. A caller passing `SectionItemsPath` to
+  `FetchMetadataList` itself, the escape hatch `README.md` documents, is asking the plain listing
+  and gets rows without that array.
 - `UpdatedSince` and the section reads now send `sort=updatedAt:asc,id:asc`, measured honoured, so a
-  resumed walk reads a tied second in the same order. `WalkHistory` cannot: that route answers 400 to
-  a comma-bearing sort, so it keeps one key and has no order inside a tied `viewedAt` second. The two
-  walks have different shapes for that reason, which `docs/walks.md` states. What it costs a caller:
-  a `WalkHistory` nil end counts rows rather than identifying them, so a `viewedAt` second split
-  across two pages can hand one row over twice and leave another unread with no error at all. Where
-  that matters, narrow `sinceUnix` until one answer covers the window, and reconcile the rows by
-  `HistoryKey`. A section walk has no such gap inside a second.
+  resumed walk reads a tied second in the same order. `WalkHistory` cannot: that route answers 400
+  to a comma-bearing sort, so it keeps one key and has no order inside a tied `viewedAt` second. The
+  two walks have different shapes for that reason, which `docs/walks.md` states.
+- What the history route's single sort key costs a caller: a `WalkHistory` nil end counts rows
+  rather than identifying them, so a `viewedAt` second split across two pages can hand one row over
+  twice and leave another unread with no error at all. Where that matters, narrow `sinceUnix` until
+  one answer covers the window, and reconcile the rows by `HistoryKey`. A section walk has no such
+  gap inside a second.
 - `UpdatedSince` is the one listing read that still refuses a server advertising no `totalSize` at
   all: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer
   listing rows under no count ends it on `StopNoTotal`. Read such a server's sections with
@@ -133,18 +137,19 @@ Steps:
 - `IsNotFound` is deleted. Match `IsUnknownAnswer`, `errors.Is(err, ErrRouteNotServed)` or
   `IsConfigError`, whichever the call site means.
 - `ItemExists` is deleted. No Plex answer proves a key is gone, so decide absence from a complete
-  listing walk with `WalkSectionItems`. The walk is evidence, not proof: it reports what the section
-  listed, and no listing answer carries the server's identity, so another Plex server behind a wrong
-  base URL walks its own section, and a section whose storage is unmounted lists zero rows with a 200
-  and ends the walk with no error. `Sections`, where such
-  a walk starts, answers the same way for a real empty library: a 200 whose envelope lists no
-  `Directory` row is zero sections with a nil error. An answer carrying no `MediaContainer`
-  envelope at all, which an empty body, `null` and `{}` are, is different: it holds no section list,
-  so `Sections` returns `*UnknownAnswerError` with code 200 rather than an empty slice, and every
-  page of the walk below it answers that way too, closing the
-  door a wrong base URL or a non-Plex JSON origin would otherwise use to empty an index rebuilt from
-  it. Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before,
-  as a fault to investigate rather than as items that went away.
+  listing walk with `WalkSectionItems` against the server `Identity` pinned. The walk is evidence,
+  not proof: it reports what the section listed, and no listing answer carries the server's
+  identity, so another Plex server behind a wrong base URL walks its own section, and a section
+  whose storage is unmounted lists zero rows with a 200 and ends the walk with no error.
+- `Sections`, where such a walk starts, answers the same way for a real empty library: a 200 whose
+  envelope lists no `Directory` row is zero sections with a nil error.
+- An answer carrying no `MediaContainer` envelope at all, which an empty body, `null` and `{}` are,
+  is different: it holds no section list, so `Sections` returns `*UnknownAnswerError` with code 200
+  rather than an empty slice, and every page of the walk below it answers that way too. That closes
+  the door a wrong base URL or a non-Plex JSON origin would otherwise use to empty an index rebuilt
+  from it.
+- Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far
+  shorter than before, as a fault to investigate rather than as items that went away.
 - A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
   An intermediary that strips the header moves the class the other way: a genuine Plex route 404
@@ -263,10 +268,11 @@ Steps:
 - `Client.Metadata` returns the item only when the answer holds the asked rating key, so an empty
   body, `null`, `{}`, an empty envelope, no rows or another key all answer `*UnknownAnswerError`
   with code 200 instead of a nil error. That answer is not transient: Plex answered completely, so
-  the identical request decodes the identical rows. It is not absence either, because another Plex
-  server behind a wrong base URL answers a by-key read the same way, so check which server answered
-  with `Identity`'s `machineIdentifier` before re-asking, and decide absence from a complete walk.
-  A 404 on the same call is transient, and your own attempt budget bounds how often you re-ask.
+  the identical request decodes the identical rows.
+- That 200 is not absence either, because another Plex server behind a wrong base URL answers a
+  by-key read the same way, so check which server answered with `Identity`'s `machineIdentifier`
+  before re-asking, and decide absence from a complete walk against that pinned server. A 404 on the
+  same call is transient, and your own attempt budget bounds how often you re-ask.
 - A rating key must be the canonical decimal form, 1 to the int64 maximum: `0`, `007`, `+7` and
   `-7` are refused before any request, where they previously reached a URL.
 - `Client.Children` and `Client.AllLeaves` are unchanged in behaviour, and their doc comments now

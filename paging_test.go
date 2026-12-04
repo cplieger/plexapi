@@ -1337,6 +1337,54 @@ func TestStopNoTotalMessageClaimsOnlyTheCountItHas(t *testing.T) {
 	}
 }
 
+// StopBelowTotal's count can be an earlier answer's, so the message credits
+// the read rather than the envelope that answered with no row.
+func TestStopBelowTotalMessageCreditsTheReadNotTheAnswer(t *testing.T) {
+	err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopBelowTotal, Total: 6, Read: 3}
+	msg := err.Error()
+	if !strings.Contains(msg, "an answer of this read advertised 6") {
+		t.Errorf("Error() = %q, want it to credit the read with the count 6", msg)
+	}
+	if strings.Contains(msg, "its envelope advertised") {
+		t.Errorf("Error() = %q, want it not to credit the answering envelope", msg)
+	}
+}
+
+// The row cap stops a read on the rows it held or on a count alone, and an
+// advertised count delivered no row, so the message says which happened.
+func TestStopRowLimitMessageSaysWhetherTheRowsArrived(t *testing.T) {
+	tests := []struct {
+		name   string
+		absent string
+		want   string
+		err    IncompleteReadError
+	}{
+		{
+			name:   "a count alone passed the cap",
+			err:    IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopRowLimit, Total: 50, Read: 3, Limit: 10},
+			want:   "answers advertised more rows",
+			absent: "held more rows",
+		},
+		{
+			name:   "the rows read passed the cap",
+			err:    IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopRowLimit, Total: 9, Read: 4, Limit: 3},
+			want:   "answers held more rows",
+			absent: "advertised more rows",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := tt.err.Error()
+			if !strings.Contains(msg, tt.want) {
+				t.Errorf("Error() = %q, want it to say %q", msg, tt.want)
+			}
+			if strings.Contains(msg, tt.absent) {
+				t.Errorf("Error() = %q, want it not to say %q", msg, tt.absent)
+			}
+		})
+	}
+}
+
 // A consumer told to match Stop logs it too, so each stop renders its name
 // and a value this package did not produce renders its number.
 func TestReadStopStringNamesEveryStop(t *testing.T) {

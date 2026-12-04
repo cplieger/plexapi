@@ -1792,17 +1792,17 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: `ratingKey "a" twice`},
 		{
 			name: "empty first page below totalSize", answers: []string{page(3)},
-			want: "no row while its envelope advertised 3", incomplete: true,
+			want: "no row while an answer of this read advertised 3", incomplete: true,
 		},
 		{
 			name:    "empty later page below the highest count seen",
 			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(4)},
-			want:    "no row while its envelope advertised 6", keys: "a,b,c", incomplete: true,
+			want:    "no row while an answer of this read advertised 6", keys: "a,b,c", incomplete: true,
 		},
 		{
 			name:    "empty later page counting nothing",
 			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(0)},
-			want:    "no row while its envelope advertised 6", keys: "a,b,c", incomplete: true,
+			want:    "no row while an answer of this read advertised 6", keys: "a,b,c", incomplete: true,
 		},
 		{
 			name:    "no row past the rows already read",
