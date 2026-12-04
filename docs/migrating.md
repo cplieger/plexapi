@@ -16,8 +16,11 @@ What changed in the answers you get:
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
 | a page listing no row while a `totalSize` the walk has seen, that page's own or an earlier one's, advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
-| an answer listing rows under no `totalSize`, after an answer of the same read carried one | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` 0 and `Read` the rows yielded | that answer places neither its own rows nor the rows the earlier count promised |
-| a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back shorter than the window asked for | nothing counts rows there, so there is no number to report a read against, and a server dialect that advertises none is not a fault |
+| an answer carrying no `totalSize`, with or without rows, after an answer of the same read carried one | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` that earlier count and `Read` the rows yielded | that answer places neither its own rows nor the rows the earlier count promised |
+| a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back with no row | nothing counts rows there, so the end has to be the server's own; an answer shorter than the window is a capped page, not the end, and it is read on from |
+| the same listing, answering every offset with the same rows | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever |
+| any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the rows past the cap are never asked for, so an origin advertising millions of them does not decide how much one read holds |
+| an answer whose `totalSize` is below the rows it delivered, a negative one included | a plain error naming the wrong `totalSize`, and none of its rows | the server contradicted itself: a wire fault, not an incomplete read, and both walks now give that answer the same verdict |
 | the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
 | an envelope listing no row under no `totalSize` later in the same walk | `*IncompleteReadError` with `Stop` `StopNoTotal` for `UpdatedSince`, `StopBelowTotal` for the offset walks | an answer counting nothing contradicts an earlier answer of the walk that counted rows it never delivered |
@@ -27,32 +30,45 @@ What changed in the answers you get:
 Steps:
 
 - Match `*IncompleteReadError`, or `IsIncompleteRead`, wherever a walk's error is handled, and read
-  the `Stop` field rather than the numbers to say which stop happened. `Total` and `Read` are plain
-  `int64`s, so a log line or a metric label needs no nil check; `ReadStop.String` names the stop.
+  the `Stop` field rather than the numbers to say which stop happened. `Total`, `Read` and `Limit`
+  are plain `int64`s, so a log line or a metric label needs no nil check.
 - A caller that treated the end of a walk as "the section listed nothing more" has to split the
   cases: a nil end still means that, and an error now means the walk did not finish. Code that
   counted rows itself to catch the early end can drop that check.
 - `SectionItemsPage` keeps its `([]Item, int64, error)` signature and `CountSectionItems` its
   `(int64, error)`, so nothing recompiles, but both can now return an error where they used to
   return 0 for an answer carrying rows and no `totalSize`.
-- **`SectionItems` and `RecentlyAdded` now report an incomplete read too, where they used to hand
-  back a short slice and a nil error.** Their signatures are unchanged. Both read their listing out
-  by pages instead of in one answer, so one sentence covers every listing read in the library rather
-  than five call sites a caller has to remember. Two consequences to check: a section bigger than
-  `WithMaxListBodyBytes` now comes back whole instead of as `*ResponseTooLargeError`, and the memory
-  a call needs is the section's rows, so a caller that wants to stream a large section reads it
-  through `WalkSectionItems`. A caller holding a recorded fixture or a proxy rule that matches exact
-  query strings has to update it: both calls now send `X-Plex-Container-Start` and
-  `X-Plex-Container-Size`, which they never sent before, and `RecentlyAdded` sends
-  `sort=addedAt:desc,id:asc`, whose second key is what makes an offset window of that listing
-  stable.
+- **`SectionItems` now reports an incomplete read too, where it used to hand back a short slice and
+  a nil error.** Its signature is unchanged. It reads the section out by pages instead of in one
+  answer, so one sentence covers every paged listing read in the library rather than several call
+  sites a caller has to remember. Three consequences to check: a section bigger than
+  `WithMaxListBodyBytes` now comes back whole instead of as `*ResponseTooLargeError`; the call holds
+  the rows its answers advertise, so a caller that wants a bounded footprint reads the section
+  through `WalkSectionItems` instead; and the request string changed, which matters to a recorded
+  fixture or a proxy rule that matches one exactly. `SectionItems`, `SectionItemsPage` and
+  `WalkSectionItems` now send `X-Plex-Container-Start`, `X-Plex-Container-Size` and
+  `sort=updatedAt:asc,id:asc`, which is the only order measured on that route and what makes an
+  offset a window of anything. **So a section now comes back in that order rather than in the
+  server's default one**, which a caller relying on the old order has to sort for itself.
+- **`RecentlyAdded` is the one listing read that reports no completeness, and it does not page.** It
+  reads its window in one capped answer, as it did before this release, and its godoc says so. Offset
+  paging needs an order whose windows compose, and the only order measured on that route is the
+  `addedAt:desc` sort the capture was taken with, at a single offset; a sort field that route does not
+  know answers 500, so sending an unmeasured one risks breaking the call. A short answer there cannot
+  be told from a whole one, so read the section out with `WalkSectionItems` and filter app-side where
+  that matters. The measurement is owed and recorded in `testdata/README.md`; when it exists, this
+  call becomes a walk like the others.
+- `WithMaxListRows` is new, defaulting to `DefaultMaxListRows`: the rows one listing read may hold.
+  Every paged read and `UpdatedSince` end on `StopRowLimit` rather than reading out a count above it.
+  Raise it for a library genuinely larger than the default; its derivation is in its own
+  documentation.
 - `UpdatedSince` can now end on `*TieOverflowError`. Handle it by reading the section out with
   `WalkSectionItems` and reconciling, then resuming incremental polling from the largest
   `updatedAt` that read returned; `WithMaxTieRows` raises the limit for a library whose ordinary
   editing stamps more rows into one second than the default allows. `DefaultMaxTieRows` is 5000,
   derived in its own documentation. A second holding exactly the limit is read out rather than
   refused: the walk ends only where a second holds more rows than the limit.
-- Every listing read now sends `includeGuids=1`, so the rows from `SectionItems`,
+- Every section listing read now sends `includeGuids=1`, so the rows from `SectionItems`,
   `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince` all carry their external
   `Guid` array. A test or proxy rule that pins those request strings has to be updated; nothing in the
   decoded rows was removed. It is the same request count as before, and it means an empty `Guid` array
@@ -60,10 +76,10 @@ Steps:
   fed by a full read and refreshed by an incremental poll no longer overwrites identifiers with
   blanks. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch
   `README.md` documents, is asking the plain listing and gets rows without that array.
-- `UpdatedSince` now sends `sort=updatedAt:asc,id:asc`, measured honoured, so a resumed walk reads
-  a tied second in the same order. `WalkHistory` cannot: that route answers 400 to a comma-bearing
-  sort, so it keeps one key and has no order inside a tied `viewedAt` second. The two walks have
-  different shapes for that reason, which `docs/walks.md` states.
+- `UpdatedSince` and the section reads now send `sort=updatedAt:asc,id:asc`, measured honoured, so a
+  resumed walk reads a tied second in the same order. `WalkHistory` cannot: that route answers 400 to
+  a comma-bearing sort, so it keeps one key and has no order inside a tied `viewedAt` second. The two
+  walks have different shapes for that reason, which `docs/walks.md` states.
 - `UpdatedSince` is the one listing read that still refuses a server advertising no `totalSize` at
   all: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer
   listing rows under no count ends it on `StopNoTotal`. Read such a server's sections with
