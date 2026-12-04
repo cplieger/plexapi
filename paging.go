@@ -12,9 +12,10 @@ import (
 
 // listedPage is one answered page of a walk: its rows, the row count its
 // envelope advertised (nil when it carried no totalSize) and the route the
-// request went to, which names the answer in an *IncompleteReadError. Only an
-// answered page carries a route: no stop is reported for a request that
-// failed, so a failed fetch leaves the route the page before it set.
+// request went to, which names the answer in an *IncompleteReadError. A
+// failed fetch sets no route, so an error reported for one renders the route
+// an answered page set; requestRoute strips the query, so every request of
+// one walk carries the same route either way.
 type listedPage[T any] struct {
 	route string
 	total *int64
@@ -225,10 +226,11 @@ func (p *pager) advanceCounted(n int, total int64) (bool, error) {
 }
 
 // capped ends a read that has held, or has been told to expect, more rows than
-// the row cap allows. The read stops here rather than asking for the rows past
-// the cap; an answer that already held them is yielded first, so what bounds
-// one answer is the read cap its path carries. It is the backstop under which
-// a totalless server ignoring the offset cannot page for ever.
+// the row cap allows. A read still under the cap asks for the next window, so
+// the bound held is the cap plus one answer's rows, and the answer that
+// reached it is yielded first; what bounds one answer is the read cap its path
+// carries. It is the backstop under which a totalless server ignoring the
+// offset cannot page for ever.
 func (p *pager) capped() (bool, error) {
 	if p.read <= p.rowCap && p.lastTotal <= p.rowCap {
 		return false, nil

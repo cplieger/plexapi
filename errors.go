@@ -224,9 +224,12 @@ const (
 	StopBelowTotal
 	// StopRowLimit is a read whose answers advertised, or kept delivering,
 	// more rows than the row cap in force ([WithMaxListRows]) lets one read
-	// hold. The read stops there rather than asking for the rows past the
-	// cap; an answer that already held them is yielded first, so what bounds
-	// one answer is the read cap its path carries.
+	// hold. A read still under the cap asks for the next window, so an offset
+	// read holds up to the cap plus one answer's rows and yields the answer
+	// that reached it, while [Client.UpdatedSince] stops on an answer whose
+	// advertised count passes the cap before yielding its rows. No origin's
+	// count sets the budget either way, and what bounds one answer is the
+	// read cap its path carries.
 	StopRowLimit
 	// StopNoProgress is a page repeating the rows the page before it
 	// delivered: the server is answering every offset with the same window,
@@ -234,6 +237,23 @@ const (
 	// rows are yielded a second time before the stop and Read counts them.
 	StopNoProgress
 )
+
+// String names the stop, so a log line or a metric label carries the name
+// rather than the number. A value this package did not produce renders as
+// its number, the fallback [IncompleteReadError.Error] takes.
+func (s ReadStop) String() string {
+	switch s {
+	case StopNoTotal:
+		return "StopNoTotal"
+	case StopBelowTotal:
+		return "StopBelowTotal"
+	case StopRowLimit:
+		return "StopRowLimit"
+	case StopNoProgress:
+		return "StopNoProgress"
+	}
+	return fmt.Sprintf("ReadStop(%d)", int(s))
+}
 
 // IncompleteReadError is returned when a listing read did not deliver the
 // rows it accounted for: Stop names which stop happened, Read is the rows the

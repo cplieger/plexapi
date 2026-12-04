@@ -1336,3 +1336,26 @@ func TestStopNoTotalMessageClaimsOnlyTheCountItHas(t *testing.T) {
 		})
 	}
 }
+
+// A consumer told to match Stop logs it too, so each stop renders its name
+// and a value this package did not produce renders its number.
+func TestReadStopStringNamesEveryStop(t *testing.T) {
+	tests := []struct {
+		stop ReadStop
+		want string
+	}{
+		{stop: StopNoTotal, want: "StopNoTotal"},
+		{stop: StopBelowTotal, want: "StopBelowTotal"},
+		{stop: StopRowLimit, want: "StopRowLimit"},
+		{stop: StopNoProgress, want: "StopNoProgress"},
+		{stop: ReadStop(0), want: "ReadStop(0)"},
+		{stop: ReadStop(9), want: "ReadStop(9)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			if got := tt.stop.String(); got != tt.want {
+				t.Errorf("ReadStop(%d).String() = %q, want %q", int(tt.stop), got, tt.want)
+			}
+		})
+	}
+}

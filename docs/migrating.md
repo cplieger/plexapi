@@ -19,7 +19,7 @@ What changed in the answers you get:
 | an answer carrying rows under no `totalSize` | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | nothing places those rows in a listing, so they are not a page of one |
 | a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back with no row | nothing counts rows there, so the end has to be the server's own; an answer shorter than the window is a capped page, not the end, and it is read on from |
 | any listing, answering every offset with the same rows, counted or not | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever |
-| any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the rows past the cap are never asked for, so an origin advertising millions of them does not decide how much one read holds |
+| any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the read stops at the cap instead of reading an origin's count out, so an origin advertising millions of rows does not decide how much one read holds; the bound it holds is the cap plus one answer's rows, because a read still under the cap asks for the next window |
 | an answer whose `totalSize` is below the rows it delivered, a negative one included | a plain error naming the wrong `totalSize`, and none of its rows | the server contradicted itself: a wire fault, not an incomplete read, and both walks now give that answer the same verdict |
 | the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 with no earlier answer of the read counting more | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
@@ -50,7 +50,11 @@ Steps:
   `WalkSectionItems` now send `X-Plex-Container-Start`, `X-Plex-Container-Size` and
   `sort=updatedAt:asc,id:asc`, which is the only order measured on that route and what makes an
   offset a window of anything. **So a section now comes back in that order rather than in the
-  server's default one**, which a caller relying on the old order has to sort for itself. The sort's
+  server's default one**, which a caller relying on the old order has to sort for itself. The sort
+  goes out for every section kind and is measured on a video section only; an unknown sort field
+  answers 500 on that route rather than being ignored, so a caller walking a music, photo or
+  home-video section should expect a 500 `*StatusError` on the first pass after this upgrade and
+  report it, and the capture that settles it is owed in `testdata/README.md`. The sort's
   primary key is the field Plex moves on a scan, a file upgrade or a metadata edit, so an item
   added, removed **or updated** mid-read can be skipped or read twice: reconcile by reading the
   section out again and resuming from the largest `updatedAt` that read returned.
