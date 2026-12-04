@@ -62,7 +62,7 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 	case total != nil:
 		return items, *total, nil
 	case len(items) > 0:
-		return nil, 0, &IncompleteReadError{Method: http.MethodGet, Path: path.route(), Stop: StopNoTotal}
+		return nil, 0, &IncompleteReadError{Method: http.MethodGet, Path: requestRoute(path.path), Stop: StopNoTotal}
 	}
 	return items, 0, nil
 }
@@ -98,7 +98,7 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 				return listedPage[Item]{}, err
 			}
 			items, total, err := c.listPage(ctx, path)
-			return listedPage[Item]{route: path.route(), total: total, rows: items}, err
+			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: items}, err
 		},
 	})
 }
@@ -136,7 +136,7 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 			// UpdatedSincePath validated the arguments; a later bound is a checked row's, at or above sinceUnix.
 			path := updatedSincePagePath(section, metadataType, since, size)
 			rows, total, err := c.listPage(ctx, path)
-			return listedPage[Item]{route: path.route(), total: total, rows: rows}, err
+			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: rows}, err
 		},
 	})
 }
@@ -273,7 +273,7 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	case resp.MediaContainer.TotalSize != nil:
 		return *resp.MediaContainer.TotalSize, nil
 	case len(resp.MediaContainer.Metadata) > 0:
-		return 0, &IncompleteReadError{Method: http.MethodGet, Path: count.route(), Stop: StopNoTotal}
+		return 0, &IncompleteReadError{Method: http.MethodGet, Path: requestRoute(count.path), Stop: StopNoTotal}
 	}
 	return 0, nil
 }

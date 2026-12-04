@@ -243,9 +243,9 @@ const (
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
-	// Path is the route the request went to, without its query: a request
-	// target can carry a token, and an error a consumer logs must not. Read
-	// and Total place the stop inside the listing.
+	// Path is the request's route, with no query string, for the reason
+	// [UnknownAnswerError] gives. Read and Total place the stop inside the
+	// listing that route named.
 	Path string
 	// Stop names which answer ended the read.
 	Stop ReadStop
@@ -308,9 +308,8 @@ type TieOverflowError struct {
 	Cause error
 	// Method is the request method.
 	Method string
-	// Path is the route the last request went to, without its query: a
-	// request target can carry a token, and an error a consumer logs must
-	// not. Bound names the second the walk stopped at.
+	// Path is the request's route, with no query string, for the reason
+	// [UnknownAnswerError] gives. Bound names the second the walk stopped at.
 	Path string
 	// Bound is the updatedAt second the walk could not get past.
 	Bound int64

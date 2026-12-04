@@ -3,7 +3,6 @@ package plexapi
 import (
 	"fmt"
 	"strconv"
-	"strings"
 )
 
 // Path builders own every modelled endpoint's wire grammar: its path, Plex's
@@ -40,18 +39,6 @@ func RawPath(path string) Path { return Path{path: path, kind: callUnclassified}
 // String returns the server-relative path.
 func (p Path) String() string { return p.path }
 
-// route is the path without its query, the only form of a request target an
-// error or a log line may carry: Plex accepts its token as the X-Plex-Token
-// query parameter, so a field holding whatever a target held is a credential
-// waiting to be logged. What it drops, which window or filter the request
-// asked for, the errors carry as their own numbers.
-func (p Path) route() string { return routeOf(p.path) }
-
-func routeOf(path string) string {
-	route, _, _ := strings.Cut(path, "?")
-	return route
-}
-
 // ListPath is a server-relative full-listing endpoint path whose response
 // decodes under the large-listing read cap (WithMaxListBodyBytes), and which
 // Client.FetchMetadataList alone accepts. The listing builders produce one
@@ -76,9 +63,6 @@ func RawListPath(path string) ListPath { return ListPath{path: path, kind: callU
 
 // String returns the server-relative path.
 func (p ListPath) String() string { return p.path }
-
-// route is the path without its query, as [Path.route] is.
-func (p ListPath) route() string { return routeOf(p.path) }
 
 // SessionsPath returns the active-sessions endpoint path
 // (GET /status/sessions).
@@ -115,11 +99,10 @@ func SectionItemsPath(section RatingKey) (ListPath, error) {
 // to items of metadataType added at or after sinceUnix, newest first, asking
 // for each row's external GUIDs. A recently-added window is a section listing
 // (ListPath): a generous window on a large section outgrows the general cap.
-// One sort key, the one the capture was taken with: no capture measures
-// whether this route applies a second key or whether its offsets compose
-// under it, and this route answers 500 to a sort field it does not know, so
-// [Client.RecentlyAdded] reads the window in one answer rather than paging an
-// order nothing has measured (testdata/README.md).
+// One sort key, the one the capture was taken with: nothing measures whether
+// this route takes a second or whether its offsets compose, and it answers 500
+// to a sort field it does not know, so [Client.RecentlyAdded] reads one answer
+// rather than paging an unmeasured order (testdata/README.md).
 func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err

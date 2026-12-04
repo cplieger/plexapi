@@ -36,14 +36,14 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 			}]
 			path := historyPagePath(sinceUnix, p) // walkPages validated the page
 			if err := fetchPath(ctx, c, path, &resp); err != nil {
-				return listedPage[HistoryEntry]{route: path.route()}, err
+				return listedPage[HistoryEntry]{route: requestRoute(path.path)}, err
 			}
 			entries := make([]HistoryEntry, 0, len(resp.MediaContainer.Metadata))
 			for _, r := range resp.MediaContainer.Metadata {
 				entries = append(entries, r.entry())
 			}
 			return listedPage[HistoryEntry]{
-				route: path.route(),
+				route: requestRoute(path.path),
 				total: resp.MediaContainer.TotalSize,
 				rows:  entries,
 			}, nil

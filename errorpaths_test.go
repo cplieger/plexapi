@@ -177,65 +177,27 @@ func TestSharedServersOversizedBody(t *testing.T) {
 	}
 }
 
-// Plex accepts its token as the X-Plex-Token query parameter, so the two
-// error types this package builds from a request target keep the route and
-// drop the query, and no producer of either hands them a target that still
-// carries one.
-func TestListingErrorsCarryTheRouteOnly(t *testing.T) {
-	const token = "s3cr3t-token-value" // gitleaks:allow
-	target := "/library/sections/2/all?type=4&X-Plex-Token=" + token
-	route := routeOf(target)
-	if route != "/library/sections/2/all" {
-		t.Fatalf("routeOf(%q) = %q, want the route alone", target, route)
+// The two error types a listing read builds take their Path from the one
+// chokepoint every other error here uses, so no request's query can ride into
+// a consumer's log store. What the route drops, which window the read stopped
+// at, Read and Total carry instead. TestErrorPathsRenderNoCredential covers
+// what a rendered error may hold.
+func TestListingReadErrorsCarryTheRouteOnly(t *testing.T) {
+	c, _ := newPageServer(t, func(Page) pageReply { return pageReply{keys: []int{1}, noTotal: true} })
+	_, _, pageErr := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2})
+	_, countErr := c.CountSectionItems(t.Context(), "2", MetadataTypeEpisode)
+	_, walkErrs := collectItems(c.WalkSectionItems(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2}, nil))
+	if len(walkErrs) != 1 {
+		t.Fatalf("WalkSectionItems errors = %v, want exactly one", walkErrs)
 	}
-	tie := &TieOverflowError{Method: http.MethodGet, Path: route, Bound: 1000, Rows: 5, Limit: 3}
-	tie.Cause = &ResponseTooLargeError{Method: http.MethodGet, Path: route, Limit: 400}
-	errs := []error{
-		&IncompleteReadError{Method: http.MethodGet, Path: route, Stop: StopNoTotal, Total: 9, Read: 3},
-		tie,
-	}
-	for _, err := range errs {
-		t.Run(fmt.Sprintf("%T", err), func(t *testing.T) {
-			if strings.Contains(err.Error(), token) {
-				t.Errorf("Error() = %q, want no token in it", err.Error())
-			}
-			if verbose := fmt.Sprintf("%+v", err); strings.Contains(verbose, token) {
-				t.Errorf("%%+v = %q, want no token in it", verbose)
-			}
-			for e := err; e != nil; e = errors.Unwrap(e) {
-				if strings.Contains(e.Error(), token) {
-					t.Errorf("unwrap chain holds the token at %T", e)
-				}
-			}
-		})
-	}
-
-	t.Run("no producer keeps a query", func(t *testing.T) {
-		c, _ := newPageServer(t, func(Page) pageReply { return pageReply{keys: []int{1}, noTotal: true} })
-		if _, _, err := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2}); !pathIsRoute(t, err) {
-			t.Errorf("SectionItemsPage error = %v", err)
+	for _, err := range []error{pageErr, countErr, walkErrs[0]} {
+		ir, ok := errors.AsType[*IncompleteReadError](err)
+		if !ok {
+			t.Errorf("err = %v (%T), want *IncompleteReadError", err, err)
+			continue
 		}
-		if _, err := c.CountSectionItems(t.Context(), "2", MetadataTypeEpisode); !pathIsRoute(t, err) {
-			t.Errorf("CountSectionItems error = %v", err)
+		if ir.Path != "/library/sections/2/all" {
+			t.Errorf("Path = %q, want the route with no query on it", ir.Path)
 		}
-		_, errs := collectItems(c.WalkSectionItems(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2}, nil))
-		if len(errs) != 1 || !pathIsRoute(t, errs[0]) {
-			t.Errorf("WalkSectionItems errors = %v", errs)
-		}
-	})
-}
-
-// pathIsRoute reports whether err is an incomplete read whose Path carries no
-// query string.
-func pathIsRoute(t *testing.T, err error) bool {
-	t.Helper()
-	ir, ok := errors.AsType[*IncompleteReadError](err)
-	if !ok {
-		return false
 	}
-	if strings.Contains(ir.Path, "?") {
-		t.Errorf("Path = %q, want no query on it", ir.Path)
-		return false
-	}
-	return true
 }

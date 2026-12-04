@@ -29,10 +29,9 @@ const DefaultMaxListBodyBytes = 40 << 20
 // derived from the captured answers (testdata/README.md): the largest tie in
 // them is 8 rows and the largest captured section holds 4461 items, so 5000
 // still reads a bulk edit that stamps a whole section into one second, and at
-// a listing row's measured 2.7 KB with its external GUIDs asked for, that
-// answer is 13 MB, inside DefaultMaxListBodyBytes. A library larger than that
-// raises it with [WithMaxTieRows] or reads the section out, which is what the
-// error says to do.
+// a listing row's measured 2.7 KB that answer is 13 MB, inside
+// DefaultMaxListBodyBytes. A library larger than that raises it with
+// [WithMaxTieRows], which is what the error says to do.
 const DefaultMaxTieRows = 5000
 
 // DefaultMaxListRows caps the rows one listing read may hold: a read whose

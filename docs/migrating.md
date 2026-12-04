@@ -3,7 +3,7 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
-## v3.1.0-dev.1 to v3.1.0-dev.2
+## v3.1.0-dev.2 to v3.1.0-dev.3
 
 A walk used to be able to end early and silently: a page of zero rows ended it with a nil error even
 when that same answer's `totalSize` said the listing held more. This release makes a walk report

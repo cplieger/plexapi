@@ -599,7 +599,9 @@ func TestPlaintextWarningRendersNoAddress(t *testing.T) {
 // built from a path carrying the credential as a query parameter, and the one
 // log line a request writes. Each error names its route and never the query:
 // Path holds whatever the request target held, and a consumer ships it to its
-// log store.
+// log store. The last two entries are the errors a listing read builds, whose
+// requests this package writes itself, so what they prove is that joining this
+// surface put them on the same route rule.
 func TestErrorPathsRenderNoCredential(t *testing.T) {
 	const query = "?X-Plex-Token=" + credentialToken
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -625,6 +627,13 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 			w.Header().Set(plexProtocolHeader, "1.0")
 			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[` +
 				`{"grandparentRatingKey":"9"},{"grandparentRatingKey":"8"}]}}`))
+		case "/library/sections/2/all": // rows under no totalSize: a read that cannot place them
+			w.Header().Set(plexProtocolHeader, "1.0")
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1"}]}}`))
+		case "/library/sections/3/all": // two rows sharing one updatedAt second
+			w.Header().Set(plexProtocolHeader, "1.0")
+			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":9,"size":2,"Metadata":[` +
+				`{"ratingKey":"1","updatedAt":1000},{"ratingKey":"2","updatedAt":1000}]}}`))
 		default:
 			w.Header().Set(plexProtocolHeader, "1.0")
 			_, _ = w.Write([]byte(`{"MediaContainer":{}}`))
@@ -688,6 +697,18 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 		{name: "rating key refused", route: "", call: func(t *testing.T) error {
 			_, err := c.Metadata(t.Context(), RatingKey(credentialToken))
 			return err
+		}},
+		{name: "listing read stopped short", route: "/library/sections/2/all", call: func(t *testing.T) error {
+			_, _, err := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2})
+			return err
+		}},
+		{name: "crowded updatedAt second", route: "/library/sections/3/all", call: func(t *testing.T) error {
+			tie := newTestClient(t, srv, WithMaxAttempts(1), WithMaxTieRows(1))
+			_, errs := collectItems(tie.UpdatedSince(t.Context(), "3", MetadataTypeEpisode, 1000, 2, nil))
+			if len(errs) != 1 {
+				t.Fatalf("UpdatedSince errors = %v, want exactly one", errs)
+			}
+			return errs[0]
 		}},
 	}
 	for _, tt := range tests {
