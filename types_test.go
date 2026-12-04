@@ -15,7 +15,13 @@ func recordedServer(t *testing.T, name string) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if start := r.URL.Query().Get("X-Plex-Container-Start"); start != "" && start != "0" {
+			// The recording is the first window; a server honouring the
+			// offset answers the next one with no row.
+			_, _ = w.Write([]byte(`{"MediaContainer":{"size":0,"Metadata":[]}}`))
+			return
+		}
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)

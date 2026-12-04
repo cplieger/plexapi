@@ -44,7 +44,7 @@ func TestPathBuilders(t *testing.T) {
 		},
 		{
 			name: "recently added", build: func() (string, error) { p, err := RecentlyAddedPath("5", 4, 1700000000); return p.String(), err },
-			want: "/library/sections/5/all?type=4&sort=addedAt:desc,id:asc&addedAt>=1700000000&includeGuids=1",
+			want: "/library/sections/5/all?type=4&sort=addedAt:desc&addedAt>=1700000000&includeGuids=1",
 		},
 		{
 			name: "recently added invalid key", build: func() (string, error) { p, err := RecentlyAddedPath("abc", 4, 0); return p.String(), err },
@@ -79,14 +79,14 @@ func TestPathBuilders(t *testing.T) {
 				p, err := SectionItemsPagePath("2", 4, Page{Start: 500, Size: 250})
 				return p.String(), err
 			},
-			want: "/library/sections/2/all?X-Plex-Container-Size=250&X-Plex-Container-Start=500&includeGuids=1&type=4",
+			want: "/library/sections/2/all?sort=updatedAt:asc,id:asc&type=4&includeGuids=1&X-Plex-Container-Start=500&X-Plex-Container-Size=250",
 		},
 		{
 			name: "section items page unfiltered", build: func() (string, error) {
 				p, err := SectionItemsPagePath("2", 0, Page{Size: 500})
 				return p.String(), err
 			},
-			want: "/library/sections/2/all?X-Plex-Container-Size=500&X-Plex-Container-Start=0&includeGuids=1",
+			want: "/library/sections/2/all?sort=updatedAt:asc,id:asc&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=500",
 		},
 		{
 			name: "section items page invalid key", build: func() (string, error) {

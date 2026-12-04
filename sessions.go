@@ -24,24 +24,30 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 // request, under the general read cap. It stops, fails and calls a non-nil
 // wait as WalkSectionItems does, *IncompleteReadError included.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wait func(context.Context) error) iter.Seq2[HistoryEntry, error] {
-	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
-		var resp MC[struct {
-			TotalSize *int64       `json:"totalSize"`
-			Metadata  []historyRow `json:"Metadata"`
-		}]
-		path := historyPagePath(sinceUnix, p) // walkPages validated the page
-		if err := fetchPath(ctx, c, path, &resp); err != nil {
-			return listedPage[HistoryEntry]{path: path.String()}, err
-		}
-		entries := make([]HistoryEntry, 0, len(resp.MediaContainer.Metadata))
-		for _, r := range resp.MediaContainer.Metadata {
-			entries = append(entries, r.entry())
-		}
-		return listedPage[HistoryEntry]{
-			path:  path.String(),
-			total: resp.MediaContainer.TotalSize,
-			rows:  entries,
-		}, nil
+	return walkPages(ctx, listWalk[HistoryEntry]{
+		page:   page,
+		rowCap: c.maxListRows,
+		key:    func(e HistoryEntry) string { return e.HistoryKey },
+		wait:   wait,
+		fetch: func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
+			var resp MC[struct {
+				TotalSize *int64       `json:"totalSize"`
+				Metadata  []historyRow `json:"Metadata"`
+			}]
+			path := historyPagePath(sinceUnix, p) // walkPages validated the page
+			if err := fetchPath(ctx, c, path, &resp); err != nil {
+				return listedPage[HistoryEntry]{route: path.route()}, err
+			}
+			entries := make([]HistoryEntry, 0, len(resp.MediaContainer.Metadata))
+			for _, r := range resp.MediaContainer.Metadata {
+				entries = append(entries, r.entry())
+			}
+			return listedPage[HistoryEntry]{
+				route: path.route(),
+				total: resp.MediaContainer.TotalSize,
+				rows:  entries,
+			}, nil
+		},
 	})
 }
 

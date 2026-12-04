@@ -29,10 +29,21 @@ const DefaultMaxListBodyBytes = 40 << 20
 // derived from the captured answers (testdata/README.md): the largest tie in
 // them is 8 rows and the largest captured section holds 4461 items, so 5000
 // still reads a bulk edit that stamps a whole section into one second, and at
-// those rows' 3.4 KB each the answer stays inside DefaultMaxListBodyBytes. A
-// library larger than that raises it with [WithMaxTieRows] or reads the
-// section out, which is what the error says to do.
+// a listing row's measured 2.7 KB with its external GUIDs asked for, that
+// answer is 13 MB, inside DefaultMaxListBodyBytes. A library larger than that
+// raises it with [WithMaxTieRows] or reads the section out, which is what the
+// error says to do.
 const DefaultMaxTieRows = 5000
+
+// DefaultMaxListRows caps the rows one listing read may hold: a read whose
+// answers advertise more ends on *IncompleteReadError rather than reading
+// them out, so the answering server cannot set the caller's memory budget.
+// At a listing row's measured 2.7 KB with its external GUIDs asked for
+// (testdata/README.md) this bound is 540 MB of answers, read in 200 windowed
+// requests, and it sits 45 times above the largest captured section (4461
+// items). A library larger than that raises it with [WithMaxListRows] or
+// walks the listing with [Client.WalkSectionItems], which holds one page.
+const DefaultMaxListRows = 200_000
 
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2
 // retries). The per-attempt response-header timeout lives on the
@@ -57,6 +68,7 @@ type Client struct {
 	maxBody       int64
 	maxListBody   int64
 	maxTieRows    int64
+	maxListRows   int64
 }
 
 // Option configures New.
@@ -73,6 +85,7 @@ type options struct {
 	maxBody     int64
 	maxListBody int64
 	maxTieRows  int64
+	maxListRows int64
 	caSet       bool
 }
 
@@ -158,6 +171,17 @@ func WithMaxTieRows(n int64) Option {
 	}
 }
 
+// WithMaxListRows sets the row cap one listing read may hold: a read whose
+// answers advertise more rows than n ends on *IncompleteReadError (default
+// DefaultMaxListRows). Non-positive values are ignored.
+func WithMaxListRows(n int64) Option {
+	return func(o *options) {
+		if n > 0 {
+			o.maxListRows = n
+		}
+	}
+}
+
 // Token is a Plex authentication token, the credential sent as X-Plex-Token.
 //
 // It is a distinct type so it cannot be transposed with the server URL on
@@ -193,6 +217,7 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 		maxBody:     DefaultMaxBodyBytes,
 		maxListBody: DefaultMaxListBodyBytes,
 		maxTieRows:  DefaultMaxTieRows,
+		maxListRows: DefaultMaxListRows,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -217,6 +242,7 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 		maxBody:       o.maxBody,
 		maxListBody:   o.maxListBody,
 		maxTieRows:    o.maxTieRows,
+		maxListRows:   o.maxListRows,
 	}, nil
 }
 

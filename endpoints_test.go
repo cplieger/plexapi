@@ -43,6 +43,12 @@ func fixtureServer(t *testing.T, routes map[string]string) (*httptest.Server, *[
 			http.NotFound(w, r)
 			return
 		}
+		if start := r.URL.Query().Get("X-Plex-Container-Start"); start != "" && start != "0" {
+			// A paged read asks past the rows this route holds once it has
+			// read them; a server honouring the offset answers that with none.
+			_, _ = w.Write([]byte(`{"MediaContainer":{"size":0,"Metadata":[]}}`))
+			return
+		}
 		_, _ = w.Write([]byte(routes[best]))
 	}))
 	t.Cleanup(srv.Close)
@@ -77,7 +83,7 @@ func TestSectionItems(t *testing.T) {
 	if len(got) != 1 || got[0].RatingKey != "100" || len(got[0].GUIDs) != 2 {
 		t.Errorf("SectionItems = %+v", got)
 	}
-	if (*seen)[0] != "GET /library/sections/2/all?X-Plex-Container-Size=1000&X-Plex-Container-Start=0&includeGuids=1" {
+	if (*seen)[0] != "GET /library/sections/2/all?sort=updatedAt:asc,id:asc&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=1000" {
 		t.Errorf("request = %q", (*seen)[0])
 	}
 	// Invalid section key must be rejected before any request.
@@ -111,7 +117,7 @@ func TestSectionItemsPageAsksForGuids(t *testing.T) {
 	if _, _, err := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Start: 4, Size: 2}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"X-Plex-Container-Size=2&X-Plex-Container-Start=4&includeGuids=1&type=4"}
+	want := []string{"sort=updatedAt:asc,id:asc&type=4&includeGuids=1&X-Plex-Container-Start=4&X-Plex-Container-Size=2"}
 	if got := ps.recorded(); !slices.Equal(got, want) {
 		t.Errorf("RawQuery = %q, want %q", got, want)
 	}
@@ -1524,6 +1530,27 @@ func TestUpdatedSinceTieOverflow(t *testing.T) {
 	}
 	if n := len(s.recorded()); n != 4 {
 		t.Errorf("requests = %d, want 4 (the refused step sends none)", n)
+	}
+}
+
+// An incremental walk takes the same row cap as the offset walks: a count
+// above it ends the walk on its first answer rather than reading it out.
+func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
+	s := &updatedServer{rows: distinctRows(8)}
+	c := newUpdatedServer(t, s, WithMaxListRows(3))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
+	if len(keys) != 0 || len(errs) != 1 {
+		t.Fatalf("keys = %q, errors = %v, want no key and one error", keys, errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopRowLimit || iw.Total != 8 || iw.Limit != 3 {
+		t.Errorf("Stop, Total, Limit = %v, %d, %d, want %v, 8 and 3", iw.Stop, iw.Total, iw.Limit, StopRowLimit)
+	}
+	if n := len(s.recorded()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
 	}
 }
 

@@ -211,69 +211,80 @@ func (e *ResponseTooLargeError) Error() string {
 type ReadStop int
 
 const (
-	// StopNoTotal is an answer that listed rows under no totalSize: nothing in
-	// it says how many rows the listing holds, so the read cannot place the
-	// rows it did get. IncompleteReadError.Total is 0 under this stop because
-	// the answer named no number, not because it named zero.
+	// StopNoTotal is an answer carrying no totalSize, with or without rows,
+	// reached by a read an earlier answer had already told what to expect:
+	// nothing in it places its own rows or the rows that count still owes.
+	// IncompleteReadError.Total is then the count that earlier answer gave.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised
 	// more rows than it had delivered: rows the server itself counted never
 	// arrived.
 	StopBelowTotal
+	// StopRowLimit is a read whose answers advertised, or kept delivering,
+	// more rows than the row cap in force ([WithMaxListRows]) lets one read
+	// hold. The rows past the cap were never asked for, so the answering
+	// server does not decide how much the read holds.
+	StopRowLimit
+	// StopNoProgress is a page repeating the rows the page before it
+	// delivered: the server is answering every offset with the same window,
+	// so the rest of the listing cannot be reached by paging.
+	StopNoProgress
 )
 
-// String names the stop, for a log line or a metric label.
-func (s ReadStop) String() string {
-	switch s {
-	case StopNoTotal:
-		return "answer carried no totalSize"
-	case StopBelowTotal:
-		return "answer listed no row below its totalSize"
-	}
-	return "unknown read stop"
-}
-
-// IncompleteReadError is returned when a listing answer did not deliver the
-// rows it accounted for: Stop names which of the two stops happened, Read is
-// the rows the read handed the caller, and Total the row count the answer
-// advertised (0 under StopNoTotal, which advertised none). A walk ending with
-// no error read every row its answers advertised, and any error ends it
-// incomplete. No end here is a verdict on an item: no listing answer names the
-// server that answered it, so absence stays the caller's conclusion from a
-// complete walk plus a pinned server ([Client.Identity]).
+// IncompleteReadError is returned when a listing read did not deliver the
+// rows it accounted for: Stop names which stop happened, Read is the rows the
+// read handed the caller, and Total the row count its answers advertised (0
+// when none did). A walk ending with no error read every row its answers
+// advertised, and any error ends it incomplete. No end here is a verdict on an
+// item: no listing answer names the server that answered it, so absence stays
+// the caller's conclusion from a complete walk plus a pinned server
+// ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
-	// Path is the server-relative path of the request whose answer ended the
-	// read.
+	// Path is the route the request went to, without its query: a request
+	// target can carry a token, and an error a consumer logs must not. Read
+	// and Total place the stop inside the listing.
 	Path string
 	// Stop names which answer ended the read.
 	Stop ReadStop
-	// Total is the row count the read had been told to expect, 0 under
-	// StopNoTotal. Under StopBelowTotal it is the most recent totalSize the
-	// read saw, which a rowless answer carrying none of its own contradicts.
+	// Total is the row count the read had been told to expect, the most
+	// recent totalSize it saw, and 0 when no answer carried one.
 	Total int64
 	// Read is the rows the read handed the caller before it stopped. A
 	// one-shot read ([Client.SectionItemsPage], [Client.CountSectionItems])
 	// hands over none, so it reports 0.
 	Read int64
+	// Limit is the row cap that stopped the read under StopRowLimit
+	// ([WithMaxListRows]), 0 under every other stop.
+	Limit int64
 }
 
 // Error implements the error interface.
 func (e *IncompleteReadError) Error() string {
 	switch e.Stop {
 	case StopNoTotal:
-		return fmt.Sprintf("plex %s %s: Plex's answer listed rows under no totalSize, so they cannot "+
-			"be placed in the listing they came from and the read stopped after %d rows: that reports "+
-			"this read, never that the listing holds nothing more", e.Method, e.Path, e.Read)
+		return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so neither its own rows nor "+
+			"the %d rows an earlier answer counted can be placed and the read stopped after %d rows: "+
+			"that reports this read, never that the listing holds nothing more",
+			e.Method, e.Path, e.Total, e.Read)
 	case StopBelowTotal:
 		return fmt.Sprintf("plex %s %s: Plex answered no row while its envelope advertised %d, so the "+
 			"read stopped after %d rows instead of reading the listing out: that reports this read, "+
 			"never that the rows it did not reach are gone", e.Method, e.Path, e.Total, e.Read)
+	case StopRowLimit:
+		return fmt.Sprintf("plex %s %s: Plex's answers held more rows than the %d-row read cap "+
+			"(WithMaxListRows), so the read stopped after %d rows: raise the cap, or walk the listing "+
+			"with Client.WalkSectionItems, which holds one page at a time",
+			e.Method, e.Path, e.Limit, e.Read)
+	case StopNoProgress:
+		return fmt.Sprintf("plex %s %s: Plex answered the next page with the rows of the page before "+
+			"it, so paging cannot reach the rest of this listing and the read stopped after %d rows: "+
+			"that reports this read, never that the rows it did not reach are gone", e.Method, e.Path, e.Read)
 	}
-	return fmt.Sprintf("plex %s %s: the read stopped after %d rows of %d: %s",
-		e.Method, e.Path, e.Read, e.Total, e.Stop)
+	return fmt.Sprintf("plex %s %s: the read stopped after %d rows of %d",
+		e.Method, e.Path, e.Read, e.Total)
 }
 
 // IsIncompleteRead reports whether err is (or wraps) an *IncompleteReadError,
@@ -297,7 +308,9 @@ type TieOverflowError struct {
 	Cause error
 	// Method is the request method.
 	Method string
-	// Path is the server-relative path of the last request the walk sent.
+	// Path is the route the last request went to, without its query: a
+	// request target can carry a token, and an error a consumer logs must
+	// not. Bound names the second the walk stopped at.
 	Path string
 	// Bound is the updatedAt second the walk could not get past.
 	Bound int64

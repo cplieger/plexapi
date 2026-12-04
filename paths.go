@@ -2,8 +2,8 @@ package plexapi
 
 import (
 	"fmt"
-	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Path builders own every modelled endpoint's wire grammar: its path, Plex's
@@ -40,6 +40,18 @@ func RawPath(path string) Path { return Path{path: path, kind: callUnclassified}
 // String returns the server-relative path.
 func (p Path) String() string { return p.path }
 
+// route is the path without its query, the only form of a request target an
+// error or a log line may carry: Plex accepts its token as the X-Plex-Token
+// query parameter, so a field holding whatever a target held is a credential
+// waiting to be logged. What it drops, which window or filter the request
+// asked for, the errors carry as their own numbers.
+func (p Path) route() string { return routeOf(p.path) }
+
+func routeOf(path string) string {
+	route, _, _ := strings.Cut(path, "?")
+	return route
+}
+
 // ListPath is a server-relative full-listing endpoint path whose response
 // decodes under the large-listing read cap (WithMaxListBodyBytes), and which
 // Client.FetchMetadataList alone accepts. The listing builders produce one
@@ -64,6 +76,9 @@ func RawListPath(path string) ListPath { return ListPath{path: path, kind: callU
 
 // String returns the server-relative path.
 func (p ListPath) String() string { return p.path }
+
+// route is the path without its query, as [Path.route] is.
+func (p ListPath) route() string { return routeOf(p.path) }
 
 // SessionsPath returns the active-sessions endpoint path
 // (GET /status/sessions).
@@ -97,43 +112,30 @@ func SectionItemsPath(section RatingKey) (ListPath, error) {
 }
 
 // RecentlyAddedPath returns a section's listing path filtered server-side
-// to items of metadataType added at or after sinceUnix, newest first and ties
-// by rating key, asking for each row's external GUIDs. A recently-added
-// window is a section listing (ListPath): a generous window on a large
-// section outgrows the general cap. The second sort key is what makes an
-// offset window of this listing stable: without it the rows of one addedAt
-// second come back in no fixed order, and a read paging through them can miss
-// one (testdata/README.md measures that the route applies it).
+// to items of metadataType added at or after sinceUnix, newest first, asking
+// for each row's external GUIDs. A recently-added window is a section listing
+// (ListPath): a generous window on a large section outgrows the general cap.
+// One sort key, the one the capture was taken with: no capture measures
+// whether this route applies a second key or whether its offsets compose
+// under it, and this route answers 500 to a sort field it does not know, so
+// [Client.RecentlyAdded] reads the window in one answer rather than paging an
+// order nothing has measured (testdata/README.md).
 func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
 	}
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc,id:asc&addedAt>=%d&includeGuids=1",
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc&addedAt>=%d&includeGuids=1",
 			section.String(), metadataType, sinceUnix),
 		kind: callByObject,
 	}, nil
 }
 
-func recentlyAddedPagePath(section RatingKey, metadataType int, sinceUnix int64, page Page) (ListPath, error) {
-	p, err := RecentlyAddedPath(section, metadataType, sinceUnix)
-	if err != nil {
-		return ListPath{}, err
-	}
-	if err := page.validate(); err != nil {
-		return ListPath{}, err
-	}
-	p.path += fmt.Sprintf("&X-Plex-Container-Start=%d&X-Plex-Container-Size=%d", page.Start, page.Size)
-	return p, nil
-}
-
 // UpdatedSincePath returns a section's listing path filtered server-side to
 // items of metadataType (MetadataTypeMovie or MetadataTypeEpisode) whose
-// updatedAt is at or after sinceUnix, oldest update first and ties by rating
-// key, asking for each row's external GUIDs. It refuses an invalid section
-// key, any other metadata type and a negative bound. Both sort keys are
-// measured honoured here and an unknown field is a 500, so the sort string is
-// part of the wire contract; the filter drops every row carrying no updatedAt
+// updatedAt is at or after sinceUnix, in listingSort's order, asking for each
+// row's external GUIDs. It refuses an invalid section key, any other metadata
+// type and a negative bound. The filter drops every row carrying no updatedAt
 // at all, so only a full section read sees such an item (testdata/README.md).
 func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
@@ -148,10 +150,19 @@ func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (Lis
 	return updatedSincePath(section, metadataType, sinceUnix), nil
 }
 
+// listingSort is the order every offset-paged section listing is read in.
+// Both keys are measured honoured on /library/sections/<key>/all, where the
+// second one orders a tied updatedAt second by rating key, and a sort field
+// the route does not know answers 500, so the string is part of the wire
+// contract (testdata/README.md). Offset paging needs a fixed order to be a
+// window of anything, which is why the same sort rides on a full section read
+// and on the incremental one.
+const listingSort = "updatedAt:asc,id:asc"
+
 func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc,id:asc&updatedAt>=%d&includeGuids=1",
-			section.String(), metadataType, sinceUnix),
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=%s&updatedAt>=%d&includeGuids=1",
+			section.String(), metadataType, listingSort, sinceUnix),
 		kind: callByObject,
 	}
 }
@@ -215,7 +226,8 @@ func (p Page) validate() error {
 // > 0 adds a ?type= filter (0 is unfiltered). It validates the section key
 // and the page. It asks for each row's external GUIDs, which a section
 // listing otherwise omits, because the walk reading these pages is what an
-// index matches against those identifiers.
+// index matches against those identifiers, and it sends listingSort, without
+// which an offset window of this listing is not a window of any fixed order.
 func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListPath, error) {
 	path, err := SectionItemsPath(section)
 	if err != nil {
@@ -224,13 +236,13 @@ func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListP
 	if err := page.validate(); err != nil {
 		return ListPath{}, err
 	}
-	q := url.Values{"includeGuids": {"1"}}
+	// The sort is interpolated rather than encoded: the captured answers that
+	// measure it were taken with the literal form, as the filter operators are.
+	path.path += "?sort=" + listingSort
 	if metadataType > 0 {
-		q.Set("type", strconv.Itoa(metadataType))
+		path.path += "&type=" + strconv.Itoa(metadataType)
 	}
-	q.Set("X-Plex-Container-Start", strconv.Itoa(page.Start))
-	q.Set("X-Plex-Container-Size", strconv.Itoa(page.Size))
-	path.path += "?" + q.Encode()
+	path.path += fmt.Sprintf("&includeGuids=1&X-Plex-Container-Start=%d&X-Plex-Container-Size=%d", page.Start, page.Size)
 	return path, nil
 }
 
