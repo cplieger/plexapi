@@ -22,9 +22,8 @@ type listedPage[T any] struct {
 
 // listWalk is one offset-paged read: where it starts and how wide its
 // requests are (page), the rows one read may hold (rowCap, 0 for no cap), the
-// row identity that lets a repeated page be recognised (key, nil when the row
-// type has none), a wait called before each request and the fetch that sends
-// it.
+// row identity that lets a repeated page be recognised (key), a wait called
+// before each request and the fetch that sends it.
 type listWalk[T any] struct {
 	key    func(T) string
 	wait   func(context.Context) error
@@ -81,11 +80,11 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 	return !done
 }
 
-// rowKeys is the page's rows by identity, nil when the row type has none or
-// any row's is empty: slices.Equal(nil, nil) is true, so a page that cannot be
-// identified must not be compared with the page before it.
+// rowKeys is the page's rows by identity, nil when any row's is empty:
+// slices.Equal(nil, nil) is true, so a page that cannot be identified must
+// not be compared with the page before it.
 func rowKeys[T any](rows []T, key func(T) string) []string {
-	if key == nil || len(rows) == 0 {
+	if len(rows) == 0 {
 		return nil
 	}
 	keys := make([]string, 0, len(rows))
@@ -128,12 +127,14 @@ func (p *pager) checkAnswer(n int, total *int64) error {
 	return p.offsetIgnored(n, *total)
 }
 
-// offsetIgnored reports a page from a nonzero offset that holds more rows than
-// asked and ends past total: its rows are not the requested window. It
-// compares against total-start so the sum cannot overflow.
+// offsetIgnored reports a page from a nonzero offset whose rows end past
+// total: they are not the window that offset asked for, whether or not the
+// page holds more rows than asked. A rowless answer is exempt, being how a
+// listing that shrank below the offset answers. It compares against
+// total-start so the sum cannot overflow.
 func (p *pager) offsetIgnored(n int, total int64) error {
 	start := int64(p.next.Start)
-	if start == 0 || n <= p.next.Size {
+	if start == 0 || n == 0 {
 		return nil
 	}
 	if total < start || int64(n) > total-start {
@@ -217,9 +218,10 @@ func (p *pager) advanceCounted(n int, total int64) (bool, error) {
 }
 
 // capped ends a read that has held, or has been told to expect, more rows than
-// the row cap allows: the rows past it are never asked for, so the answering
-// server does not decide how much one read holds. It is the backstop under
-// which a totalless server ignoring the offset cannot page for ever.
+// the row cap allows. The read stops here rather than asking for the rows past
+// the cap; an answer that already held them is yielded first, so what bounds
+// one answer is WithMaxListBodyBytes. It is the backstop under which a
+// totalless server ignoring the offset cannot page for ever.
 func (p *pager) capped() (bool, error) {
 	if p.rowCap <= 0 || (p.read <= p.rowCap && p.lastTotal <= p.rowCap) {
 		return false, nil
@@ -372,9 +374,9 @@ func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 		// reaching a read an earlier count already told what to expect is the
 		// stop that names the rows that count still owes.
 		case len(rows) == 0:
-			return w.incomplete(StopBelowTotal, w.lastTotal)
+			return w.incomplete(StopBelowTotal)
 		}
-		return w.incomplete(StopNoTotal, w.lastTotal)
+		return w.incomplete(StopNoTotal)
 	}
 	w.lastTotal = max(w.lastTotal, *total)
 	if err := w.checkCounts(len(rows), want, *total); err != nil {
@@ -389,8 +391,8 @@ func (w *updatedWalk) checkCounts(n, want int, total int64) error {
 		return fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, want)
 	case int64(n) > total:
 		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, total)
-	case n == 0 && total > 0:
-		return w.incomplete(StopBelowTotal, w.lastTotal)
+	case n == 0 && w.lastTotal > 0:
+		return w.incomplete(StopBelowTotal)
 	case w.spec.rowCap > 0 && total > w.spec.rowCap:
 		return w.rowCapped()
 	}
@@ -449,13 +451,13 @@ func (w *updatedWalk) tieOverflow(cause error) *TieOverflowError {
 }
 
 // incomplete names the stop that ended this walk, with the rows it yielded
-// and the count its answer advertised.
-func (w *updatedWalk) incomplete(stop ReadStop, total int64) *IncompleteReadError {
+// and the highest count its answers advertised.
+func (w *updatedWalk) incomplete(stop ReadStop) *IncompleteReadError {
 	return &IncompleteReadError{
 		Method: http.MethodGet,
 		Path:   w.route,
 		Stop:   stop,
-		Total:  total,
+		Total:  w.lastTotal,
 		Read:   w.read,
 	}
 }
@@ -463,7 +465,7 @@ func (w *updatedWalk) incomplete(stop ReadStop, total int64) *IncompleteReadErro
 // rowCapped ends a walk whose answer advertised more rows than the row cap
 // allows one read to hold, as the offset pager's capped does.
 func (w *updatedWalk) rowCapped() *IncompleteReadError {
-	err := w.incomplete(StopRowLimit, w.lastTotal)
+	err := w.incomplete(StopRowLimit)
 	err.Limit = w.spec.rowCap
 	return err
 }

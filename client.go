@@ -34,14 +34,14 @@ const DefaultMaxListBodyBytes = 40 << 20
 // [WithMaxTieRows], which is what the error says to do.
 const DefaultMaxTieRows = 5000
 
-// DefaultMaxListRows caps the rows one listing read may hold: a read whose
-// answers advertise more ends on *IncompleteReadError rather than reading
-// them out, so the answering server cannot set the caller's memory budget.
-// At a listing row's measured 2.7 KB with its external GUIDs asked for
-// (testdata/README.md) this bound is 540 MB of answers, read in 200 windowed
-// requests, and it sits 45 times above the largest captured section (4461
-// items). A library larger than that raises it with [WithMaxListRows], which
-// bounds every listing read, [Client.WalkSectionItems] included.
+// DefaultMaxListRows caps the rows one paged listing read may hold: a read
+// whose answers advertise more ends on *IncompleteReadError rather than
+// reading them out, so the answering server cannot set the caller's memory
+// budget. At a listing row's measured 2.7 KB (testdata/README.md) it is
+// 540 MB of answers, 45 times the largest captured section (4461 items).
+// Raise it with [WithMaxListRows], which bounds every read that pages a
+// listing: [Client.SectionItems], [Client.WalkSectionItems],
+// [Client.WalkHistory] and [Client.UpdatedSince].
 const DefaultMaxListRows = 200_000
 
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2
@@ -169,9 +169,9 @@ func WithMaxTieRows(n int64) Option {
 	}
 }
 
-// WithMaxListRows sets the row cap one listing read may hold: a read whose
-// answers advertise more rows than n ends on *IncompleteReadError (default
-// DefaultMaxListRows). Non-positive values are ignored.
+// WithMaxListRows sets the row cap one paged listing read may hold: a read
+// whose answers advertise more rows than n ends on *IncompleteReadError
+// (default DefaultMaxListRows). Non-positive values are ignored.
 func WithMaxListRows(n int64) Option {
 	return func(o *options) {
 		if n > 0 {

@@ -1285,7 +1285,7 @@ func TestUpdatedSincePages(t *testing.T) {
 		}
 	})
 
-	t.Run("a listing emptied mid-walk ends it", func(t *testing.T) {
+	t.Run("a listing emptied mid-walk ends it incomplete", func(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(6), change: func(n int, rows []updatedRow) []updatedRow {
 			if n == 1 {
 				return rows[:2]
@@ -1293,8 +1293,16 @@ func TestUpdatedSincePages(t *testing.T) {
 			return rows
 		}}
 		keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
-		if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 0 {
-			t.Errorf("keys %s, errors %v, want 0,1,2 and none", got, errs)
+		if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 1 {
+			t.Fatalf("keys %s, errors %v, want 0,1,2 and one error", got, errs)
+		}
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 3 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 3: the row that set the bound is itself at or after it, so a later answer listing none contradicts the 6 an answer already counted",
+				iw.Stop, iw.Total, iw.Read, StopBelowTotal)
 		}
 	})
 
@@ -1737,7 +1745,7 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 		{name: "row below the bound", answers: []string{page(2, r("a", 999), r("b", 1001))}, want: "below"},
 		{name: "rows out of order", answers: []string{page(3, r("a", 1002), r("b", 1001))}, want: "order"},
 		{name: "page larger than asked", answers: []string{page(4, r("a", 1000), r("b", 1001), r("c", 1002), r("d", 1003))}, want: "page size"},
-		{name: "totalSize missing", answers: []string{page(0, r("a", 1000), r("b", 1001), r("c", 1002))}, want: "totalSize"},
+		{name: "totalSize below the rows delivered", answers: []string{page(0, r("a", 1000), r("b", 1001), r("c", 1002))}, want: "server sent 3 rows of a listing of 0"},
 		{name: "row without a ratingKey", answers: []string{page(2, r("a", 1000), r("", 1000))}, want: "no ratingKey"},
 		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: `ratingKey "a" twice`},
 		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: `ratingKey "a" twice`},
@@ -1748,6 +1756,11 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 		{
 			name:    "empty later page below the highest count seen",
 			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(4)},
+			want:    "no row while its envelope advertised 6", keys: "a,b,c", incomplete: true,
+		},
+		{
+			name:    "empty later page counting nothing",
+			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(0)},
 			want:    "no row while its envelope advertised 6", keys: "a,b,c", incomplete: true,
 		},
 		{

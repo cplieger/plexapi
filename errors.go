@@ -223,8 +223,9 @@ const (
 	StopBelowTotal
 	// StopRowLimit is a read whose answers advertised, or kept delivering,
 	// more rows than the row cap in force ([WithMaxListRows]) lets one read
-	// hold. The rows past the cap were never asked for, so the answering
-	// server does not decide how much the read holds.
+	// hold. The read stops there rather than asking for the rows past the
+	// cap; an answer that already held them is yielded first, so what bounds
+	// one answer is [WithMaxListBodyBytes].
 	StopRowLimit
 	// StopNoProgress is a page repeating the rows the page before it
 	// delivered: the server is answering every offset with the same window,
@@ -282,7 +283,7 @@ func (e *IncompleteReadError) Error() string {
 	case StopRowLimit:
 		return fmt.Sprintf("plex %s %s: Plex's answers held more rows than the %d-row read cap "+
 			"(WithMaxListRows), so the read stopped after %d rows: raise the cap for a library larger "+
-			"than it, which every listing read, the walks included, is held to",
+			"than it, which every paged listing read is held to",
 			e.Method, e.Path, e.Limit, e.Read)
 	case StopNoProgress:
 		return fmt.Sprintf("plex %s %s: Plex answered the next page with the rows of the page before "+

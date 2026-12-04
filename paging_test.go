@@ -204,8 +204,9 @@ func TestWalkSectionItemsOversizedPagePastTotalFromStart(t *testing.T) {
 }
 
 // TestWalkSectionItemsLaterPageIgnoringOffset pins that the offset check
-// covers every page: a second page carrying the full listing yields one
-// error and none of its rows, after the first page's rows.
+// covers a later page too, not only a walk's first: a second page carrying
+// the full listing yields one error and none of its rows, after the first
+// page's rows.
 func TestWalkSectionItemsLaterPageIgnoringOffset(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		if p.Start == 0 {
@@ -870,28 +871,38 @@ func TestWalkHistoryEmptyPageBeforeTotalIsIncomplete(t *testing.T) {
 
 // TestWalkHistoryOffsetOverflowSendsNoNegativeStart pins that a walk whose
 // next offset would pass math.MaxInt ends with one error instead of
-// wrapping into a negative X-Plex-Container-Start.
+// wrapping into a negative X-Plex-Container-Start. A counted answer from
+// that offset is refused before its rows, having ended past its totalSize;
+// a totalless one has no count to refuse it by, so the overflow bound ends
+// the walk after the row it delivered.
 func TestWalkHistoryOffsetOverflowSendsNoNegativeStart(t *testing.T) {
-	c, ps := newPageServer(t, func(p Page) pageReply {
-		if p.Start < 0 {
-			return pageReply{status: http.StatusBadRequest}
-		}
-		return pageReply{keys: []int{0}, total: math.MaxInt64}
-	})
-	rows, errs := 0, 0
-	for _, err := range c.WalkHistory(t.Context(), 0, Page{Start: math.MaxInt, Size: 1}, nil) {
-		if err != nil {
-			errs++
-			continue
-		}
-		rows++
+	tests := []struct {
+		name    string
+		reply   pageReply
+		want    string
+		wantRow int
+	}{
+		{name: "counted", reply: pageReply{keys: []int{0}, total: math.MaxInt64}, want: "ignored the page offset", wantRow: 0},
+		{name: "totalless", reply: pageReply{keys: []int{0}, noTotal: true}, want: "page offset overflows", wantRow: 1},
 	}
-	if rows != 1 || errs != 1 {
-		t.Errorf("WalkHistory(Start MaxInt) = %d rows, %d errors, want 1 and 1", rows, errs)
-	}
-	got := ps.recorded()
-	if len(got) != 1 || strings.Contains(strings.Join(got, "|"), "X-Plex-Container-Start=-") {
-		t.Errorf("WalkHistory(Start MaxInt) RawQuery per page = %q, want one request and no negative start", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, ps := newPageServer(t, func(p Page) pageReply {
+				if p.Start < 0 {
+					return pageReply{status: http.StatusBadRequest}
+				}
+				return tt.reply
+			})
+			rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: math.MaxInt, Size: 1}, nil))
+			if len(rows) != tt.wantRow || len(errs) != 1 || !strings.Contains(errs[0].Error(), tt.want) {
+				t.Errorf("WalkHistory(Start MaxInt) = %d rows, errors %v, want %d rows and one error naming %q",
+					len(rows), errs, tt.wantRow, tt.want)
+			}
+			got := ps.recorded()
+			if len(got) != 1 || strings.Contains(strings.Join(got, "|"), "X-Plex-Container-Start=-") {
+				t.Errorf("WalkHistory(Start MaxInt) RawQuery per page = %q, want one request and no negative start", got)
+			}
+		})
 	}
 }
 

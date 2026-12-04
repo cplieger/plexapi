@@ -61,7 +61,8 @@ Steps:
   be told from a whole one, so read the section out with `WalkSectionItems` and filter app-side where
   that matters. The measurement is owed and recorded in `testdata/README.md`; when it exists, this
   call becomes a walk like the others.
-- `WithMaxListRows` is new, defaulting to `DefaultMaxListRows`: the rows one listing read may hold.
+- `WithMaxListRows` is new, defaulting to `DefaultMaxListRows`: the rows one paged listing read may
+  hold.
   Every paged read and `UpdatedSince` end on `StopRowLimit` rather than reading out a count above it.
   Raise it for a library genuinely larger than the default; its derivation is in its own
   documentation.
