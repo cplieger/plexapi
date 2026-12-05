@@ -227,10 +227,8 @@ const (
 	// advertised for the rows at or past its offset, passed the cap with a
 	// further request still to go out. An answer that completed the listing is
 	// not weighed, having nothing left to accumulate, and no origin's count
-	// sets a caller's budget. An offset read yields the answer that reached the
-	// cap; [Client.UpdatedSince] weighs a count its answer left undelivered
-	// before yielding, and ends as an offset read does once its own yielded
-	// rows pass the cap.
+	// sets a caller's budget. The answer that reached the cap is yielded
+	// before the stop.
 	StopRowLimit
 	// StopNoProgress is a page repeating the rows the page before it
 	// delivered: the server is answering every offset with the same window,
@@ -330,45 +328,3 @@ func IsIncompleteRead(err error) bool {
 	_, ok := errors.AsType[*IncompleteReadError](err)
 	return ok
 }
-
-// TieOverflowError ends an [Client.UpdatedSince] walk at an updatedAt second
-// holding more rows than the tie limit ([WithMaxTieRows]) allows, or at an
-// answer the read cap refused inside such a second, which Cause then carries.
-// The walk reads a second whole, since stepping into it by offset can skip a
-// row that leaves the second mid-walk, so the limit is where it stops growing
-// the request; the rows it yielded before that second stand. To get past it,
-// read the section out with [Client.WalkSectionItems], or raise the cap with
-// [WithMaxListBodyBytes] where Cause is set (docs/walks.md).
-type TieOverflowError struct {
-	// Cause is the read-cap error that stopped the walk inside the tie, nil
-	// when the row limit stopped it.
-	Cause error
-	// Method is the request method.
-	Method string
-	// Path is the request's route, with no query string, for the reason
-	// [UnknownAnswerError] gives. Bound names the second the walk stopped at.
-	Path string
-	// Bound is the updatedAt second the walk could not get past.
-	Bound int64
-	// Rows is the rows already read at Bound when the walk stopped.
-	Rows int64
-	// Limit is the row limit in force ([WithMaxTieRows]).
-	Limit int64
-}
-
-// Error implements the error interface.
-func (e *TieOverflowError) Error() string {
-	if e.Cause != nil {
-		return fmt.Sprintf("plex %s %s: the %d items already read at updatedAt %d grew this request until "+
-			"Plex's answer passed the read cap, so this incremental walk cannot reach the rest of that "+
-			"second: raise the cap (WithMaxListBodyBytes) or read the section out instead: %v",
-			e.Method, e.Path, e.Rows, e.Bound, e.Cause)
-	}
-	return fmt.Sprintf("plex %s %s: at least %d items share updatedAt %d, past the %d-row tie limit "+
-		"(WithMaxTieRows), so this incremental walk cannot reach the rest of that second: read the "+
-		"section out instead", e.Method, e.Path, e.Rows, e.Bound, e.Limit)
-}
-
-// Unwrap returns Cause, so a read-cap stop inside a tie still matches
-// *ResponseTooLargeError.
-func (e *TieOverflowError) Unwrap() error { return e.Cause }

@@ -2,7 +2,7 @@
 
 This page covers the calls that read a listing too large for one answer, for developers who page through a section or read what changed in it. `WalkSectionItems` and `WalkHistory` page by offset, and `UpdatedSince` reads the items changed since a time. Each returns an iterator that yields one row at a time, or one error that ends the walk.
 
-`SectionItems` pages the same way behind a slice, and the rule below covers it too. `RecentlyAdded` is the one listing read that does not page, for a reason this page states.
+`SectionItems` pages the same way behind a slice, and the rule below covers it too. `RecentlyAdded` and `History` are the two listing reads that do not page, for reasons this page states.
 
 ## Did the walk read everything
 
@@ -10,7 +10,11 @@ One rule covers every walk: **a walk that ends with no error read every row at o
 
 The rule is about the window the walk asked for: a walk resumed at or past the count its answers advertise ends complete with no row, there being no row at or past that offset to deliver.
 
-`WalkHistory` carries two limits on that rule, and both come from the route rather than from the library. The history route takes no second sort key, measured, so a `viewedAt` second has no order on it, and a second split across two pages can hand one of its rows over twice and leave another unread while the rows still count up to `totalSize`. Such a walk ends with no error, so its nil end counts rows rather than identifying them. Where that matters, narrow `sinceUnix` so one answer covers the window, and reconcile the rows by `HistoryKey`.
+The rule counts rows rather than identifying them, on every offset walk. A section listing page is read in the server's default order, these reads sending no sort at all, and that order is not measured, so a listing that changes between two requests can hand one row over twice and leave another unread while the rows still count up to `totalSize`. Such a walk can reach the advertised count and end with no error having missed a row. [Paging by offset](#paging-by-offset) covers how to reconcile it.
+
+`WalkHistory` carries two limits on that rule, and both come from the route rather than from the library. The history route takes no second sort key, measured, so a `viewedAt` second has no order on it, and a second split across two pages can hand one of its rows over twice and leave another unread.
+
+Such a walk ends with no error, unless the repeat fills a whole page, which ends it on `StopNoProgress`. Where that matters, narrow `sinceUnix` so one answer covers the window, and reconcile the rows by `HistoryKey`.
 
 The second limit is a measurement that does not exist yet. Every counted end of a history walk, `StopBelowTotal` included, is judged against the `totalSize` that route advertises under a `viewedAt>=N` filter, and whether that number counts the filtered window or the whole history is unmeasured. The filtered count is measured on the section route and on no answer of this one, and the capture is owed in `testdata/README.md`.
 
@@ -55,11 +59,11 @@ A page carrying no `MediaContainer` envelope at all, which an empty body, `null`
 
 `RecentlyAdded` reads its window in one capped answer and reports no completeness. Offset paging needs an order whose windows compose, and the only order measured on that route is the `addedAt:desc` sort the capture was taken with, at one offset. Nothing measures whether two of its offsets compose, and a sort field this route does not know answers 500, so sending an unmeasured one could break the call outright.
 
-A short answer there therefore cannot be told from a whole one. Read the section out with `WalkSectionItems` and filter app-side where that matters. The missing measurement is owed, and `testdata/README.md` records it; when it exists this call becomes a walk like the others.
+A short answer there therefore cannot be told from a whole one. Read the section out with `WalkSectionItems` and filter app-side where that matters. `History` is the same shape for the same kind of reason: it answers one window of watch history under the general cap and reports no completeness, so page it with `WalkHistory` where a short answer has to be told from a whole one. The missing measurement is owed, and `testdata/README.md` records it; when it exists this call becomes a walk like the others.
 
 `SectionItemsPage` and `CountSectionItems` read one answer rather than a listing, and they report `*IncompleteReadError` with `StopNoTotal` for an answer that lists a row under no `totalSize`: rows that cannot be placed in a listing are not a page of a listing, and they are not a count of 0. Their `Read` is 0, because they hand the caller nothing.
 
-`UpdatedSince` is the one walk that cannot read a listing whose answers carry no `totalSize`: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer listing rows under no count ends it on `StopNoTotal` whatever came before. Read such a server's sections with `WalkSectionItems` or `SectionItems`.
+`UpdatedSince` reports no completeness and is not one of these reads. It cannot read a listing whose answers carry no `totalSize` either: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer listing rows under no count ends it with a plain error naming the wrong `totalSize`. Read such a server's sections with `WalkSectionItems` or `SectionItems`.
 
 ## Pacing a walk
 
@@ -70,23 +74,21 @@ A short answer there therefore cannot be told from a whole one. Read the section
 
 - `WalkSectionItems(key, type, page, wait)` returns an iterator over a section from `page.Start`, `page.Size` items per request, so no single answer holds the whole section. It ends having read out the rows at or past that offset, `totalSize` of them from offset 0. The first error ends the walk and is yielded once.
 - If the listing keeps growing, the walk ends with an error once it has read `page.Size` items more than the first page's `totalSize`. The page that crosses that count is still read in full. The count is in items, not requests, so a server that sends pages shorter than `page.Size` is still read in full.
-- An item added, removed or updated during a walk can be skipped or read twice. `updatedAt` is the sort's primary key, and Plex moves it on a scan, a file upgrade or a metadata edit, so a row updated between two requests re-sorts behind the window and shifts the rows after it one offset earlier. Reconcile the way a tie overflow is reconciled: read the section out again and resume from the largest `updatedAt` that read returned.
+- An item added, removed or updated during a walk can be skipped or read twice. These reads send no sort, so the order is the server's default and nothing measures what that order is: a listing that changes between two requests can shift a row across the window either way, and the walk can report complete having missed one. Reconcile by reading the section out again and comparing, or by resuming an incremental poll from the largest `updatedAt` that read returned.
 - A walk can tell that a server ignored the page size when a page holds more rows than asked. Every page after the first like that ends the walk with a plain error, because the rows it never sent cannot be stepped over. A first page like that ends the walk too, with an error when it ends short of its `totalSize`.
 - A walk can tell that a server ignored the start offset too: a page from an offset past row 0 whose rows end past `totalSize` is not the window that offset asked for, whatever its size, and the walk then returns only an error, without that page's rows. An answer listing no row is exempt, that being how a listing which shrank below the offset answers. A server ignoring the offset while answering every page with the same rows is caught by the repeated page instead (`StopNoProgress`), whether or not its envelopes count rows.
 - Every row of a page has to identify itself for that stop to work: by `ratingKey` on a section listing, and by `historyKey` or the view it names (`ratingKey`, `viewedAt` and `accountID` together) on the history route. A page holding a row that identifies nothing ends the walk with a plain error naming its offset, and none of that page's rows is yielded, because a page that cannot be named cannot be recognised when the server sends it again.
-- Every page of a section listing is read in one order, `sort=updatedAt:asc,id:asc`, which is what makes an offset a window of anything. So `SectionItems`, `SectionItemsPage` and `WalkSectionItems` return a section in that order rather than in the server's default one.
+- `SectionItems`, `SectionItemsPage` and `WalkSectionItems` return a section in the server's default order. Sending a sort would fix that order, which is what makes an offset a window of anything, but the only sort measured on this route was measured on a video section, a sort field the route does not know answers 500, and these reads cover every section kind. So no sort goes out until the missing captures land, and `testdata/README.md` records them as owed.
 - `WalkHistory` pages through watch history by offset too, and reports the same ends. [How plexapi works](how-it-works.md#sessions-history-and-server-calls) covers what it returns.
-- The section listing route and the history route are not interchangeable: the section route takes `sort=updatedAt:asc,id:asc`, measured, so a tied second has one order on it, while `/status/sessions/history/all` answers 400 to any comma-bearing sort. The history walk therefore has no order inside a tied `viewedAt` second, which is why its nil end counts rows rather than identifying them, the limit ["Did the walk read everything"](#did-the-walk-read-everything) states.
+- The section listing route and the history route are not interchangeable, so the two walks send different queries: `/status/sessions/history/all` answers 400 to any comma-bearing sort, measured, so the history walk sends `sort=viewedAt:asc` alone and has no order inside a tied `viewedAt` second, while a section page sends no sort at all. Both limits reach the same place: a nil end counts rows rather than identifying them, as ["Did the walk read everything"](#did-the-walk-read-everything) states.
 
 ## When a read is asked to hold too many rows
 
-A read that pages a listing stops at `WithMaxListRows` rows (default `DefaultMaxListRows`), counting the rows it reads and the count its answers advertise for the rows at or past its own offset. A read resumed deep into a listing is judged by that window rather than by the listing it was cut from, so a window inside the cap is read out whatever the whole listing counts. `SectionItems`, `WalkSectionItems`, `WalkHistory` and `UpdatedSince` are those reads. `SectionItemsPage` and `RecentlyAdded` read one answer bounded by the caller's own window and `WithMaxListBodyBytes` instead.
+A read that pages a listing stops at `WithMaxListRows` rows (default `DefaultMaxListRows`), counting the rows it reads and the count its answers advertise for the rows at or past its own offset. A read resumed deep into a listing is judged by that window rather than by the listing it was cut from, so a window inside the cap is read out whatever the whole listing counts. `SectionItems`, `WalkSectionItems` and `WalkHistory` are those reads. `SectionItemsPage` and `RecentlyAdded` read one answer bounded by the caller's own window and `WithMaxListBodyBytes` instead.
 
 The cap bounds what a read may go on accumulating, so an answer that delivered every row the listing advertised is never weighed against it. A listing that arrives whole in one answer is handed over complete however far its count sits above the cap, because there is nothing left for a further request to add.
 
 The cap is where a read stops rather than a bound on the rows already in hand. An offset read still under the cap asks for the next window, so it hands over the cap plus that answer's rows and yields the answer that reached the cap. Where an advertised count alone passed the cap, such a read ends with `Read` below the cap, having yielded the rows that answer did carry.
-
-`UpdatedSince` reaches the cap in two ways. An answer counting more rows than it delivered, with that count past the cap, ends the walk before any of its rows is yielded, so `Read` holds the rows yielded before that answer, 0 when it is the first. An answer that delivered every row it counted finishes the read instead, so it ends with no error whatever its count. A walk whose own yielded rows pass the cap ends as an offset read does, having handed those rows over, with `Read` above `Limit`.
 
 Every one of those ends is `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force. So no server's `totalSize` decides how many answers one read asks for: a `totalSize` of five million rows stops the read instead of being read out. What one answer may hold is the read cap its own path carries, `WithMaxListBodyBytes` for the section listing reads and `WithMaxBodyBytes` for `WalkHistory`. The cap is also the backstop under which a listing that never ends cannot be paged for ever.
 
@@ -96,26 +98,15 @@ Raise it with `WithMaxListRows` for a library genuinely larger than the default,
 
 - `UpdatedSince(key, type, sinceUnix, size, wait)` returns an iterator over a section's movies (`MetadataTypeMovie`) or episodes (`MetadataTypeEpisode`) whose `updatedAt` is at or after a time, oldest change first. Plex moves `updatedAt` on a file upgrade, a rescan and a metadata change. Every request brings up to `size` new items.
 - Each request starts again at the first item of the newest `updatedAt` the walk has returned. It skips the items of that second it has already returned, by their rating key. So an item updated, added or removed during the walk never makes it skip another. An item updated during the walk comes again at its new place.
-- Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests. Every listing read asks for each row's external `Guid` array, `UpdatedSince` and `RecentlyAdded` included, which costs no extra request, only the identifiers' bytes in each answer.
+- Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests. The section listing reads and `RecentlyAdded` ask for each row's external `Guid` array, which costs no extra request, only the identifiers' bytes in each answer; `UpdatedSince` asks the plain listing.
 - What a row carrying that array holds is measured on the by-key answer, where an empty array says the item has no external identifier; whether the listing route honours the parameter is not measured, and the capture is owed in `testdata/README.md`. Until it lands, read a blank `Guid` array from a listing row as unmeasured rather than as an item without identifiers, and confirm it by key. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch `README.md` documents, asks the plain listing and gets rows without that array.
-- Code that stores the largest `updatedAt` it has read and resumes from it reads the items of that second again. The request sends `sort=updatedAt:asc,id:asc`, so a resumed walk reads a tied second in the same order, by rating key, as the walk before it.
+- Code that stores the largest `updatedAt` it has read and resumes from it reads the items of that second again. The request sends `sort=updatedAt:asc`, one key, so a second shared by several items has no order of its own; the walk skips the rows of that second it has already returned by rating key rather than relying on one.
 
 ## Items with no updatedAt never reach an incremental walk
 
 Plex's `updatedAt>=N` filter excludes every row that carries no `updatedAt` at all, for any bound including 0. On the captured section, 4461 items answer unfiltered and 4455 answer `updatedAt>=0`: the six rows missing are exactly the six with no `updatedAt`.
 
 So such an item can never reach a consumer through `UpdatedSince`, however far back the bound goes, and no error is raised for it anywhere, which is why it is written here. Only a full `WalkSectionItems` read of the section sees it. An index built from incremental polls alone stays blind to those items, so rebuild the section with `WalkSectionItems` on a schedule, or whenever the section's `CountSectionItems` disagrees with what the index holds.
-
-## When one second holds too many items
-
-A second shared by more items than the tie limit (`WithMaxTieRows`, default `DefaultMaxTieRows`) ends an `UpdatedSince` walk with `*TieOverflowError`. The walk reads such a second whole, because stepping into it by offset can skip a row that leaves the second mid-walk, so the limit is where it stops growing the request instead of asking for an ever larger page.
-
-The error carries `Bound`, the `updatedAt` second it could not get past, `Rows`, the rows already read there, `Limit`, and `Cause`, which is set only when a read-cap refusal inside that second stopped the walk rather than the row limit. The rows yielded before that second stand. To get past it:
-
-- Read the section out with `WalkSectionItems(key, type, Page{Size: n}, wait)` and reconcile. That costs one request per page over the whole section and returns every row, not only the changed ones, which is the same work as a first-time index build.
-- Then resume incremental polling from the largest `updatedAt` that read returned.
-
-Raising `WithMaxTieRows` is the other lever, for a library whose ordinary editing stamps more rows into one second than the default allows. It buys larger requests: the walk asks for the rows already read at the bound plus `size`, so the largest page it will ever ask for is the limit plus `size`.
 
 ## When UpdatedSince stops with an error
 
@@ -124,11 +115,10 @@ Raising `WithMaxTieRows` is the other lever, for a library whose ordinary editin
 - an item below the bound, or items out of order
 - an item with no rating key, or one rating key twice
 - more items than asked, or more rows than its `totalSize` counts
-- a count the answer left undelivered above the row cap, or more rows yielded than the cap allows, both `StopRowLimit`
-- rows under no `totalSize`, or no row below a `totalSize` that advertises some, both `*IncompleteReadError`
+- no item while its `totalSize` counts some
 - no item the walk has not returned yet.
 
-It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request or `wait` ends it as it ends `WalkSectionItems`. An answer larger than the read cap is `*ResponseTooLargeError`, except when the walk had already read rows at the bound: a request grown inside a tie outgrew the cap because of that second, so it reports `*TieOverflowError` carrying that refusal as `Cause`, which `errors.As` still matches as `*ResponseTooLargeError`.
+It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request or `wait` ends it as it ends `WalkSectionItems`, and an answer larger than the read cap is `*ResponseTooLargeError`. None of those ends is an `*IncompleteReadError`: this walk reports no completeness.
 
 ## A complete walk is evidence, not proof
 

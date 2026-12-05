@@ -15,7 +15,9 @@ func (c *Client) Sessions(ctx context.Context) ([]Item, error) {
 
 // History returns watch-history entries viewed at or after sinceUnix,
 // newest first, filtered server-side (see HistoryPath for the
-// literal-operator wire contract).
+// literal-operator wire contract). It reads one capped answer and reports no
+// completeness, so a short answer cannot be told from a whole one; read
+// history with [Client.WalkHistory] where that matters.
 func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 	return c.FetchMetadata[Item](ctx, HistoryPath(sinceUnix))
 }

@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 )
 
@@ -116,10 +117,8 @@ func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (Li
 
 // UpdatedSincePath returns a section's listing path filtered server-side to
 // items of metadataType (MetadataTypeMovie or MetadataTypeEpisode) whose
-// updatedAt is at or after sinceUnix, in listingSort's order, asking for each
-// row's external GUIDs. It refuses an invalid section key, any other metadata
-// type and a negative bound. The filter drops every row carrying no updatedAt
-// at all, so only a full section read sees such an item (testdata/README.md).
+// updatedAt is at or after sinceUnix, oldest update first. It refuses an
+// invalid section key, any other metadata type and a negative bound.
 func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
@@ -133,18 +132,10 @@ func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (Lis
 	return updatedSincePath(section, metadataType, sinceUnix), nil
 }
 
-// listingSort is the order every offset-paged section listing is read in.
-// Both keys are measured honoured on /library/sections/<key>/all of a video
-// section, the second ordering a tied updatedAt second by rating key, and an
-// unknown sort field answers 500 there, so the string is part of the wire
-// contract; a music or photo section is the owed capture (testdata/README.md).
-// Offset paging needs a fixed order to be a window of anything.
-const listingSort = "updatedAt:asc,id:asc"
-
 func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=%s&updatedAt>=%d&includeGuids=1",
-			section.String(), metadataType, listingSort, sinceUnix),
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d",
+			section.String(), metadataType, sinceUnix),
 		kind: callByObject,
 	}
 }
@@ -207,10 +198,10 @@ func (p Page) validate() error {
 // SectionItemsPagePath returns one page of a section listing; metadataType
 // > 0 adds a ?type= filter (0 is unfiltered). It validates the section key
 // and the page. It asks for each row's external GUIDs, which a section
-// listing otherwise omits, because the walk reading these pages is what an
-// index matches against those identifiers, and it sends listingSort, without
-// which an offset window is not a window of any fixed order. That sort is
-// measured on a video section only and goes out for every section kind.
+// listing otherwise omits. It sends no sort, so the order is the server's
+// default: nothing measures what that order is on the section kinds these
+// pages are read for, and a sort field this route does not know answers 500
+// (testdata/README.md).
 func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListPath, error) {
 	path, err := SectionItemsPath(section)
 	if err != nil {
@@ -219,13 +210,14 @@ func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListP
 	if err := page.validate(); err != nil {
 		return ListPath{}, err
 	}
-	// The sort is interpolated rather than encoded: the captured answers that
-	// measure it were taken with the literal form, as the filter operators are.
-	path.path += "?sort=" + listingSort
+	q := url.Values{}
 	if metadataType > 0 {
-		path.path += "&type=" + strconv.Itoa(metadataType)
+		q.Set("type", strconv.Itoa(metadataType))
 	}
-	path.path += fmt.Sprintf("&includeGuids=1&X-Plex-Container-Start=%d&X-Plex-Container-Size=%d", page.Start, page.Size)
+	q.Set("includeGuids", "1")
+	q.Set("X-Plex-Container-Start", strconv.Itoa(page.Start))
+	q.Set("X-Plex-Container-Size", strconv.Itoa(page.Size))
+	path.path += "?" + q.Encode()
 	return path, nil
 }
 

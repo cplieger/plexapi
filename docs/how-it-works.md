@@ -71,7 +71,7 @@ Watch history uses the general cap on purpose, in `WalkHistory` too. If Plex ign
 ## Sessions, history and server calls
 
 - `Sessions()` returns what is playing now. Session items carry `User`, `Player`, `Session`, `TranscodeSession` and the media graph. A direct-play session has no `TranscodeSession`.
-- `History(sinceUnix)` returns watch history since a time, newest first, filtered by the server.
+- `History(sinceUnix)` returns watch history since a time, newest first, filtered by the server. It reads one capped answer and reports no completeness, so a short answer cannot be told from a whole one; page history with `WalkHistory` where that matters.
 - `WalkHistory(sinceUnix, page, wait)` returns an iterator over watch history since a time, oldest first, one page at a time. Plays recorded during the walk come after the read position, so earlier pages do not shift. It ends, fails and calls `wait` as [`WalkSectionItems`](walks.md#paging-by-offset) does. Each `HistoryEntry` holds the rating key, account ID, view time and history key as Plex sent them. A rating key can be empty and a missing view time reads as 0, so your code decides which rows to use. A history key longer than 512 bytes is left empty.
 - `Activities()` returns the server's running background tasks, such as a library scan or credits detection. `Progress` is a percentage, -1 when Plex cannot tell and nil when absent. `LibrarySectionID` is the section the task works on, empty for a server-wide task.
 - `UpdateStatus()` returns the server's last update check and the releases it found, with their state. It returns `ErrRouteNotServed` when the server has no updater. Download links are left out, because Plex puts the server token in them.

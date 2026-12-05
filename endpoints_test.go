@@ -83,7 +83,7 @@ func TestSectionItems(t *testing.T) {
 	if len(got) != 1 || got[0].RatingKey != "100" || len(got[0].GUIDs) != 2 {
 		t.Errorf("SectionItems = %+v", got)
 	}
-	if (*seen)[0] != "GET /library/sections/2/all?sort=updatedAt:asc,id:asc&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=1000" {
+	if (*seen)[0] != "GET /library/sections/2/all?X-Plex-Container-Size=1000&X-Plex-Container-Start=0&includeGuids=1" {
 		t.Errorf("request = %q", (*seen)[0])
 	}
 	// Invalid section key must be rejected before any request.
@@ -117,7 +117,7 @@ func TestSectionItemsPageAsksForGuids(t *testing.T) {
 	if _, _, err := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Start: 4, Size: 2}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"sort=updatedAt:asc,id:asc&type=4&includeGuids=1&X-Plex-Container-Start=4&X-Plex-Container-Size=2"}
+	want := []string{"X-Plex-Container-Size=2&X-Plex-Container-Start=4&includeGuids=1&type=4"}
 	if got := ps.recorded(); !slices.Equal(got, want) {
 		t.Errorf("RawQuery = %q, want %q", got, want)
 	}
@@ -1085,7 +1085,7 @@ func TestUpdatedSinceFindsUpgradedFile(t *testing.T) {
 	}
 }
 
-// The recording is GET .../all?type=4&sort=updatedAt:asc,id:asc&updatedAt>=1792200404
+// The recording is GET .../all?type=4&sort=updatedAt:asc&updatedAt>=1792200404
 // with a 50-row page against Plex 1.43.4 (testdata/README.md).
 func TestUpdatedSinceRecordedAnswer(t *testing.T) {
 	const since = 1792200404
@@ -1115,7 +1115,7 @@ type updatedRow struct {
 }
 
 // updatedServer serves a section listing as Plex answers
-// sort=updatedAt:asc,id:asc&updatedAt>=N with paging: rows at or after N, ascending
+// sort=updatedAt:asc&updatedAt>=N with paging: rows at or after N, ascending
 // by updatedAt, ties in slice order, totalSize the filtered count. change
 // runs before request n (from 0) and returns the rows that request sees; a
 // positive pageCap sends at most that many rows per page.
@@ -1133,7 +1133,7 @@ func (s *updatedServer) recorded() []string {
 	return slices.Clone(s.queries)
 }
 
-func newUpdatedServer(t *testing.T, s *updatedServer, opts ...Option) *Client {
+func newUpdatedServer(t *testing.T, s *updatedServer) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -1151,8 +1151,8 @@ func newUpdatedServer(t *testing.T, s *updatedServer, opts ...Option) *Client {
 		since, errSince := strconv.ParseInt(q.Get("updatedAt>"), 10, 64)
 		start, errStart := strconv.Atoi(q.Get("X-Plex-Container-Start"))
 		size, errSize := strconv.Atoi(q.Get("X-Plex-Container-Size"))
-		if errSince != nil || errStart != nil || errSize != nil || q.Get("sort") != "updatedAt:asc,id:asc" {
-			http.Error(w, "want sort=updatedAt:asc,id:asc, updatedAt>= and paging", http.StatusBadRequest)
+		if errSince != nil || errStart != nil || errSize != nil || q.Get("sort") != "updatedAt:asc" {
+			http.Error(w, "want sort=updatedAt:asc, updatedAt>= and paging", http.StatusBadRequest)
 			return
 		}
 		var kept []updatedRow
@@ -1169,7 +1169,7 @@ func newUpdatedServer(t *testing.T, s *updatedServer, opts ...Option) *Client {
 		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, len(kept), len(page), updatedRowsJSON(page))
 	}))
 	t.Cleanup(srv.Close)
-	return newTestClient(t, srv, append([]Option{WithMaxAttempts(1)}, opts...)...)
+	return newTestClient(t, srv, WithMaxAttempts(1))
 }
 
 func updatedRowsJSON(rows []updatedRow) string {
@@ -1231,9 +1231,9 @@ func TestUpdatedSincePages(t *testing.T) {
 			t.Errorf("keys = %s, want %s", got, want)
 		}
 		wantQueries := []string{
-			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1002&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
-			"type=4&sort=updatedAt:asc,id:asc&updatedAt>=1005&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+			"type=4&sort=updatedAt:asc&updatedAt>=1002&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc&updatedAt>=1005&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
 		}
 		if got := s.recorded(); !slices.Equal(got, wantQueries) {
 			t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1285,7 +1285,7 @@ func TestUpdatedSincePages(t *testing.T) {
 		}
 	})
 
-	t.Run("a listing emptied mid-walk ends it incomplete", func(t *testing.T) {
+	t.Run("a listing emptied mid-walk ends it", func(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(6), change: func(n int, rows []updatedRow) []updatedRow {
 			if n == 1 {
 				return rows[:2]
@@ -1293,16 +1293,8 @@ func TestUpdatedSincePages(t *testing.T) {
 			return rows
 		}}
 		keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
-		if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 1 {
-			t.Fatalf("keys %s, errors %v, want 0,1,2 and one error", got, errs)
-		}
-		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-		if !ok {
-			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-		}
-		if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 3 {
-			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 3: the row that set the bound is itself at or after it, so a later answer listing none contradicts the 6 an answer already counted",
-				iw.Stop, iw.Total, iw.Read, StopBelowTotal)
+		if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 0 {
+			t.Errorf("keys %s, errors %v, want 0,1,2 and none", got, errs)
 		}
 	})
 
@@ -1364,9 +1356,9 @@ func TestUpdatedSinceTiesSpanPages(t *testing.T) {
 		t.Errorf("keys %s, errors %v, want %s and none", got, errs, want)
 	}
 	wantQueries := []string{
-		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
-		"type=1&sort=updatedAt:asc,id:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
 	}
 	if got := s.recorded(); !slices.Equal(got, wantQueries) {
 		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1510,283 +1502,6 @@ func TestUpdatedSinceYieldsAtMostSizePerRequest(t *testing.T) {
 	}
 }
 
-// No recording covers a second holding more rows than the tie limit: the
-// captured sections' tie groups hold single digits of rows, so the tie tests
-// below run against a fake server by necessity.
-func TestUpdatedSinceTieOverflow(t *testing.T) {
-	s := &updatedServer{rows: append(tiedRows(1000, "a", "b", "c"), tiedRows(1001, "d", "e", "f", "g", "h", "i", "j")...)}
-	c := newUpdatedServer(t, s, WithMaxTieRows(3))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if got, want := strings.Join(keys, ","), "a,b,c,d,e,f,g,h"; got != want {
-		t.Errorf("keys = %s, want %s (every row read before the limit is yielded)", got, want)
-	}
-	if len(errs) != 1 {
-		t.Fatalf("errors = %v, want exactly one", errs)
-	}
-	to, ok := errors.AsType[*TieOverflowError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *TieOverflowError", errs[0], errs[0])
-	}
-	if to.Bound != 1001 || to.Rows != 5 || to.Limit != 3 {
-		t.Errorf("Bound, Rows, Limit = %d, %d, %d, want 1001, 5, 3", to.Bound, to.Rows, to.Limit)
-	}
-	if to.Cause != nil {
-		t.Errorf("Cause = %v, want nil: the row limit stopped this walk, not the read cap", to.Cause)
-	}
-	if msg, want := to.Error(), "at least 5 items share updatedAt 1001"; !strings.Contains(msg, want) {
-		t.Errorf("Error() = %q, want it to claim only what the walk read: %q", msg, want)
-	}
-	if n := len(s.recorded()); n != 4 {
-		t.Errorf("requests = %d, want 4 (the refused step sends none)", n)
-	}
-}
-
-// An incremental walk takes the same row cap as the offset walks: a count
-// above it ends the walk on its first answer rather than reading it out.
-func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
-	s := &updatedServer{rows: distinctRows(8)}
-	c := newUpdatedServer(t, s, WithMaxListRows(3))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if len(keys) != 0 || len(errs) != 1 {
-		t.Fatalf("keys = %q, errors = %v, want no key and one error", keys, errs)
-	}
-	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-	}
-	if iw.Stop != StopRowLimit || iw.Total != 8 || iw.Limit != 3 {
-		t.Errorf("Stop, Total, Limit = %v, %d, %d, want %v, 8 and 3", iw.Stop, iw.Total, iw.Limit, StopRowLimit)
-	}
-	if n := len(s.recorded()); n != 1 {
-		t.Errorf("requests = %d, want 1", n)
-	}
-}
-
-// An answer that delivers every row it counted finishes the read, so the row
-// cap does not weigh it: there is no further request for those rows to be
-// held against.
-func TestUpdatedSinceWholeListingPastTheRowCapEndsClean(t *testing.T) {
-	s := &updatedServer{rows: distinctRows(8)}
-	c := newUpdatedServer(t, s, WithMaxListRows(3))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 8, nil))
-	if got, want := strings.Join(keys, ","), "0,1,2,3,4,5,6,7"; got != want {
-		t.Errorf("keys = %s, want %s (one answer delivered the listing)", got, want)
-	}
-	if len(errs) != 0 {
-		t.Errorf("errors = %v, want none: the read is finished, so the cap has nothing to bound", errs)
-	}
-	if n := len(s.recorded()); n != 1 {
-		t.Errorf("requests = %d, want 1", n)
-	}
-}
-
-// A listing whose at-or-after-bound count stays under the cap while its rows
-// keep arriving is stopped by the rows the walk has read, as the offset walks
-// are. No recording covers a section edited as fast as it is read, so this
-// runs against a fake server.
-func TestUpdatedSinceStopsAtTheRowCapWhileReading(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		since, err := strconv.ParseInt(r.URL.Query().Get("updatedAt>"), 10, 64)
-		if err != nil {
-			http.Error(w, "want the updatedAt filter", http.StatusBadRequest)
-			return
-		}
-		rows := tiedRows(since+1, fmt.Sprintf("a%d", since+1))
-		rows = append(rows, tiedRows(since+2, fmt.Sprintf("a%d", since+2))...)
-		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":3,"size":2,"Metadata":[%s]}}`, updatedRowsJSON(rows))
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1), WithMaxListRows(3))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if got, want := strings.Join(keys, ","), "a1001,a1002,a1003,a1004"; got != want {
-		t.Errorf("keys = %s, want %s (every row read before the cap is yielded)", got, want)
-	}
-	if len(errs) != 1 {
-		t.Fatalf("errors = %v, want exactly one", errs)
-	}
-	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-	}
-	if iw.Stop != StopRowLimit || iw.Read != 4 || iw.Limit != 3 {
-		t.Errorf("Stop, Read, Limit = %v, %d, %d, want %v, 4 and 3", iw.Stop, iw.Read, iw.Limit, StopRowLimit)
-	}
-	if n := requests.Load(); n != 2 {
-		t.Errorf("requests = %d, want 2", n)
-	}
-}
-
-// A second holding exactly the limit in rows is read out: every row of it came
-// back, so the next request moves past it instead of growing again.
-func TestUpdatedSinceTieAtTheLimitReadsOut(t *testing.T) {
-	s := &updatedServer{rows: append(tiedRows(1000, "a", "b", "c"), tiedRows(1001, "d")...)}
-	c := newUpdatedServer(t, s, WithMaxTieRows(3))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
-	if got, want := strings.Join(keys, ","), "a,b,c,d"; got != want {
-		t.Errorf("keys = %s, want %s", got, want)
-	}
-	if len(errs) != 0 {
-		t.Errorf("errors = %v, want none: three rows at the bound are within a limit of 3", errs)
-	}
-}
-
-// A request the walk grew inside a tie outgrows the read cap because of that
-// second, so the answer reaches the caller as the tie error.
-func TestUpdatedSinceTieOverflowOnOverCapAnswer(t *testing.T) {
-	const bodyCap = 400
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		size, err := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Size"))
-		if err != nil {
-			http.Error(w, "want a page size", http.StatusBadRequest)
-			return
-		}
-		tie := updatedRowsJSON(tiedRows(1000, "a", "b"))
-		if size <= 2 {
-			fmt.Fprintf(w, `{"MediaContainer":{"totalSize":9,"size":2,"Metadata":[%s]}}`, tie)
-			return
-		}
-		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":9,"size":2,"librarySectionTitle":%q,"Metadata":[%s]}}`,
-			strings.Repeat("x", bodyCap), tie)
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1), WithMaxListBodyBytes(bodyCap))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if got, want := strings.Join(keys, ","), "a,b"; got != want {
-		t.Errorf("keys = %s, want %s", got, want)
-	}
-	if len(errs) != 1 {
-		t.Fatalf("errors = %v, want exactly one", errs)
-	}
-	to, ok := errors.AsType[*TieOverflowError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *TieOverflowError: the request outgrew the cap inside the tie", errs[0], errs[0])
-	}
-	if to.Bound != 1000 || to.Rows != 2 {
-		t.Errorf("Bound, Rows = %d, %d, want 1000 and 2", to.Bound, to.Rows)
-	}
-	if to.Path != "/library/sections/2/all" {
-		t.Errorf("Path = %q, want /library/sections/2/all, the route of the answer the cap refused", to.Path)
-	}
-	if _, ok := errors.AsType[*ResponseTooLargeError](errs[0]); !ok {
-		t.Errorf("error = %v, want the read-cap refusal recoverable as its Cause", errs[0])
-	}
-	msg := to.Error()
-	if want := "the 2 items already read at updatedAt 1000"; !strings.Contains(msg, want) {
-		t.Errorf("Error() = %q, want %q: the walk never saw a crowded second here", msg, want)
-	}
-	if want := "WithMaxListBodyBytes"; !strings.Contains(msg, want) {
-		t.Errorf("Error() = %q, want it to name the lever that applies, %q", msg, want)
-	}
-	if n := requests.Load(); n != 2 {
-		t.Errorf("requests = %d, want 2", n)
-	}
-}
-
-// With no row read at the bound the over-cap class stands: the caller's lever
-// there is the read cap, not a crowded second.
-func TestUpdatedSinceOverCapFirstPageStaysTooLarge(t *testing.T) {
-	const bodyCap = 400
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":9,"size":2,"librarySectionTitle":%q,"Metadata":[%s]}}`,
-			strings.Repeat("x", bodyCap), updatedRowsJSON(tiedRows(1000, "a", "b")))
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1), WithMaxListBodyBytes(bodyCap))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if len(keys) != 0 || len(errs) != 1 {
-		t.Fatalf("UpdatedSince = %d keys, errors %v, want no key and one error", len(keys), errs)
-	}
-	if _, ok := errors.AsType[*ResponseTooLargeError](errs[0]); !ok {
-		t.Errorf("error = %v (%T), want *ResponseTooLargeError", errs[0], errs[0])
-	}
-}
-
-// An answer listing rows under no totalSize places none of them in a listing,
-// so the incremental walk reports what it read rather than ending as if the
-// section were out.
-func TestUpdatedSinceMissingTotalIsIncomplete(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, `{"MediaContainer":{"size":2,"Metadata":[%s]}}`, updatedRowsJSON(tiedRows(1000, "a", "b")))
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if len(keys) != 0 || len(errs) != 1 {
-		t.Fatalf("UpdatedSince = %d keys, errors %v, want no key and one error", len(keys), errs)
-	}
-	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-	}
-	if iw.Stop != StopNoTotal || iw.Total != 0 || iw.Read != 0 {
-		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", iw.Stop, iw.Total, iw.Read, StopNoTotal)
-	}
-}
-
-// An answer listing no row and carrying no totalSize contradicts the walk once
-// a row has set the bound every later request carries, so only the walk's
-// first answer can be that envelope and mean it. Both walks give that answer
-// the same stop: the rows an earlier count owes never arrived.
-func TestUpdatedSinceTotallessEmptyAnswerAfterRows(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if requests.Add(1) == 1 {
-			fmt.Fprintf(w, `{"MediaContainer":{"totalSize":6,"size":2,"Metadata":[%s]}}`,
-				updatedRowsJSON([]updatedRow{{key: "a", updated: 1000}, {key: "b", updated: 1001}}))
-			return
-		}
-		fmt.Fprint(w, `{"MediaContainer":{"size":0,"Metadata":[]}}`)
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if got, want := strings.Join(keys, ","), "a,b"; got != want || len(errs) != 1 {
-		t.Fatalf("UpdatedSince = %q, errors %v, want %q and one error", got, errs, want)
-	}
-	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-	}
-	if iw.Stop != StopBelowTotal || iw.Total != 6 || iw.Read != 2 {
-		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 2: the first answer counted 6",
-			iw.Stop, iw.Total, iw.Read, StopBelowTotal)
-	}
-}
-
-// An answer listing rows under no totalSize places neither its own rows nor
-// the rows an earlier count of the same walk owes, so the walk reports that
-// count rather than nothing.
-func TestUpdatedSinceTotallessRowsAfterACount(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if requests.Add(1) == 1 {
-			fmt.Fprintf(w, `{"MediaContainer":{"totalSize":6,"size":2,"Metadata":[%s]}}`,
-				updatedRowsJSON([]updatedRow{{key: "a", updated: 1000}, {key: "b", updated: 1001}}))
-			return
-		}
-		fmt.Fprintf(w, `{"MediaContainer":{"size":1,"Metadata":[%s]}}`,
-			updatedRowsJSON([]updatedRow{{key: "c", updated: 1002}}))
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 2, nil))
-	if got, want := strings.Join(keys, ","), "a,b"; got != want || len(errs) != 1 {
-		t.Fatalf("UpdatedSince = %q, errors %v, want %q and one error", got, errs, want)
-	}
-	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-	}
-	if iw.Stop != StopNoTotal || iw.Total != 6 || iw.Read != 2 {
-		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 2: the first answer counted 6",
-			iw.Stop, iw.Total, iw.Read, StopNoTotal)
-	}
-}
-
 // Each answer the walk cannot trust ends it with one error before any of
 // that answer's rows is yielded.
 func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
@@ -1795,32 +1510,23 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 	}
 	r := func(key string, at int64) updatedRow { return updatedRow{key: key, updated: at} }
 	tests := []struct {
-		name       string
-		answers    []string
-		want       string
-		keys       string
-		incomplete bool
+		name    string
+		answers []string
+		want    string
+		keys    string
 	}{
 		{name: "row below the bound", answers: []string{page(2, r("a", 999), r("b", 1001))}, want: "below"},
 		{name: "rows out of order", answers: []string{page(3, r("a", 1002), r("b", 1001))}, want: "order"},
 		{name: "page larger than asked", answers: []string{page(4, r("a", 1000), r("b", 1001), r("c", 1002), r("d", 1003))}, want: "page size"},
-		{name: "totalSize below the rows delivered", answers: []string{page(0, r("a", 1000), r("b", 1001), r("c", 1002))}, want: "server sent 3 rows of a listing of 0"},
+		{name: "totalSize missing", answers: []string{page(0, r("a", 1000), r("b", 1001), r("c", 1002))}, want: "totalSize"},
 		{name: "row without a ratingKey", answers: []string{page(2, r("a", 1000), r("", 1000))}, want: "no ratingKey"},
-		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: `ratingKey "a" twice`},
-		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: `ratingKey "a" twice`},
+		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: "ratingKey a twice"},
+		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: "ratingKey a twice"},
+		{name: "empty first page below totalSize", answers: []string{page(3)}, want: "empty page"},
 		{
-			name: "empty first page below totalSize", answers: []string{page(3)},
-			want: "no row while an answer of this read advertised 3", incomplete: true,
-		},
-		{
-			name:    "empty later page below the highest count seen",
+			name:    "empty later page below totalSize",
 			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(4)},
-			want:    "no row while an answer of this read advertised 6", keys: "a,b,c", incomplete: true,
-		},
-		{
-			name:    "empty later page counting nothing",
-			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(0)},
-			want:    "no row while an answer of this read advertised 6", keys: "a,b,c", incomplete: true,
+			want:    "empty page", keys: "a,b,c",
 		},
 		{
 			name:    "no row past the rows already read",
@@ -1843,9 +1549,6 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 			keys, errs := collectItems(newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
 			if got := strings.Join(keys, ","); got != tt.keys || len(errs) != 1 || !strings.Contains(errs[0].Error(), tt.want) {
 				t.Errorf("keys %q, errors %v, want keys %q and one error naming %q", got, errs, tt.keys, tt.want)
-			}
-			if tt.incomplete && (len(errs) != 1 || !IsIncompleteRead(errs[0])) {
-				t.Errorf("errors %v, want one *IncompleteReadError: the answer ended the walk short of its own total", errs)
 			}
 			if n := int(requests.Load()); n != len(tt.answers) {
 				t.Errorf("requests = %d, want %d", n, len(tt.answers))

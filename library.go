@@ -124,27 +124,24 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 // UpdatedSince walks a section's items of metadataType updated at or after
 // sinceUnix (UpdatedSincePath), oldest update first, up to size new items per
 // request, calling a non-nil wait before each. Each request reads from the
-// newest updatedAt yielded, so an item changing mid-walk never hides an unread
-// one and comes again. Any error ends the walk (docs/walks.md).
+// first item updated at or after the newest updatedAt yielded, so an item that
+// changes mid-walk never hides an unread one; an updated one comes again.
+// Every error is yielded once and ends the walk: a bad argument, a failed wait
+// or request, an answer that ignores the filter, sort, size or totalSize or
+// repeats or omits a ratingKey, and growth past the first totalSize plus size.
 func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int, wait func(context.Context) error) iter.Seq2[Item, error] {
 	if _, err := UpdatedSincePath(section, metadataType, sinceUnix); err != nil {
 		return func(yield func(Item, error) bool) { yield(Item{}, err) }
 	}
-	return walkUpdated(ctx, updatedSpec{
-		bound:    sinceUnix,
-		size:     size,
-		tieLimit: c.maxTieRows,
-		rowCap:   c.maxListRows,
-		wait:     wait,
-		fetch: func(ctx context.Context, since int64, size int) (listedPage[Item], error) {
-			// UpdatedSincePath validated the arguments; a later bound is a checked row's, at or above sinceUnix.
-			path := updatedSincePagePath(section, metadataType, since, size)
-			rows, total, err := c.listPage(ctx, path)
-			if err != nil {
-				return listedPage[Item]{}, err
-			}
-			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: rows}, nil
-		},
+	return walkUpdated(ctx, sinceUnix, size, wait, func(ctx context.Context, since int64, size int) ([]Item, int64, error) {
+		// UpdatedSincePath validated the arguments; a later bound is a checked row's, at or above sinceUnix.
+		rows, total, err := c.listPage(ctx, updatedSincePagePath(section, metadataType, since, size))
+		if total == nil {
+			// This walk weighs the count it was given, so an answer carrying
+			// none is read as a listing of none and its rows contradict it.
+			return rows, 0, err
+		}
+		return rows, *total, err
 	})
 }
 

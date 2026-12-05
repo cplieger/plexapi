@@ -55,9 +55,7 @@
 //
 // An [IncompleteReadError] ends a listing read that did not deliver the rows
 // its own answers accounted for, its Stop naming which answer ended the read,
-// and [IsIncompleteRead] reports it. A [TieOverflowError] ends a
-// [Client.UpdatedSince] walk at an updatedAt second holding more rows than the
-// tie limit allows.
+// and [IsIncompleteRead] reports it.
 //
 // No error reports absence, because no Plex answer marks it: a missing item, an
 // unserved route and a refresh of a missing key come back as the same 404 with

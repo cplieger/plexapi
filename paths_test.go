@@ -79,14 +79,14 @@ func TestPathBuilders(t *testing.T) {
 				p, err := SectionItemsPagePath("2", 4, Page{Start: 500, Size: 250})
 				return p.String(), err
 			},
-			want: "/library/sections/2/all?sort=updatedAt:asc,id:asc&type=4&includeGuids=1&X-Plex-Container-Start=500&X-Plex-Container-Size=250",
+			want: "/library/sections/2/all?X-Plex-Container-Size=250&X-Plex-Container-Start=500&includeGuids=1&type=4",
 		},
 		{
 			name: "section items page unfiltered", build: func() (string, error) {
 				p, err := SectionItemsPagePath("2", 0, Page{Size: 500})
 				return p.String(), err
 			},
-			want: "/library/sections/2/all?sort=updatedAt:asc,id:asc&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=500",
+			want: "/library/sections/2/all?X-Plex-Container-Size=500&X-Plex-Container-Start=0&includeGuids=1",
 		},
 		{
 			name: "section items page invalid key", build: func() (string, error) {
@@ -193,14 +193,14 @@ func TestUpdatedSincePathValidates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "/library/sections/3/all?type=4&sort=updatedAt:asc,id:asc&updatedAt>=1792199733&includeGuids=1"; got.String() != want {
+		if want := "/library/sections/3/all?type=4&sort=updatedAt:asc&updatedAt>=1792199733"; got.String() != want {
 			t.Errorf("path = %q, want %q", got.String(), want)
 		}
 		movies, err := UpdatedSincePath("1", MetadataTypeMovie, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "/library/sections/1/all?type=1&sort=updatedAt:asc,id:asc&updatedAt>=0&includeGuids=1"; movies.String() != want {
+		if want := "/library/sections/1/all?type=1&sort=updatedAt:asc&updatedAt>=0"; movies.String() != want {
 			t.Errorf("path = %q, want %q", movies.String(), want)
 		}
 	})

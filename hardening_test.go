@@ -435,15 +435,15 @@ func TestBodyCapOptions(t *testing.T) {
 	})
 	t.Run("non-positive values ignored", func(t *testing.T) {
 		c, err := New(srv.URL, "tok", WithMaxBodyBytes(0), WithMaxListBodyBytes(-5),
-			WithMaxTieRows(0), WithMaxListRows(-5))
+			WithMaxListRows(-5))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if c.maxBody != DefaultMaxBodyBytes || c.maxListBody != DefaultMaxListBodyBytes {
 			t.Errorf("caps = (%d,%d), want defaults", c.maxBody, c.maxListBody)
 		}
-		if c.maxTieRows != DefaultMaxTieRows || c.maxListRows != DefaultMaxListRows {
-			t.Errorf("row limits = (%d,%d), want defaults", c.maxTieRows, c.maxListRows)
+		if c.maxListRows != DefaultMaxListRows {
+			t.Errorf("row cap = %d, want the default %d", c.maxListRows, DefaultMaxListRows)
 		}
 	})
 	t.Run("ForToken inherits caps and logger", func(t *testing.T) {
@@ -634,10 +634,6 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 		case "/library/sections/2/all": // rows under no totalSize: a read that cannot place them
 			w.Header().Set(plexProtocolHeader, "1.0")
 			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1"}]}}`))
-		case "/library/sections/3/all": // two rows sharing one updatedAt second
-			w.Header().Set(plexProtocolHeader, "1.0")
-			_, _ = w.Write([]byte(`{"MediaContainer":{"totalSize":9,"size":2,"Metadata":[` +
-				`{"ratingKey":"1","updatedAt":1000},{"ratingKey":"2","updatedAt":1000}]}}`))
 		default:
 			w.Header().Set(plexProtocolHeader, "1.0")
 			_, _ = w.Write([]byte(`{"MediaContainer":{}}`))
@@ -705,14 +701,6 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 		{name: "listing read stopped short", route: "/library/sections/2/all", call: func(t *testing.T) error {
 			_, _, err := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2})
 			return err
-		}},
-		{name: "crowded updatedAt second", route: "/library/sections/3/all", call: func(t *testing.T) error {
-			tie := newTestClient(t, srv, WithMaxAttempts(1), WithMaxTieRows(1))
-			_, errs := collectItems(tie.UpdatedSince(t.Context(), "3", MetadataTypeEpisode, 1000, 2, nil))
-			if len(errs) != 1 {
-				t.Fatalf("UpdatedSince errors = %v, want exactly one", errs)
-			}
-			return errs[0]
 		}},
 	}
 	for _, tt := range tests {

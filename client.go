@@ -24,24 +24,14 @@ const DefaultMaxBodyBytes = 10 << 20
 // DefaultMaxListBodyBytes caps full section listings (40 MB).
 const DefaultMaxListBodyBytes = 40 << 20
 
-// DefaultMaxTieRows is the tie limit: an updatedAt second holding more items
-// than this ends an [Client.UpdatedSince] walk on *TieOverflowError. It is
-// derived from the captured answers (testdata/README.md): the largest tie in
-// them is 8 rows and the largest captured section holds 4461 items, so 5000
-// still reads a bulk edit that stamps a whole section into one second, and at
-// a listing row's measured 2.7 KB that answer is 13 MB, inside
-// DefaultMaxListBodyBytes. A library larger than that raises it with
-// [WithMaxTieRows], which is what the error says to do.
-const DefaultMaxTieRows = 5000
-
 // DefaultMaxListRows caps the rows one paged listing read may hold: a read
 // whose answers advertise more ends on *IncompleteReadError rather than
 // reading them out, so the answering server cannot set the caller's memory
 // budget. At a listing row's measured 2.7 KB (testdata/README.md) it is
 // 540 MB of answers, 45 times the largest captured section (4461 items).
 // Raise it with [WithMaxListRows], which bounds every read that pages a
-// listing: [Client.SectionItems], [Client.WalkSectionItems],
-// [Client.WalkHistory] and [Client.UpdatedSince].
+// listing: [Client.SectionItems], [Client.WalkSectionItems] and
+// [Client.WalkHistory].
 const DefaultMaxListRows = 200_000
 
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2
@@ -65,7 +55,6 @@ type Client struct {
 	timeout       time.Duration
 	maxBody       int64
 	maxListBody   int64
-	maxTieRows    int64
 	maxListRows   int64
 }
 
@@ -82,7 +71,6 @@ type options struct {
 	baseDelay   time.Duration
 	maxBody     int64
 	maxListBody int64
-	maxTieRows  int64
 	maxListRows int64
 	caSet       bool
 }
@@ -158,17 +146,6 @@ func WithMaxListBodyBytes(n int64) Option {
 	}
 }
 
-// WithMaxTieRows sets the tie limit: an updatedAt second holding more items
-// than n ends an [Client.UpdatedSince] walk on *TieOverflowError (default
-// DefaultMaxTieRows). Non-positive values are ignored.
-func WithMaxTieRows(n int64) Option {
-	return func(o *options) {
-		if n > 0 {
-			o.maxTieRows = n
-		}
-	}
-}
-
 // WithMaxListRows sets the row cap one paged listing read may hold: a read
 // whose answers advertise more rows than n ends on *IncompleteReadError
 // (default DefaultMaxListRows). Non-positive values are ignored.
@@ -213,7 +190,6 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 		baseDelay:   defaultBaseDelay,
 		maxBody:     DefaultMaxBodyBytes,
 		maxListBody: DefaultMaxListBodyBytes,
-		maxTieRows:  DefaultMaxTieRows,
 		maxListRows: DefaultMaxListRows,
 	}
 	for _, opt := range opts {
@@ -238,7 +214,6 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 		timeout:       o.timeout,
 		maxBody:       o.maxBody,
 		maxListBody:   o.maxListBody,
-		maxTieRows:    o.maxTieRows,
 		maxListRows:   o.maxListRows,
 	}, nil
 }

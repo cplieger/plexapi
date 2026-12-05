@@ -27,8 +27,6 @@ What changed in the answers you get:
 | an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 with no earlier answer of the read counting more | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
 | a page answered from a `page.Start` at or past the `totalSize` it advertises | no error, no row | the walk asked for a window the listing has no row in, so it read that window out; a caller resuming at the offset it stopped at gets this answer |
 | an envelope listing no row under no `totalSize` later in the same walk | `*IncompleteReadError` with `Stop` `StopBelowTotal` | an answer counting nothing contradicts an earlier answer of the walk that counted rows it never delivered, and both walks give that answer the same stop |
-| an `UpdatedSince` answer whose bound second holds more rows than `WithMaxTieRows` allows | `*TieOverflowError` with `Bound`, `Rows`, `Limit` and `Cause` nil | the incremental walk cannot step into that second by offset without risking a skipped row, so it stops there |
-| an `UpdatedSince` answer over the read cap, after rows were already read at the bound | `*TieOverflowError` carrying that refusal as `Cause`, which `errors.As` still matches as `*ResponseTooLargeError` | the request grew by the rows read at that second, so what the answer outgrew is the second, not the listing |
 
 Steps:
 
@@ -51,19 +49,21 @@ Steps:
   and the request string changed, which matters to a recorded fixture or a proxy rule that matches
   one exactly.
 - `SectionItems`, `SectionItemsPage` and `WalkSectionItems` now send `X-Plex-Container-Start`,
-  `X-Plex-Container-Size` and `sort=updatedAt:asc,id:asc`, which is the only order measured on that
-  route and what makes an offset a window of anything. **So a section now comes back in that order
-  rather than in the server's default one**, which a caller relying on the old order has to sort for
-  itself.
-- That sort goes out for every section kind and is measured on a video section only. An unknown sort
-  field answers 500 on that route rather than being ignored, so a caller walking a music, photo or
-  home-video section should expect a 500 `*StatusError` on the first pass after this upgrade and
-  report it, and the capture that settles it is owed in `testdata/README.md`.
-- The sort's primary key is the field Plex moves on a scan, a file upgrade or a metadata edit, so an
-  item added, removed **or updated** mid-read can be skipped or read twice: reconcile by reading the
-  section out again and resuming from the largest `updatedAt` that read returned.
-- **`RecentlyAdded` is the one listing read that reports no completeness, and it does not page.** It
-  reads its window in one capped answer, as it did before this release, and its godoc says so.
+  `X-Plex-Container-Size` and `includeGuids=1`. **They send no sort**, as every released version has
+  not, so a section still comes back in the server's default order.
+- Offset paging wants a fixed order, and no sort goes out until one is measured for it. The only
+  order measured on this route was measured on a video section, these reads cover every section
+  kind, and an unknown sort field answers 500 there rather than being ignored, so a sort would risk
+  a new failure on an artist, photo or home-video section. Both captures that would settle it are
+  recorded as owed in `testdata/README.md`.
+- Until then, an item added, removed **or updated** mid-read can be skipped or read twice in an
+  unmeasured order, and a read can report complete when it did: that risk is the one every released
+  version carries, and `StopNoProgress` catches only the case where the server repeats a page.
+  Reconcile by reading the section out again and comparing.
+- **`RecentlyAdded` and `History` are the two listing reads that report no completeness, and
+  neither pages.** Each reads its window in one capped answer, as it did before this release, so a
+  short answer cannot be told from a whole one; read history with `WalkHistory` where that matters.
+  Both godocs say so.
 - Offset paging needs an order whose windows compose, and the only order measured on that route is
   the `addedAt:desc` sort the capture was taken with, at a single offset; a sort field that route
   does not know answers 500, so sending an unmeasured one risks breaking the call. A short answer
@@ -72,19 +72,13 @@ Steps:
   exists, this call becomes a walk like the others.
 - `WithMaxListRows` is new, defaulting to `DefaultMaxListRows`: the rows one paged listing read may
   hold, counted from its own `page.Start` so a resumed window is judged by its own rows.
-  Every paged read and `UpdatedSince` end on `StopRowLimit` rather than reading out a count above
-  it, unless one answer already delivered the listing whole.
+  Every paged read ends on `StopRowLimit` rather than reading out a count above it, unless one
+  answer already delivered the listing whole.
   Raise it for a library genuinely larger than the default; its derivation is in its own
   documentation.
-- `UpdatedSince` can now end on `*TieOverflowError`. Handle it by reading the section out with
-  `WalkSectionItems` and reconciling, then resuming incremental polling from the largest
-  `updatedAt` that read returned; `WithMaxTieRows` raises the limit for a library whose ordinary
-  editing stamps more rows into one second than the default allows. `DefaultMaxTieRows` is 5000,
-  derived in its own documentation. A second holding exactly the limit is read out rather than
-  refused: the walk ends only where a second holds more rows than the limit.
-- Every section listing read now sends `includeGuids=1`, so the rows from `SectionItems`,
-  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince` ask for their external
-  `Guid` array. A test or proxy rule that pins those request strings has to be updated; nothing in
+- The paged section reads and `RecentlyAdded` now send `includeGuids=1`, so the rows from
+  `SectionItems`, `SectionItemsPage`, `WalkSectionItems` and `RecentlyAdded` ask for their external
+  `Guid` array; `UpdatedSince` is untouched by this release and asks the plain listing. A test or proxy rule that pins those request strings has to be updated; nothing in
   the decoded rows was removed. It is the same request count as before.
 - What a listing row does with that parameter is not measured: the capture set predates it and the
   measurement is owed in `testdata/README.md`, so read a blank `Guid` array on a listing row as
@@ -92,23 +86,24 @@ Steps:
   empty array is measured to mean exactly that. A caller passing `SectionItemsPath` to
   `FetchMetadataList` itself, the escape hatch `README.md` documents, is asking the plain listing
   and gets rows without that array.
-- `UpdatedSince` and the section reads now send `sort=updatedAt:asc,id:asc`, measured honoured, so a
-  resumed walk reads a tied second in the same order. `WalkHistory` cannot: that route answers 400
-  to a comma-bearing sort, so it keeps one key and has no order inside a tied `viewedAt` second. The
-  two walks have different shapes for that reason, which `docs/walks.md` states.
+- The two walks send different queries, and the route is why: `/status/sessions/history/all` answers
+  400 to any comma-bearing sort, measured, so `WalkHistory` sends `sort=viewedAt:asc` alone, while a
+  section page sends no sort at all. Neither read can order a tied second, so neither nil end
+  identifies the rows it counted, which `docs/walks.md` states for both.
 - What the history route's single sort key costs a caller: a `WalkHistory` nil end counts rows
   rather than identifying them, so a `viewedAt` second split across two pages can hand one row over
-  twice and leave another unread with no error at all. Where that matters, narrow `sinceUnix` until
-  one answer covers the window, and reconcile the rows by `HistoryKey`. A section walk has no such
-  gap inside a second.
+  twice and leave another unread with no error at all, unless the repeat fills a whole page, which
+  ends the walk on `StopNoProgress`. Where that matters, narrow `sinceUnix` until one answer covers
+  the window, and reconcile the rows by `HistoryKey`.
 - `WalkHistory` recognises a repeated page by each row's `historyKey`, and by the view a row names
   (`ratingKey`, `viewedAt` and `accountID` together) where the route sends none: whether its rows
   carry a `historyKey` is unmeasured, and that capture is owed in `testdata/README.md`. A proxy or a
   fixture that strips both identities from a history row now gets a plain error, where before it got
   a walk with the repeated-page stop silently off.
-- `UpdatedSince` is the one listing read that still refuses a server advertising no `totalSize` at
-  all: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer
-  listing rows under no count ends it on `StopNoTotal`. Read such a server's sections with
+- `UpdatedSince` reports no completeness and is unchanged by this release. It is still the one
+  listing read that refuses a server advertising no `totalSize` at all: the bound it stops an endless
+  listing at is the first answer's count plus `size`, so an answer listing rows under no count ends
+  it with a plain error naming the wrong `totalSize`. Read such a server's sections with
   `WalkSectionItems` or `SectionItems`, which page on instead.
 - Nothing about identity pinning moves into the library. `plex-language-sync`, `plex-exporter` and
   `tautulli-remap` keep checking `Identity`'s `machineIdentifier` themselves, because no listing or
@@ -116,9 +111,10 @@ Steps:
   release moves is the completeness signal and nothing else: a complete walk is evidence about what
   that listing answer held, never proof that an item is absent, and absence stays your conclusion
   from a complete walk plus a pinned server.
-- Still changing in a later dev tag: `DefaultMaxTieRows`' value, which rests on one measured
-  section, and how a crowded second is read, which stays offset-free until a capture shows a safe
-  way to page inside one.
+- Still changing in a later dev tag: whether a section page sends a sort, which waits on the two
+  owed captures; `WalkHistory`'s counted ends, which wait on what that route's `totalSize` counts
+  under a filter; and how a history row is identified, which waits on whether its rows carry a
+  `historyKey`. All four are recorded in `testdata/README.md`.
 
 ## v3.0.0 to v3.1.0
 
