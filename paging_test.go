@@ -585,28 +585,58 @@ func TestWalkSectionItemsAdvertisedTotalPastTheRowCap(t *testing.T) {
 	}
 }
 
-// A server that ignores paging and answers the listing whole is held to the
-// row cap too, so the cap bounds what one read holds whatever shape the rows
-// arrive in.
-func TestWalkSectionItemsWholeListingPastTheRowCap(t *testing.T) {
-	c, ps := newPageServer(t, func(Page) pageReply {
-		return pageReply{keys: window(Page{Size: 50}, 50), total: 50}
-	}, WithMaxListRows(10))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
-	if len(keys) != 50 || len(errs) != 1 {
-		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the answer's rows and one error", len(keys), errs)
-	}
-	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-	if !ok {
-		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-	}
-	if iw.Stop != StopRowLimit || iw.Total != 50 || iw.Read != 50 || iw.Limit != 10 {
-		t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 50, 50 and 10",
-			iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
-	}
-	if n := len(ps.recorded()); n != 1 {
-		t.Errorf("requests = %d, want 1", n)
-	}
+// A server that ignores paging and answers the listing whole has nothing left
+// to accumulate, so the row cap does not judge it: a read that delivered every
+// advertised row ends clean however far that count sits above the cap.
+func TestWalkSectionItemsWholeListingPastTheRowCapEndsClean(t *testing.T) {
+	t.Run("server ignored the page size", func(t *testing.T) {
+		c, ps := newPageServer(t, func(Page) pageReply {
+			return pageReply{keys: window(Page{Size: 50}, 50), total: 50}
+		}, WithMaxListRows(10))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		if len(keys) != 50 || len(errs) != 0 {
+			t.Fatalf("WalkSectionItems = %d keys, errors %v, want all 50 rows and no error", len(keys), errs)
+		}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
+	t.Run("window wider than the listing", func(t *testing.T) {
+		c, ps := newPageServer(t, listing(51), WithMaxListRows(50))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 60}, nil))
+		if len(keys) != 51 || len(errs) != 0 {
+			t.Fatalf("WalkSectionItems = %d keys, errors %v, want all 51 rows and no error", len(keys), errs)
+		}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
+}
+
+// The row cap bounds the rows a read owes from its own offset, not the listing
+// it was cut from, so a resumed window inside the cap is read out whether one
+// answer or two cover it.
+func TestWalkSectionItemsResumedWindowUnderTheRowCap(t *testing.T) {
+	t.Run("one answer covers the window", func(t *testing.T) {
+		c, ps := newPageServer(t, listing(100), WithMaxListRows(10))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 90, Size: 10}, nil))
+		if len(keys) != 10 || len(errs) != 0 {
+			t.Fatalf("WalkSectionItems = %d keys, errors %v, want the ten rows at or past 90 and no error", len(keys), errs)
+		}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
+	t.Run("two answers cover the window", func(t *testing.T) {
+		c, ps := newPageServer(t, listing(100), WithMaxListRows(10))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 90, Size: 5}, nil))
+		if got := strings.Join(keys, ","); got != "90,91,92,93,94,95,96,97,98,99" || len(errs) != 0 {
+			t.Fatalf("WalkSectionItems = keys %s, errors %v, want the ten rows at or past 90 and no error", got, errs)
+		}
+		if n := len(ps.recorded()); n != 2 {
+			t.Errorf("requests = %d, want 2 (the window fits the cap, so the second page is asked for)", n)
+		}
+	})
 }
 
 // A totalless listing with no end to it stops at the row cap, reported as the
@@ -1280,26 +1310,40 @@ func TestWalkSectionItemsTotallessRowsAfterATotal(t *testing.T) {
 	}
 }
 
-// One answer that finishes the listing is the shape that hands a caller a
-// whole section, so the row cap holds there too: a read is bounded by the cap
-// whatever shape the rows arrive in.
-func TestSectionItemsOneAnswerPastTheRowCap(t *testing.T) {
-	c, ps := newPageServer(t, listing(50), WithMaxListRows(10))
-	items, err := c.SectionItems(t.Context(), "2")
-	if items != nil {
-		t.Errorf("SectionItems = %d rows with an error, want none", len(items))
-	}
-	iw, ok := errors.AsType[*IncompleteReadError](err)
-	if !ok {
-		t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
-	}
-	if iw.Stop != StopRowLimit || iw.Total != 50 || iw.Read != 50 || iw.Limit != 10 {
-		t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 50, 50 and 10",
-			iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
-	}
-	if n := len(ps.recorded()); n != 1 {
-		t.Errorf("requests = %d, want 1", n)
-	}
+// One answer that finishes the listing leaves nothing to accumulate, so the
+// row cap does not judge it; a listing that needs a second answer is held to
+// the cap before that answer is asked for.
+func TestSectionItemsAgainstTheRowCap(t *testing.T) {
+	t.Run("one answer finishes the listing", func(t *testing.T) {
+		c, ps := newPageServer(t, listing(50), WithMaxListRows(10))
+		items, err := c.SectionItems(t.Context(), "2")
+		if err != nil || len(items) != 50 {
+			t.Fatalf("SectionItems = %d rows, err %v, want all 50 rows and no error", len(items), err)
+		}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
+	t.Run("the listing needs a second answer", func(t *testing.T) {
+		c, ps := newPageServer(t, func(p Page) pageReply {
+			return pageReply{keys: window(Page{Start: p.Start, Size: 20}, 50), total: 50}
+		}, WithMaxListRows(10))
+		items, err := c.SectionItems(t.Context(), "2")
+		if items != nil {
+			t.Errorf("SectionItems = %d rows with an error, want none", len(items))
+		}
+		iw, ok := errors.AsType[*IncompleteReadError](err)
+		if !ok {
+			t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
+		}
+		if iw.Stop != StopRowLimit || iw.Total != 50 || iw.Read != 20 || iw.Limit != 10 {
+			t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 50, 20 and 10",
+				iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
+		}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1 (the cap ends the read before the next window)", n)
+		}
+	})
 }
 
 // StopNoTotal reaches a one-answer read, which has no earlier answer, and a
@@ -1382,6 +1426,17 @@ func TestStopRowLimitMessageSaysWhetherTheRowsArrived(t *testing.T) {
 				t.Errorf("Error() = %q, want it not to say %q", msg, tt.absent)
 			}
 		})
+	}
+}
+
+// An IncompleteReadError a consumer built itself carries no stop, and its
+// message then renders the counts in the order the fields name them: rows got
+// through, then rows expected.
+func TestIncompleteReadErrorWithNoStopRendersBothCounts(t *testing.T) {
+	err := &IncompleteReadError{Method: http.MethodGet, Path: "/library/sections/2/all", Read: 7, Total: 9}
+	want := "plex GET /library/sections/2/all: the read stopped after 7 rows of 9"
+	if got := err.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
 

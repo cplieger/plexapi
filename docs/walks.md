@@ -22,7 +22,7 @@ Two answers that a page alone cannot tell apart end a walk with `*IncompleteRead
 | --- | --- | --- |
 | `StopNoTotal` | carried rows under no `totalSize`, so none of them can be placed in a listing: nothing says whether they are the whole of it | the highest count an earlier answer gave, 0 when none did |
 | `StopBelowTotal` | listed no row while a `totalSize` the walk had seen, that answer's own or an earlier one's, advertised more rows than the walk had yielded. A walk starting at or past that count is not this stop: it ends complete with no row | that advertised number |
-| `StopRowLimit` | advertised, or kept delivering, more rows than the row cap in force (`WithMaxListRows`) lets one read hold | the count the answers advertised, 0 when none did; `Limit` holds the cap |
+| `StopRowLimit` | advertised, or kept delivering, more rows than the row cap in force (`WithMaxListRows`) lets the read go on accumulating, with a further request still to go out | the count the answers advertised, 0 when none did; `Limit` holds the cap |
 | `StopNoProgress` | repeated the rows the answer before it delivered, so the server is answering every offset with the same window and paging cannot reach the rest. That page's rows are yielded a second time before the stop, and `Read` counts them | as above |
 
 `Read` is the rows the read got through before it stopped. A one-shot read (`SectionItemsPage`, `CountSectionItems`) reads no page, so it reports 0, and `SectionItems` discards the rows it counts there rather than handing back half a listing. Match the `Stop` field rather than the numbers:
@@ -79,7 +79,9 @@ A short answer there therefore cannot be told from a whole one. Read the section
 
 ## When a read is asked to hold too many rows
 
-A read that pages a listing stops at `WithMaxListRows` rows (default `DefaultMaxListRows`), counting the rows it reads and the count its answers advertise. `SectionItems`, `WalkSectionItems`, `WalkHistory` and `UpdatedSince` are those reads. `SectionItemsPage` and `RecentlyAdded` read one answer bounded by the caller's own window and `WithMaxListBodyBytes` instead.
+A read that pages a listing stops at `WithMaxListRows` rows (default `DefaultMaxListRows`), counting the rows it reads and the count its answers advertise for the rows at or past its own offset. A read resumed deep into a listing is judged by that window rather than by the listing it was cut from, so a window inside the cap is read out whatever the whole listing counts. `SectionItems`, `WalkSectionItems`, `WalkHistory` and `UpdatedSince` are those reads. `SectionItemsPage` and `RecentlyAdded` read one answer bounded by the caller's own window and `WithMaxListBodyBytes` instead.
+
+The cap bounds what a read may go on accumulating, so an answer that delivered every row the listing advertised is never weighed against it. A listing that arrives whole in one answer is handed over complete however far its count sits above the cap, because there is nothing left for a further request to add.
 
 The cap is where a read stops rather than a bound on the rows already in hand. An offset read still under the cap asks for the next window, so it hands over the cap plus that answer's rows and yields the answer that reached the cap. Where an advertised count alone passed the cap, such a read ends with `Read` below the cap, having yielded the rows that answer did carry.
 
@@ -132,7 +134,7 @@ It also ends with an error once it has returned `size` items more than the first
 A walk that ends with no error read what the server listed. That is not proof that an item is absent, and the library never reports it as one:
 
 - No listing answer carries the server's identity. A base URL pointing at another Plex server walks that server's section, completely and with no error.
-- A section whose storage is unmounted lists zero rows with a 200, and an envelope listing nothing is a complete walk of nothing.
+- A section whose storage is unmounted lists zero rows with a 200, and an envelope listing no row while counting none is a complete walk of nothing.
 - Nothing in an answer distinguishes an item deleted from an item the server cannot see right now.
 
 So absence stays the caller's conclusion, from a complete walk plus a pinned server. Pin it with `Identity`'s `machineIdentifier` before acting on what a walk did not list, and read a section that walks empty, or far shorter than before, as a fault to investigate rather than as items that went away.

@@ -142,7 +142,7 @@ A GUID search (`ItemsByGUID`, `ShowForEpisodeGUID`) is not a by-key read: it ret
 
 A credential fault is not one of those answers. Plex answers the existence question first: a key the server holds answers 401 without a usable token, and a key it does not hold answers 404 whatever token you send, including none. The recordings pin both.
 
-A walk is the strongest absence evidence the API offers, and it is still not proof. `WalkSectionItems` reports what the section listed, and cannot tell you which server answered or whether the section was mounted. No listing answer carries the server's identity, so another Plex server behind a wrong base URL walks its own section, a section whose storage is unmounted lists zero rows with a 200, and an envelope listing nothing ends the walk with no error.
+A walk is the strongest absence evidence the API offers, and it is still not proof. `WalkSectionItems` reports what the section listed, and cannot tell you which server answered or whether the section was mounted. No listing answer carries the server's identity, so another Plex server behind a wrong base URL walks its own section, a section whose storage is unmounted lists zero rows with a 200, and an envelope listing no row while counting none ends the walk with no error.
 
 What a walk does tell you is whether it read the window it asked for out: an end with no error read every row at or past its `page.Start` that its answers advertised, and any error, `*IncompleteReadError` included, ends it incomplete. `WalkHistory` carries one limit on that: its route takes no second sort key, so a tied `viewedAt` second split across two pages can repeat a row and leave another unread with no error ([Walking a large listing](walks.md#did-the-walk-read-everything)).
 

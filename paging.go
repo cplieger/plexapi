@@ -13,9 +13,9 @@ import (
 // listedPage is one answered page of a walk: its rows, the row count its
 // envelope advertised (nil when it carried no totalSize) and the route the
 // request went to, which names the answer in an *IncompleteReadError. A
-// failed fetch sets no route, so an error reported for one renders the route
-// an answered page set; requestRoute strips the query, so every request of
-// one walk carries the same route either way.
+// failed fetch sets no route, so the incremental walk's tie error renders the
+// route an answered page set; requestRoute strips the query, so every request
+// of one walk carries the same route either way.
 type listedPage[T any] struct {
 	route string
 	total *int64
@@ -45,7 +45,7 @@ func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 			yield(zero, err)
 			return
 		}
-		p := pager{next: w.page, wait: w.wait, rowCap: w.rowCap}
+		p := pager{next: w.page, wait: w.wait, start: int64(w.page.Start), rowCap: w.rowCap}
 		for walkPage(ctx, &p, w, yield) {
 		}
 	}
@@ -60,9 +60,7 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 		}
 	}
 	got, err := w.fetch(ctx, p.next)
-	if got.route != "" {
-		p.route = got.route
-	}
+	p.route = got.route
 	if err == nil {
 		err = p.checkAnswer(len(got.rows), got.total)
 	}
@@ -111,8 +109,11 @@ type pager struct {
 	// against it, so no later answer, counting fewer rows or none, can end a
 	// walk complete below a count one of its own answers stated.
 	lastTotal int64
-	rowCap    int64
-	sawTotal  bool
+	// start is the origin page's offset, the rows before the read's own
+	// window, which capped subtracts from a count covering the whole listing.
+	start    int64
+	rowCap   int64
+	sawTotal bool
 }
 
 // checkAnswer refuses an answer whose own numbers contradict the listing it
@@ -195,7 +196,9 @@ func (p *pager) advanceUncounted(n int) (bool, error) {
 
 // advanceCounted ends the walk after an answer advertising total rows, against
 // the highest count the walk has seen and the growth bound the first counted
-// answer set.
+// answer set. An answer that reached that count has nothing left to
+// accumulate, so the row cap does not judge it; capped holds every arm from
+// which a further request goes out.
 func (p *pager) advanceCounted(n int, total int64) (bool, error) {
 	p.lastTotal, p.sawTotal = max(p.lastTotal, total), true
 	end := p.next.Start + n
@@ -204,9 +207,6 @@ func (p *pager) advanceCounted(n int, total int64) (bool, error) {
 			return true, fmt.Errorf("plexapi: server ignored paging and sent rows %d to %d of %d", p.next.Start, end, p.lastTotal)
 		}
 		p.step(n)
-		if _, err := p.capped(); err != nil {
-			return true, err
-		}
 		return true, nil
 	}
 	if p.maxRows == 0 {
@@ -215,8 +215,7 @@ func (p *pager) advanceCounted(n int, total int64) (bool, error) {
 	p.step(n)
 	switch {
 	case int64(end) >= p.lastTotal:
-		_, err := p.capped()
-		return true, err
+		return true, nil
 	case n == 0:
 		return true, p.incomplete(StopBelowTotal, p.read)
 	case p.read >= p.maxRows:
@@ -226,13 +225,15 @@ func (p *pager) advanceCounted(n int, total int64) (bool, error) {
 }
 
 // capped ends a read that has held, or has been told to expect, more rows than
-// the row cap allows. A read still under the cap asks for the next window, so
-// the bound held is the cap plus one answer's rows, and the answer that
-// reached it is yielded first; what bounds one answer is the read cap its path
-// carries. It is the backstop under which a totalless server ignoring the
-// offset cannot page for ever.
+// the row cap allows it to go on accumulating. The count it weighs is the rows
+// at or past the origin offset, the advertised count less start, so a resumed
+// window is judged by its own rows. A read still under the cap asks for the
+// next window, so the bound held is the cap plus one answer's rows, and the
+// answer that reached it is yielded first; what bounds one answer is the read
+// cap its path carries. It is the backstop under which a totalless server
+// ignoring the offset cannot page for ever.
 func (p *pager) capped() (bool, error) {
-	if p.read <= p.rowCap && p.lastTotal <= p.rowCap {
+	if p.read <= p.rowCap && p.lastTotal-p.start <= p.rowCap {
 		return false, nil
 	}
 	err := p.incomplete(StopRowLimit, p.read)

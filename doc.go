@@ -53,16 +53,24 @@
 // than one show, and a [ResponseTooLargeError] an answer over the read cap
 // its call decodes under.
 //
+// An [IncompleteReadError] ends a listing read that did not deliver the rows
+// its own answers accounted for, its Stop naming which answer ended the read,
+// and [IsIncompleteRead] reports it. A [TieOverflowError] ends a
+// [Client.UpdatedSince] walk at an updatedAt second holding more rows than the
+// tie limit allows.
+//
 // No error reports absence, because no Plex answer marks it: a missing item, an
 // unserved route and a refresh of a missing key come back as the same 404 with
 // the same body, naming no server. Decide that a key is gone from a complete
-// listing walk ([Client.WalkSectionItems]), never from one answer.
+// listing walk ([Client.WalkSectionItems]) against the server pinned with
+// [Client.Identity]'s MachineIdentifier, never from one answer.
 //
 // A walk reports what a section listed, and cannot say which server answered
 // or whether the section was mounted: no listing answer carries the server's
 // identity, so another Plex server behind a wrong base URL walks its own
 // section, and a section whose storage is unmounted lists zero rows with a 200,
-// ending the walk with no error, whatever its totalSize says. Pin the server
+// which ends the walk with no error where its envelope counts none either and
+// on [IncompleteReadError] where that envelope counts more. Pin the server
 // with [Client.Identity]'s MachineIdentifier, and read a section that walks
 // empty, or far shorter than before, as a fault to investigate rather than as
 // items that went away.

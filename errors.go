@@ -222,14 +222,14 @@ const (
 	// arrived. A read starting at or past that count is not this stop: it
 	// ends complete with no row, there being none at or past its offset.
 	StopBelowTotal
-	// StopRowLimit is a read whose answers advertised, or kept delivering,
-	// more rows than the row cap in force ([WithMaxListRows]) lets one read
-	// hold. An offset read yields the answer that reached the cap, so Read
-	// runs to the cap plus that answer's rows, and stays below the cap where
-	// a count alone passed it. [Client.UpdatedSince] weighs an advertised
-	// count before yielding, reporting the rows yielded before that answer,
-	// and ends as an offset read does once its own yielded rows pass the cap.
-	// No origin's count sets the budget, and a path's read cap bounds one answer.
+	// StopRowLimit is a read asked to hold more rows than the row cap in force
+	// ([WithMaxListRows]) allows: its own rows, or the count its answers
+	// advertised for the rows at or past its offset, passed the cap with a
+	// further request still to go out. An answer that completed the listing is
+	// not weighed, having nothing left to accumulate, and no origin's count
+	// sets a caller's budget. An offset read yields the answer that reached the
+	// cap; [Client.UpdatedSince] weighs an advertised count before yielding and
+	// ends as an offset read does once its own yielded rows pass the cap.
 	StopRowLimit
 	// StopNoProgress is a page repeating the rows the page before it
 	// delivered: the server is answering every offset with the same window,

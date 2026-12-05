@@ -434,12 +434,16 @@ func TestBodyCapOptions(t *testing.T) {
 		}
 	})
 	t.Run("non-positive values ignored", func(t *testing.T) {
-		c, err := New(srv.URL, "tok", WithMaxBodyBytes(0), WithMaxListBodyBytes(-5))
+		c, err := New(srv.URL, "tok", WithMaxBodyBytes(0), WithMaxListBodyBytes(-5),
+			WithMaxTieRows(0), WithMaxListRows(-5))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if c.maxBody != DefaultMaxBodyBytes || c.maxListBody != DefaultMaxListBodyBytes {
 			t.Errorf("caps = (%d,%d), want defaults", c.maxBody, c.maxListBody)
+		}
+		if c.maxTieRows != DefaultMaxTieRows || c.maxListRows != DefaultMaxListRows {
+			t.Errorf("row limits = (%d,%d), want defaults", c.maxTieRows, c.maxListRows)
 		}
 	})
 	t.Run("ForToken inherits caps and logger", func(t *testing.T) {

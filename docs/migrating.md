@@ -19,7 +19,8 @@ What changed in the answers you get:
 | an answer carrying rows under no `totalSize` | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | nothing places those rows in a listing, so they are not a page of one |
 | a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back with no row | nothing counts rows there, so the end has to be the server's own; an answer shorter than the window is a capped page, not the end, and it is read on from |
 | any listing, answering every offset with the same rows, counted or not | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever |
-| any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the read stops at the cap instead of reading an origin's count out, so an origin advertising millions of rows does not decide how much one read holds; the bound it holds is the cap plus one answer's rows, because a read still under the cap asks for the next window |
+| any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows, with a further request still to go out | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the read stops at the cap instead of reading an origin's count out, so an origin advertising millions of rows does not decide how much one read holds; the bound it holds is the cap plus one answer's rows, because a read still under the cap asks for the next window |
+| a listing one answer delivers whole, counting more rows than `WithMaxListRows` allows | no error: every row it advertised | the cap bounds what a read may go on accumulating, and an answer that reached its listing's count has nothing left to add, so what bounds it is the read cap its path carries |
 | an answer whose `totalSize` is below the rows it delivered, a negative one included | a plain error naming the wrong `totalSize`, and none of its rows | the server contradicted itself: a wire fault, not an incomplete read, and both walks now give that answer the same verdict |
 | the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 with no earlier answer of the read counting more | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
@@ -69,8 +70,9 @@ Steps:
   app-side where that matters. The measurement is owed and recorded in `testdata/README.md`; when it
   exists, this call becomes a walk like the others.
 - `WithMaxListRows` is new, defaulting to `DefaultMaxListRows`: the rows one paged listing read may
-  hold.
-  Every paged read and `UpdatedSince` end on `StopRowLimit` rather than reading out a count above it.
+  hold, counted from its own `page.Start` so a resumed window is judged by its own rows.
+  Every paged read and `UpdatedSince` end on `StopRowLimit` rather than reading out a count above
+  it, unless one answer already delivered the listing whole.
   Raise it for a library genuinely larger than the default; its derivation is in its own
   documentation.
 - `UpdatedSince` can now end on `*TieOverflowError`. Handle it by reading the section out with
@@ -140,7 +142,8 @@ Steps:
   listing walk with `WalkSectionItems` against the server `Identity` pinned. The walk is evidence,
   not proof: it reports what the section listed, and no listing answer carries the server's
   identity, so another Plex server behind a wrong base URL walks its own section, and a section
-  whose storage is unmounted lists zero rows with a 200 and ends the walk with no error.
+  whose storage is unmounted lists zero rows with a 200, which ends the walk with no error where
+  its envelope counts none either.
 - `Sections`, where such a walk starts, answers the same way for a real empty library: a 200 whose
   envelope lists no `Directory` row is zero sections with a nil error.
 - An answer carrying no `MediaContainer` envelope at all, which an empty body, `null` and `{}` are,
