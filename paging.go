@@ -3,6 +3,7 @@ package plexapi
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"iter"
 	"math"
@@ -34,14 +35,23 @@ type listedRow[T any] struct {
 	id  rowID
 }
 
+// envelope is what an answer's own container says about the window it holds:
+// the rows it counts and the offset it answered from, each nil where the
+// container carried neither totalSize nor offset. A nil offset is an answer
+// that did not say which window it holds, never agreement with the one asked
+// for.
+type envelope struct {
+	total  *int64
+	offset *int64
+}
+
 // listedPage is one answered page of a walk: its rows with their identities,
-// the row count its envelope advertised (nil when it carried no totalSize)
-// and the route the request went to, which names the answer in an
-// *IncompleteReadError. requestRoute strips the query, so every request of
-// one walk carries the same route.
+// what its envelope said about them and the route the request went to, which
+// names the answer in an *IncompleteReadError. requestRoute strips the query,
+// so every request of one walk carries the same route.
 type listedPage[T any] struct {
 	route string
-	total *int64
+	env   envelope
 	rows  []listedRow[T]
 }
 
@@ -96,7 +106,7 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 	p.route = got.route
 	ids := identities(got.rows)
 	if err == nil {
-		err = p.checkAnswer(ids, got.total)
+		err = p.checkAnswer(ids, got.env)
 	}
 	if err != nil {
 		yield(zero, err)
@@ -107,7 +117,7 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 			return false
 		}
 	}
-	done, err := p.advance(got.total, ids)
+	done, err := p.advance(got.env.total, ids)
 	if err != nil {
 		yield(zero, err)
 	}
@@ -158,7 +168,7 @@ type pager struct {
 // checkAnswer refuses an answer whose own numbers contradict the listing it
 // says it is part of, before any of its rows is yielded, and on a route where
 // every row carries an identifying field, one that left a row unnamed.
-func (p *pager) checkAnswer(ids []rowID, total *int64) error {
+func (p *pager) checkAnswer(ids []rowID, env envelope) error {
 	if p.unnamedIsFault {
 		if i := slices.Index(ids, rowID{}); i >= 0 {
 			// The offset saturates as advance's own overflow guard does: a
@@ -170,14 +180,31 @@ func (p *pager) checkAnswer(ids []rowID, total *int64) error {
 			return fmt.Errorf("plexapi: server sent a row with no identity at offset %d", at)
 		}
 	}
-	if total == nil {
+	n := len(ids)
+	if err := wrongWindow(n, p.next, env.offset); err != nil {
+		return err
+	}
+	if env.total == nil {
 		return nil
 	}
-	n := len(ids)
-	if int64(n) > *total {
-		return rowsPastTotal(n, *total)
+	if int64(n) > *env.total {
+		return rowsPastTotal(n, *env.total)
 	}
-	return p.offsetIgnored(n, *total)
+	return p.offsetIgnored(n, *env.total)
+}
+
+// wrongWindow refuses an answer whose envelope names an offset other than the
+// one asked for: the section listing route echoes the offset it answered from
+// (testdata/README.md), so a server dropping X-Plex-Container-Start says so in
+// its own numbers rather than only where its rows end past the count. An
+// answer carrying no offset said nothing about its window, which is not
+// agreement, and one listing no row places nothing wherever it came from.
+func wrongWindow(n int, asked Page, offset *int64) error {
+	if offset == nil || n == 0 || *offset == int64(asked.Start) {
+		return nil
+	}
+	return fmt.Errorf("plexapi: server answered %d rows from offset %d, not the offset %d asked for",
+		n, *offset, asked.Start)
 }
 
 // rowsPastTotal is the wire fault of an answer listing more rows than the
@@ -185,6 +212,13 @@ func (p *pager) checkAnswer(ids []rowID, total *int64) error {
 // contradict each other, so neither can place the rows.
 func rowsPastTotal(n int, total int64) error {
 	return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, total)
+}
+
+// oversizePage is the wire fault of an answer holding more rows than the
+// request asked for, which places none of them: stepping past its rows would
+// skip the rows it never sent.
+func oversizePage(n, asked int) error {
+	return fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, asked)
 }
 
 // offsetIgnored reports a page from a nonzero offset whose rows end past
@@ -217,10 +251,10 @@ func (p *pager) advance(total *int64, ids []rowID) (bool, error) {
 	// them: stepping past its rows would skip the rows it never sent, which
 	// the first page's own arms refuse below for the same reason.
 	if p.pages > 0 && n > p.next.Size {
-		return true, fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, p.next.Size)
+		return true, oversizePage(n, p.next.Size)
 	}
 	// The answering envelope's count is folded in here, before any end is
-	// judged, so a stop reports the count this answer gave.
+	// judged.
 	if total != nil {
 		p.lastTotal = max(p.lastTotal, *total)
 	}
@@ -258,6 +292,13 @@ func (p *pager) fold(ids []rowID) {
 // server's own stopping behaviour: a rowless answer is the listing's end and a
 // short answer is the server capping the window and not its end.
 func (p *pager) advanceUncounted(n int) (bool, error) {
+	// An answer carrying no count whose rows reach a count the read was given
+	// is the counted end it is, complete weighing the identities it handed
+	// over: nothing is left for the missing count to place.
+	if p.lastTotal > 0 && int64(p.next.Start+n) >= p.lastTotal {
+		p.step(n)
+		return true, p.complete()
+	}
 	if p.lastTotal > 0 {
 		// Such an answer places neither its own rows nor the rows an earlier
 		// answer counted and did not deliver.
@@ -268,7 +309,7 @@ func (p *pager) advanceUncounted(n int) (bool, error) {
 	}
 	switch {
 	case n > p.next.Size:
-		return true, fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, p.next.Size)
+		return true, oversizePage(n, p.next.Size)
 	case n == 0:
 		return true, nil
 	}
@@ -418,6 +459,23 @@ func (w *updatedWalk) want() int {
 	return len(w.seen) + w.req.size
 }
 
+// wedged says what an answer over the read cap means where the request window
+// is driven by the rows already read at the bound: asking for a smaller size
+// cannot shrink a window of those rows plus size, so the bound cannot move
+// past that updatedAt second until the body cap is raised. It wraps the cap's
+// own error, whose Limit a caller still reads.
+func (w *updatedWalk) wedged(err error) error {
+	if len(w.seen) == 0 {
+		return err
+	}
+	if _, ok := errors.AsType[*ResponseTooLargeError](err); !ok {
+		return err
+	}
+	return fmt.Errorf("plexapi: the %d rows updated at %d already read make every further request of this "+
+		"walk larger, so its bound cannot advance past that second until WithMaxListBodyBytes is raised: %w",
+		len(w.seen), w.bound, err)
+}
+
 func (w *updatedWalk) step(ctx context.Context, yield func(Item, error) bool) bool {
 	if w.req.wait != nil {
 		if err := w.req.wait(ctx); err != nil {
@@ -429,6 +487,8 @@ func (w *updatedWalk) step(ctx context.Context, yield func(Item, error) bool) bo
 	rows, total, err := w.req.fetch(ctx, w.bound, want)
 	if err == nil {
 		err = w.check(rows, want, total)
+	} else {
+		err = w.wedged(err)
 	}
 	if err != nil {
 		yield(Item{}, err)
@@ -454,7 +514,7 @@ func (w *updatedWalk) check(rows []Item, want int, total int64) error {
 	n := len(rows)
 	switch {
 	case n > want:
-		return fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, want)
+		return oversizePage(n, want)
 	case int64(n) > total:
 		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize missing or wrong)", n, total)
 	case n == 0 && total > 0:

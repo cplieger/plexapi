@@ -8,15 +8,21 @@ and behaves.
 A walk used to be able to end early and silently: a page of zero rows ended it with a nil error even
 when that same answer's `totalSize` said the listing held more. This release makes a walk report
 whether it read everything, so the rule is one sentence: **a walk that ends with no error read every
-row at or past `page.Start` that its own answers advertised, and any error ends it incomplete.**
-Match the new error, and keep reading none of them as absence.
+row at or past `page.Start` that its own answers advertised, as far as those answers named the window
+they held, and any error ends it incomplete.** Match the new error, and keep reading none of them as
+absence.
+
+`docs/walks.md` states the one measured gap in that clause: an answer naming no `offset` at all says
+nothing about which window it holds, and the capture that would close it is owed.
 
 What changed in the answers you get:
 
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
 | a page listing no row while a `totalSize` the walk has seen, that page's own or an earlier one's, advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
-| an answer carrying rows under no `totalSize` | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | nothing places those rows in a listing, so they are not a page of one |
+| an answer carrying rows under no `totalSize` while the offsets have not reached a count the read was given | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | nothing places those rows in a listing, so they are not a page of one |
+| an answer carrying rows under no `totalSize` whose rows reach a count an earlier answer of the read gave | no error: the rows | every row the read was told to expect came over, so the missing count leaves nothing outstanding |
+| an answer whose envelope names an `offset` other than the one asked for | a plain error naming both offsets, and none of its rows | the server answered another window than the request asked for, so its rows are not the window; `SectionItemsPage` refuses it the same way |
 | a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back with no row | nothing counts rows there, so the end has to be the server's own; an answer shorter than the window is a capped page, not the end, and it is read on from |
 | any listing answering every offset with the same rows, counted or not, where the read can tell those rows apart (every row of the page named, no identity on two of them) | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever. A page the read cannot tell apart is evidence of no repeat, so it ends on `StopUnidentified` below instead |
 | any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows, with a further request still to go out | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the read stops at the cap instead of reading an origin's count out, so an origin advertising millions of rows does not decide how much one read holds; the bound it holds is the cap plus one answer's rows, because a read still under the cap asks for the next window |
@@ -46,9 +52,10 @@ Steps:
   sites a caller has to remember.
 - Three consequences of that paging to check: a section bigger than `WithMaxListBodyBytes` now comes
   back whole instead of as `*ResponseTooLargeError`; the call holds the rows its answers advertise,
-  so a caller that wants a bounded footprint reads the section through `WalkSectionItems` instead;
-  and the request string changed, which matters to a recorded fixture or a proxy rule that matches
-  one exactly.
+  which at the 2.7 KB a listing row measures is about 540 MB of decoded rows for a listing at the
+  200,000-row `DefaultMaxListRows` cap, so a caller that wants a bounded footprint reads the section
+  through `WalkSectionItems` instead; and the request string changed, which matters to a recorded
+  fixture or a proxy rule that matches one exactly.
 - `SectionItems`, `SectionItemsPage` and `WalkSectionItems` now send `X-Plex-Container-Start`,
   `X-Plex-Container-Size` and `includeGuids=1`. **They send no sort**, as every released version has
   not, so a section still comes back in the server's default order.
@@ -109,12 +116,19 @@ Steps:
   rather than being cut short by a repeat that never happened. A row carrying neither identity is
   handed over the same way, and a `historyKey` past the 512 bytes `HistoryEntry.HistoryKey` carries
   still identifies its row.
-- `UpdatedSince` reports no completeness beyond the row cap, and nothing else about it changed
-  except the `includeGuids=1` above. It is still the one listing read that refuses a server
+- `UpdatedSince` reports no completeness beyond the row cap, and what else changed for it is the
+  `includeGuids=1` above and one error arm. It is still the one listing read that refuses a server
   advertising no `totalSize` at all: the bound it stops an endless
   listing at is the first answer's count plus `size`, so an answer listing rows under no count ends
   it with a plain error naming the wrong `totalSize`. Read such a server's sections with
   `WalkSectionItems` or `SectionItems`, which page on instead.
+- The new arm names a bound that cannot move. Each request asks for the rows of the current
+  `updatedAt` second already read plus `size`, so one second holding more rows than
+  `WithMaxListBodyBytes` can carry, about 15,500 at 2.7 KB a row, fails every attempt with
+  `*ResponseTooLargeError` whatever `size` the caller passes.
+- That error is now wrapped with what it means and names the body cap as the bound to raise,
+  because its plain meaning, ask for less, cannot work there. Raise `WithMaxListBodyBytes` or
+  rebuild the section with `WalkSectionItems`.
 - Nothing about identity pinning moves into the library. `plex-language-sync`, `plex-exporter` and
   `tautulli-remap` keep checking `Identity`'s `machineIdentifier` themselves, because no listing or
   by-key answer names the server that answered it, so plexapi cannot do it for them. What this
@@ -123,8 +137,10 @@ Steps:
   from a complete walk plus a pinned server.
 - Still changing in a later dev tag: whether a section page sends a sort, which waits on the two
   owed captures; `WalkHistory`'s counted ends, which wait on what that route's `totalSize` counts
-  under a filter; and how a history row is identified, which waits on whether its rows carry a
-  `historyKey`. All four are recorded in `testdata/README.md`.
+  under a filter; how a history row is identified, which waits on whether its rows carry a
+  `historyKey`; and whether an answer naming no `offset` can be told from one that honoured the
+  start it was asked for, which waits on the `offset` a nonzero start answers with. All five are
+  recorded in `testdata/README.md`.
 
 ## v3.0.0 to v3.1.0
 

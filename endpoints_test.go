@@ -1680,3 +1680,47 @@ func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
 		}
 	})
 }
+
+// One updatedAt second whose rows outgrow the list body cap wedges the bound:
+// every further request asks for the rows already read at that second plus
+// size, so no size the caller passes shrinks it. The walk says that over the
+// cap's own error, whose remedy read alone, ask for less, cannot work here.
+func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
+	wide := strings.Repeat("7", 300)
+	wedged := "plexapi: the 1 rows updated at 1000 already read make every further request of this walk larger, " +
+		"so its bound cannot advance past that second until WithMaxListBodyBytes is raised: "
+
+	t.Run("a bound the rows already read cannot move", func(t *testing.T) {
+		s := &updatedServer{rows: tiedRows(1000, wide+"1", wide+"2", wide+"3")}
+		c := newUpdatedServer(t, s, WithMaxListBodyBytes(420))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		if len(keys) != 1 || len(errs) != 1 {
+			t.Fatalf("UpdatedSince = %d keys, errors %v, want 1 key and one error", len(keys), errs)
+		}
+		if got := errs[0].Error(); !strings.HasPrefix(got, wedged) {
+			t.Errorf("error = %q, want it to begin %q", got, wedged)
+		}
+		tle, ok := errors.AsType[*ResponseTooLargeError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want the read cap's own error wrapped", errs[0], errs[0])
+		}
+		if tle.Limit != 420 {
+			t.Errorf("Limit = %d, want 420", tle.Limit)
+		}
+	})
+
+	t.Run("a first answer over the cap is the cap's own error", func(t *testing.T) {
+		s := &updatedServer{rows: tiedRows(1000, wide+wide)}
+		c := newUpdatedServer(t, s, WithMaxListBodyBytes(420))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		if len(keys) != 0 || len(errs) != 1 {
+			t.Fatalf("UpdatedSince = %d keys, errors %v, want no key and one error", len(keys), errs)
+		}
+		if _, ok := errors.AsType[*ResponseTooLargeError](errs[0]); !ok {
+			t.Fatalf("error = %v (%T), want *ResponseTooLargeError", errs[0], errs[0])
+		}
+		if got := errs[0].Error(); strings.Contains(got, "cannot advance past that second") {
+			t.Errorf("error = %q, want the cap's plain error: no row of this second has been read, so a smaller size does help", got)
+		}
+	})
+}

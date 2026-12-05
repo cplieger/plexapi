@@ -270,10 +270,10 @@ func (s ReadStop) String() string {
 // rows it accounted for: Stop names which stop happened, Read is the rows the
 // read got through, and Total the highest row count its answers advertised (0
 // when none did). A walk ending with no error handed over every row at or
-// past page.Start its answers advertised, each exactly once, and any error
-// ends it incomplete. No end here is a verdict on an item: no listing answer
-// names the server that answered it, so absence stays the caller's conclusion
-// from a complete walk plus a pinned server ([Client.Identity]).
+// past page.Start its answers advertised, each exactly once, as far as those
+// answers named the window they held (docs/walks.md), and any error ends it
+// incomplete. No end here is a verdict on an item: absence stays the caller's
+// conclusion from a complete walk plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string

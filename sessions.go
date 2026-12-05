@@ -38,6 +38,7 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 		fetch: func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
 			var resp MC[struct {
 				TotalSize *int64       `json:"totalSize"`
+				Offset    *int64       `json:"offset"`
 				Metadata  []historyRow `json:"Metadata"`
 			}]
 			path := historyPagePath(sinceUnix, p) // walkPages validated the page
@@ -51,7 +52,7 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 			}
 			return listedPage[HistoryEntry]{
 				route: requestRoute(path.path),
-				total: resp.MediaContainer.TotalSize,
+				env:   envelope{total: resp.MediaContainer.TotalSize, offset: resp.MediaContainer.Offset},
 				rows:  entries,
 			}, nil
 		},

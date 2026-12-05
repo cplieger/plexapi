@@ -6,7 +6,11 @@ This page covers the calls that read a listing too large for one answer, for dev
 
 ## Did the walk read everything
 
-One rule covers every walk: **a walk that ends with no error handed over every row at or past `page.Start` that its own answers advertised, each exactly once, and any error ends it incomplete.** So the check a caller already writes, the `err != nil` arm of the range loop, is the whole signal. Nothing has to be read after the loop, and no flag can be forgotten.
+One rule covers every walk: **a walk that ends with no error handed over every row at or past `page.Start` that its own answers advertised, each exactly once, as far as those answers named the window they held.** So the check a caller already writes, the `err != nil` arm of the range loop, is the whole signal. Nothing has to be read after the loop, and no flag can be forgotten.
+
+That last clause is one measured gap. A Plex listing answer carries an `offset` beside its `size` and `totalSize`, so a server that drops `X-Plex-Container-Start` and answers the first window instead contradicts the request in its own envelope, and the walk refuses such an answer with a plain error naming both offsets.
+
+What is not measured is whether that field echoes a **nonzero** start, and the capture is owed in `testdata/README.md`. Until it lands, an answer carrying no `offset` at all said nothing about its window rather than agreeing with it, so a server that ignores the start offset while naming no offset cannot be told from one that honoured it.
 
 The rule is about the window the walk asked for: a walk resumed at or past the count its answers advertise ends complete with no row, there being no row at or past that offset to deliver.
 
@@ -26,7 +30,7 @@ Two answers that a page alone cannot tell apart end a walk with `*IncompleteRead
 
 | `Stop` | The answer that ended the walk | What `Total` holds |
 | --- | --- | --- |
-| `StopNoTotal` | carried rows under no `totalSize`, so none of them can be placed in a listing: nothing says whether they are the whole of it | the highest count an earlier answer gave, 0 when none did |
+| `StopNoTotal` | carried rows under no `totalSize` while the offsets had not reached a count the walk was given, so none of those rows can be placed in a listing: nothing says whether they are the whole of it | the highest count an earlier answer gave, 0 when none did |
 | `StopBelowTotal` | listed no row while a `totalSize` the walk had seen, that answer's own or an earlier one's, advertised more rows than the walk had yielded. A walk starting at or past that count is not this stop: it ends complete with no row | that advertised number |
 | `StopRowLimit` | advertised, or kept delivering, more rows than the row cap in force (`WithMaxListRows`) lets the read go on accumulating, with a further request still to go out | the count the answers advertised, 0 when none did; `Limit` holds the cap |
 | `StopNoProgress` | repeated the rows the answer before it delivered, so the server is answering every offset with the same window and paging cannot reach the rest. That page's rows are yielded a second time before the stop, and `Read` counts them | as above |
@@ -53,6 +57,7 @@ These answers do **not** end a walk incomplete:
 - A walk's **first** answer that lists no row under no `totalSize` is the answer a server genuinely holding nothing writes, so it ends the walk with no error and no row. A later answer of that shape does not: once an answer of the walk has counted rows, one that lists none and counts none contradicts it, and the walk ends incomplete.
 - A zero-row page whose `totalSize` is 0 is the same case with the number spelled out, as long as no earlier answer of the same read counted more. A read is judged against the highest count its own answers gave, so an answer counting nothing after one that counted rows ends it on `StopBelowTotal` rather than completing it.
 - A listing **no** answer of which carries a `totalSize` is read out page by page, and the end has to come from the server rather than from a count. A rowless answer is that end, and it ends the walk with no error. An answer **shorter** than the window asked for is the server capping the page, not the listing running out, so the walk reads on from the advanced offset: a server that caps every page is read out in full.
+- An answer carrying no `totalSize` whose rows **reach** a count an earlier answer of the same read gave is that count's end: every row the read was told to expect came over, so the walk ends with no error, and it still weighs the rows it handed over by identity.
 - Two shapes end such a listing incomplete instead: an answer repeating the rows of the answer before it, `StopNoProgress`, which is a server ignoring the start offset, and a listing that never ends, `StopRowLimit` at the row cap. An answer holding **more** rows than the window asked for ends the walk with a plain error: the server answered something other than the page asked for.
 - An answer whose `totalSize` is **below** the rows it delivered, a negative one included, ends every walk with a plain error naming the wrong `totalSize`, and none of its rows is yielded. The server contradicted itself, which is a wire fault rather than an incomplete read, and both walks give that one answer the same verdict.
 
@@ -80,6 +85,7 @@ A short answer there therefore cannot be told from a whole one. Read the section
 - An item added, removed or updated during a walk can be skipped or read twice. These reads send no sort, so the order is the server's default and nothing measures what that order is: a listing that changes between two requests can shift a row across the window either way. A row handed over twice ends the walk on `StopUnidentified`; a row deleted while another arrives leaves a complete end that missed one. Reconcile by reading the section out again and comparing, or by resuming an incremental poll from the largest `updatedAt` that read returned.
 - A walk can tell that a server ignored the page size when a page holds more rows than asked. Every page after the first like that ends the walk with a plain error, because the rows it never sent cannot be stepped over. A first page like that ends the walk too, with an error when it ends short of its `totalSize`.
 - A walk can tell that a server ignored the start offset too: a page from an offset past row 0 whose rows end past `totalSize` is not the window that offset asked for, whatever its size, and the walk then returns only an error, without that page's rows. An answer listing no row is exempt, that being how a listing which shrank below the offset answers. A server ignoring the offset while answering every page with the same rows is caught by the repeated page instead (`StopNoProgress`), whether or not its envelopes count rows.
+- A listing answer's envelope carries the `offset` it was answered from beside its `size` and `totalSize`, so an answer naming an offset other than the one the request asked for ends the read with a plain error naming both, and none of its rows is handed over. `SectionItemsPage` refuses such an answer the same way. An answer naming no offset is not refused: whether that field echoes a nonzero start is the capture `testdata/README.md` records as owed, so its absence says nothing either way.
 - A row identifies itself by `ratingKey` on a section listing, and by `historyKey`, or the view it names (`ratingKey`, `viewedAt` and `accountID` together), on the history route. A section listing row carrying no `ratingKey` names no library item, so the walk ends with a plain error naming its offset and yields none of that page's rows.
 - A history row carrying neither is handed over and identifies nothing, and the three fields it falls back on do not name a row uniquely. Either way the walk has no evidence of a repeat: the repeated-page stop is skipped, the walk reads on, and no end claims the advertised count, so such a read ends on `StopUnidentified` or at the row cap rather than reporting complete. A `historyKey` longer than `HistoryEntry.HistoryKey` carries still identifies its row, that bound being on what the field hands you.
 - `SectionItems`, `SectionItemsPage` and `WalkSectionItems` return a section in the server's default order. Sending a sort would fix that order, which is what makes an offset a window of anything, but the only sort measured on this route was measured on a video section, a sort field the route does not know answers 500, and these reads cover every section kind. So no sort goes out until the missing captures land, and `testdata/README.md` records them as owed.
@@ -99,6 +105,8 @@ The cap is where a read stops rather than a bound on the rows already in hand. A
 Every one of those ends is `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force, `UpdatedSince`'s included, which is the one end of that walk that reports a stop. So no server's `totalSize` decides how many answers one read asks for: a `totalSize` of five million rows stops the read instead of being read out. What one answer may hold is the read cap its own path carries, `WithMaxListBodyBytes` for the section listing reads and `WithMaxBodyBytes` for `WalkHistory`. The cap is also the backstop under which a listing that never ends cannot be paged for ever.
 
 Raise it with `WithMaxListRows` for a library genuinely larger than the default, or walk the listing with `WalkSectionItems`, which holds one page at a time whatever the cap: the walk still stops at the cap, so a library above it needs the option either way.
+
+The cap counts rows rather than requests, which matters when a server answers very few rows per page: a listing whose answers carry one row each is asked for the cap plus one times, 200,001 requests at the default, before `StopRowLimit` ends it. A caller sizing a request budget takes that number from the cap it sets, not from the listing's size.
 
 ## Changes since a time
 
@@ -125,6 +133,8 @@ So such an item can never reach a consumer through `UpdatedSince`, however far b
 - no item the walk has not returned yet.
 
 It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request or `wait` ends it as it ends `WalkSectionItems`, and an answer larger than the read cap is `*ResponseTooLargeError`. One end of this walk is an `*IncompleteReadError`, `StopRowLimit` at the row cap; none of the others is, because this walk reports no completeness.
+
+One `updatedAt` second can wedge the bound, and `size` does not help. Each request asks for the rows of that second already read plus `size`, so a second holding more rows than `WithMaxListBodyBytes` can carry, about 15,500 at the 2.7 KB a row measures, fails every attempt with `*ResponseTooLargeError` whatever `size` is, and the bound never moves past it. The walk wraps that error with what it means, naming the body cap as the bound to raise. Raise `WithMaxListBodyBytes`, or read the section out with `WalkSectionItems`, which pages by offset and has no such window.
 
 ## A complete walk is evidence, not proof
 

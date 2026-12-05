@@ -22,13 +22,16 @@ type pageServer struct {
 }
 
 // pageReply is one served page; a nonzero status replaces the body, noTotal
-// omits totalSize from the envelope, historyKey keys each row the way the
-// history route does, and noKeys serves rows that identify nothing.
+// omits totalSize from the envelope, sendOffset adds offset carrying the
+// value in offset, historyKey keys each row the way the history route does,
+// and noKeys serves rows that identify nothing.
 type pageReply struct {
 	keys       []int
 	total      int64
+	offset     int64
 	status     int
 	noTotal    bool
+	sendOffset bool
 	historyKey bool
 	noKeys     bool
 }
@@ -68,11 +71,15 @@ func newPageServer(t *testing.T, page func(Page) pageReply, opts ...Option) (*Cl
 				rows = append(rows, fmt.Sprintf(`{"ratingKey":"%d","viewedAt":%d}`, k, 1700000000+k))
 			}
 		}
+		offset := ""
+		if reply.sendOffset {
+			offset = fmt.Sprintf(`"offset":%d,`, reply.offset)
+		}
 		if reply.noTotal {
-			fmt.Fprintf(w, `{"MediaContainer":{"size":%d,"Metadata":[%s]}}`, len(reply.keys), strings.Join(rows, ","))
+			fmt.Fprintf(w, `{"MediaContainer":{%s"size":%d,"Metadata":[%s]}}`, offset, len(reply.keys), strings.Join(rows, ","))
 			return
 		}
-		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, reply.total, len(reply.keys), strings.Join(rows, ","))
+		fmt.Fprintf(w, `{"MediaContainer":{%s"totalSize":%d,"size":%d,"Metadata":[%s]}}`, offset, reply.total, len(reply.keys), strings.Join(rows, ","))
 	}))
 	t.Cleanup(srv.Close)
 	return newTestClient(t, srv, append([]Option{WithMaxAttempts(1)}, opts...)...), ps
@@ -1427,23 +1434,131 @@ func TestRecentlyAddedReadsOneAnswerWithNoWindow(t *testing.T) {
 func TestWalkSectionItemsTotallessRowsAfterATotal(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		if p.Start >= 3 {
-			return pageReply{keys: window(p, 6), noTotal: true}
+			return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 6), noTotal: true}
 		}
 		return pageReply{keys: window(p, 6), total: 6}
 	})
 	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
-	if len(keys) != 6 || len(errs) != 1 {
-		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 6 keys and one error", len(keys), errs)
+	if len(keys) != 5 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 5 keys and one error", len(keys), errs)
 	}
 	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
 	if !ok {
 		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 	}
-	if iw.Stop != StopNoTotal || iw.Total != 6 || iw.Read != 6 {
-		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 6", iw.Stop, iw.Total, iw.Read, StopNoTotal)
+	if iw.Stop != StopNoTotal || iw.Total != 6 || iw.Read != 5 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 5", iw.Stop, iw.Total, iw.Read, StopNoTotal)
 	}
 	if n := len(ps.recorded()); n != 2 {
 		t.Errorf("requests = %d, want 2 (no page after an answer it cannot place)", n)
+	}
+}
+
+// An answer carrying no totalSize whose rows reach a count an earlier answer
+// of the same read advertised is that count's end: every row the read was
+// told to expect came over, so the missing number places nothing that is
+// still outstanding.
+func TestWalkSectionItemsTotallessPageReachesTheCount(t *testing.T) {
+	t.Run("the rows reach the count and the read is complete", func(t *testing.T) {
+		c, ps := newPageServer(t, func(p Page) pageReply {
+			if p.Start == 0 {
+				return pageReply{keys: window(p, 10), total: 10}
+			}
+			return pageReply{keys: window(p, 10), noTotal: true}
+		})
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 5}, nil))
+		if got, want := strings.Join(keys, ","), "0,1,2,3,4,5,6,7,8,9"; got != want || len(errs) != 0 {
+			t.Fatalf("WalkSectionItems = %s, errors %v, want %s and no error", got, errs, want)
+		}
+		if n := len(ps.recorded()); n != 2 {
+			t.Errorf("requests = %d, want 2", n)
+		}
+	})
+
+	t.Run("a row handed over twice on the way is still unidentified", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			if p.Start == 0 {
+				return pageReply{keys: window(p, 10), total: 10}
+			}
+			return pageReply{keys: []int{5, 6, 7, 8, 0}, noTotal: true}
+		})
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 5}, nil))
+		if len(keys) != 10 || len(errs) != 1 {
+			t.Fatalf("WalkSectionItems = %d keys, errors %v, want 10 keys and one error", len(keys), errs)
+		}
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if iw.Stop != StopUnidentified || iw.Total != 10 || iw.Read != 10 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 10 and 10", iw.Stop, iw.Total, iw.Read, StopUnidentified)
+		}
+	})
+}
+
+// A Plex listing answer names the offset it was answered from
+// (testdata/README.md), so a server that drops X-Plex-Container-Start
+// contradicts the window asked for in its own envelope. A walk resumed at an
+// offset such a server never read from is refused rather than handed the
+// first window as though it were the asked one.
+func TestWalkSectionItemsAnswerNamingAnotherOffset(t *testing.T) {
+	firstWindow := func(reply pageReply) func(Page) pageReply {
+		return func(Page) pageReply { return reply }
+	}
+	t.Run("an offset other than the one asked for is refused", func(t *testing.T) {
+		c, ps := newPageServer(t, firstWindow(pageReply{keys: window(Page{Size: 50}, 100), total: 100, sendOffset: true}))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		if len(keys) != 0 || len(errs) != 1 {
+			t.Fatalf("WalkSectionItems(Start 50) = %d keys, errors %v, want no key and one error", len(keys), errs)
+		}
+		if got, want := errs[0].Error(), "plexapi: server answered 50 rows from offset 0, not the offset 50 asked for"; got != want {
+			t.Errorf("error = %q, want %q", got, want)
+		}
+		if IsIncompleteRead(errs[0]) {
+			t.Errorf("error = %v, want a plain wire fault rather than an incomplete read", errs[0])
+		}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
+
+	t.Run("the offset asked for is read on from", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			return pageReply{keys: window(p, 100), total: 100, offset: int64(p.Start), sendOffset: true}
+		})
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		if len(keys) != 50 || len(errs) != 0 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, errors %v, want 50 keys and no error", len(keys), errs)
+		}
+	})
+
+	t.Run("an answer naming no offset is not refused on a guess", func(t *testing.T) {
+		c, _ := newPageServer(t, firstWindow(pageReply{keys: window(Page{Size: 50}, 100), total: 100}))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		if len(keys) != 50 || len(errs) != 0 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, errors %v, want the 50 rows and no error", len(keys), errs)
+		}
+	})
+
+	t.Run("a rowless answer names no window", func(t *testing.T) {
+		c, _ := newPageServer(t, firstWindow(pageReply{total: 50, sendOffset: true}))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		if len(keys) != 0 || len(errs) != 0 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, errors %v, want no row and no error", len(keys), errs)
+		}
+	})
+}
+
+func TestSectionItemsPageAnswerNamingAnotherOffset(t *testing.T) {
+	c, _ := newPageServer(t, func(Page) pageReply {
+		return pageReply{keys: window(Page{Size: 3}, 7), total: 7, sendOffset: true}
+	})
+	items, total, err := c.SectionItemsPage(t.Context(), "2", 0, Page{Start: 4, Size: 3})
+	if len(items) != 0 || total != 0 || err == nil {
+		t.Fatalf("SectionItemsPage(Start 4) = %d items, total %d, err %v, want no item, 0 and an error", len(items), total, err)
+	}
+	if got, want := err.Error(), "plexapi: server answered 3 rows from offset 0, not the offset 4 asked for"; got != want {
+		t.Errorf("error = %q, want %q", got, want)
 	}
 }
 
