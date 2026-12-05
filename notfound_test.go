@@ -1242,8 +1242,8 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 		{name: "envelope listing no row", body: `{"MediaContainer":{"Directory":[],"Metadata":[]}}`},
 	}
 	for _, read := range rowReads() {
-		if read.name == "CountSectionItems" {
-			continue // a count read asks the envelope for a number; the arm below covers it
+		if read.name == "CountSectionItems" || read.name == "SectionItemsPage" {
+			continue // both ask the envelope for a count; the two arms below cover them
 		}
 		for _, tt := range complete {
 			t.Run("complete "+read.name+", "+tt.name, func(t *testing.T) {
@@ -1256,6 +1256,25 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 				}
 			})
 		}
+	}
+	// SectionItemsPage hands back a page and the count that places it, so an
+	// envelope carrying no totalSize stops that read too: a page nothing
+	// places in a listing is not a page of one, whether it listed a row or
+	// not.
+	for _, tt := range complete {
+		t.Run("SectionItemsPage stops, "+tt.name, func(t *testing.T) {
+			items, total, err := newTestClient(t, keylessAnswerServer(tt.body)(t)).SectionItemsPage(t.Context(), "5", MetadataTypeEpisode, Page{Size: 1})
+			if len(items) != 0 || total != 0 {
+				t.Errorf("SectionItemsPage = %d rows and total %d, want none and 0", len(items), total)
+			}
+			ir, ok := errors.AsType[*IncompleteReadError](err)
+			if !ok {
+				t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
+			}
+			if ir.Stop != StopNoTotal || ir.Total != 0 || ir.Read != 0 {
+				t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", ir.Stop, ir.Total, ir.Read, StopNoTotal)
+			}
+		})
 	}
 	// A count read asks the envelope for a number rather than for rows, so an
 	// envelope carrying no totalSize counts nothing: read as 0 it would hand a

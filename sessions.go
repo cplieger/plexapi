@@ -24,11 +24,11 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 // WalkHistory pages through watch history viewed at or after sinceUnix,
 // oldest first (see HistoryPagePath), from page.Start, page.Size rows per
 // request, under the general read cap. It fails and calls a non-nil wait as
-// WalkSectionItems does. Two limits are this route's, not this package's
-// (docs/walks.md): it reports no counted end until a capture measures what
-// its totalSize counts under the filter, so a rowless answer, StopNoProgress
-// and StopRowLimit are its ends, and it takes no second sort key, so a tied
-// viewedAt second can hand a row over twice without the walk telling.
+// WalkSectionItems does. Two limits are this route's (docs/walks.md): nothing
+// measures what its totalSize counts under the filter, so it weighs no count
+// and ends with no error only where its first answer listed no row; and it
+// takes no second sort key, so a tied viewedAt second can hand a row over
+// twice without the walk telling.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wait func(context.Context) error) iter.Seq2[HistoryEntry, error] {
 	return walkPages(ctx, listWalk[HistoryEntry]{
 		page:   page,

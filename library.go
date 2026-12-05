@@ -49,10 +49,10 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 
 // SectionItemsPage returns one page of a section listing (see
 // SectionItemsPagePath) and the section's totalSize, under the list cap. An
-// answer listing rows under no totalSize cannot place them and is
-// *IncompleteReadError; one listing no row under none is no rows of 0. The
-// wire faults the walks refuse it refuses too: a count below the rows listed,
-// more rows than page.Size, rows from a nonzero offset past the count.
+// answer carrying no totalSize places no row in a listing and counts none, so
+// it is *IncompleteReadError whether it listed a row or not. The wire faults
+// the walks refuse it refuses too: a count below the rows listed, more rows
+// than page.Size, rows from a nonzero offset past the count.
 func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metadataType int, page Page) ([]Item, int64, error) {
 	path, err := SectionItemsPagePath(section, metadataType, page)
 	if err != nil {
@@ -67,10 +67,8 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 		return nil, 0, oversizePage(n, page.Size)
 	}
 	switch {
-	case env.total == nil && n > 0:
-		return nil, 0, &IncompleteReadError{Method: http.MethodGet, Path: requestRoute(path.path), Stop: StopNoTotal}
 	case env.total == nil:
-		return items, 0, nil
+		return nil, 0, &IncompleteReadError{Method: http.MethodGet, Path: requestRoute(path.path), Stop: StopNoTotal}
 	case int64(n) > *env.total:
 		return nil, 0, rowsPastTotal(n, *env.total)
 	}

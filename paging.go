@@ -95,7 +95,7 @@ func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 			yield(zero, err)
 			return
 		}
-		p := pager{next: w.page, wait: w.wait, start: int64(w.page.Start), rowCap: w.rowCap, idsNameRows: w.idsNameRows}
+		p := pager{next: w.page, wait: w.wait, start: int64(w.page.Start), rowCap: w.rowCap, idsNameRows: w.idsNameRows, countedEnds: w.countedEnds}
 		for walkPage(ctx, &p, w, yield) {
 		}
 	}
@@ -113,8 +113,12 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 	p.route = got.route
 	p.noteWindow(got.env.offset)
 	ids := identities(got.rows)
+	// One count reaches both the refusal and the end: an answer refused
+	// against a number this walk may not weigh would be refused against a
+	// number nobody measured.
+	counted := w.countedRows(got.env)
 	if err == nil {
-		err = p.checkAnswer(ids, got.env)
+		err = p.checkAnswer(ids, counted)
 	}
 	if err != nil {
 		yield(zero, err)
@@ -125,7 +129,7 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 			return false
 		}
 	}
-	done, err := p.advance(w.countedRows(got.env), ids)
+	done, err := p.advance(counted, ids)
 	if err != nil {
 		yield(zero, err)
 	}
@@ -185,6 +189,11 @@ type pager struct {
 	start       int64
 	rowCap      int64
 	idsNameRows bool
+	// countedEnds mirrors listWalk.countedEnds: a route whose envelope count
+	// is measured against this walk's filter. Where it is not, no answer's
+	// silence can be read as the listing's end, so a later answer listing no
+	// row stops the read instead of completing it.
+	countedEnds bool
 	// windowNamed is set where the read's first answer named the offset that
 	// request asked for. A read resumed at a nonzero start cannot claim
 	// completeness without it: every row of its first answer is new, so no
@@ -215,10 +224,26 @@ func (p *pager) ended() error {
 	return p.incomplete(StopWindowUnconfirmed, p.read)
 }
 
+// rowless is the verdict on an answer listing no row where no count the walk
+// may weigh placed the rows before it. On a route whose count is measured
+// against the walk's filter that answer is the listing's end, the only end a
+// countless dialect signals. Where the count may not be weighed, a later
+// answer of the walk is no such signal: the walk asked for more rows because
+// earlier answers delivered some, and a finished listing and a server that
+// stopped answer that request alike.
+func (p *pager) rowless() error {
+	if p.countedEnds || p.pages == 0 {
+		return p.ended()
+	}
+	return p.incomplete(StopEndUnconfirmed, p.read)
+}
+
 // checkAnswer refuses an answer whose own numbers contradict the listing it
 // says it is part of, before any of its rows is yielded, and on a route where
-// every row carries an identifying field, one that left a row unnamed.
-func (p *pager) checkAnswer(ids []rowID, env envelope) error {
+// every row carries an identifying field, one that left a row unnamed. total
+// is the count an end may be judged against, nil on a route whose envelope
+// count is not measured against the walk's filter.
+func (p *pager) checkAnswer(ids []rowID, total *int64) error {
 	if p.idsNameRows {
 		if i := slices.Index(ids, rowID{}); i >= 0 {
 			// The offset saturates as advance's own overflow guard does: a
@@ -231,13 +256,13 @@ func (p *pager) checkAnswer(ids []rowID, env envelope) error {
 		}
 	}
 	n := len(ids)
-	if env.total == nil {
+	if total == nil {
 		return nil
 	}
-	if int64(n) > *env.total {
-		return rowsPastTotal(n, *env.total)
+	if int64(n) > *total {
+		return rowsPastTotal(n, *total)
 	}
-	return offsetIgnored(n, int64(p.next.Start), *env.total)
+	return offsetIgnored(n, int64(p.next.Start), *total)
 }
 
 // rowsPastTotal is the wire fault of an answer listing more rows than the
@@ -340,10 +365,10 @@ func (p *pager) fold(ids []rowID) {
 
 // advanceUncounted ends the walk after an answer that carried no totalSize.
 // With no count to read the rows against, the end has to come from the
-// server's own stopping behaviour: a rowless answer is the listing's end and a
-// short answer is the server capping the window and not its end. A row handed
-// over twice (twice) ends it as it ends a counted read, the evidence being the
-// same on both.
+// server's own stopping behaviour: a rowless answer ends it, completely or
+// not as rowless judges, and a short answer is the server capping the window
+// and not its end. A row handed over twice (twice) ends it as it ends a
+// counted read, the evidence being the same on both.
 func (p *pager) advanceUncounted(n int, twice bool) (bool, error) {
 	// An answer carrying no count whose rows reach a count the read was given
 	// is the counted end it is, complete weighing the identities it handed
@@ -364,7 +389,7 @@ func (p *pager) advanceUncounted(n int, twice bool) (bool, error) {
 	case n > p.next.Size:
 		return true, oversizePage(n, p.next.Size)
 	case n == 0:
-		return true, p.ended()
+		return true, p.rowless()
 	}
 	p.step(n)
 	if twice {
@@ -375,9 +400,10 @@ func (p *pager) advanceUncounted(n int, twice bool) (bool, error) {
 
 // advanceCounted ends the walk after an answer that advertised a count, which
 // advance has folded into lastTotal, against the highest count the walk has
-// seen and the growth bound the first counted answer set. An answer that
-// reached that count has nothing left to accumulate, so the row cap does not
-// judge it; capped holds every arm from which a further request goes out.
+// seen and the growth bound the first counted answer set over the read's own
+// window, the advertised count less start. An answer that reached that count
+// has nothing left to accumulate, so the row cap does not judge it; capped
+// holds every arm from which a further request goes out.
 func (p *pager) advanceCounted(n int) (bool, error) {
 	end := p.next.Start + n
 	if p.pages == 0 && n > p.next.Size {
@@ -388,7 +414,7 @@ func (p *pager) advanceCounted(n int) (bool, error) {
 		return true, p.complete()
 	}
 	if p.maxRows == 0 {
-		p.maxRows = rowLimit(p.lastTotal, p.next.Size)
+		p.maxRows = rowLimit(p.lastTotal-p.start, p.next.Size)
 	}
 	p.step(n)
 	switch {

@@ -221,16 +221,15 @@ const (
 	// StopNoTotal is an answer carrying rows under no totalSize after an
 	// answer of the same read counted some: with the count gone, nothing
 	// places those rows in a listing. A listing no answer of which carries a
-	// totalSize is read out page by page and ends complete instead. The
-	// one-shot reads ([Client.SectionItemsPage], [Client.CountSectionItems])
-	// report this stop for any such answer, with Total 0; a walk reports the
-	// highest count an earlier answer of the read gave.
+	// totalSize is read out page by page and ends complete instead. A one-shot
+	// read reports it with Total 0, its own doc naming which answers reach it;
+	// a walk reports the highest count an earlier answer gave.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised
 	// more rows than it had delivered: rows the server itself counted never
-	// arrived. A read starting at or past that count is not this stop: it
-	// ends complete with no row, there being none at or past its offset.
+	// arrived. A read starting at or past that count is not this stop: it ends
+	// with no row, complete where its first answer named that offset.
 	StopBelowTotal
 	// StopRowLimit is a read asked to hold more rows than the row cap in force
 	// ([WithMaxListRows]) allows: its own rows, or the count its answers
@@ -256,6 +255,11 @@ const (
 	// and what no answer gave is the agreement that they came from the window
 	// asked for. A read from offset 0 never reports it.
 	StopWindowUnconfirmed
+	// StopEndUnconfirmed is a later answer that listed no row on a route whose
+	// count this package may not weigh ([Client.WalkHistory]): a finished
+	// listing and a server that stopped answer alike. A first answer listing
+	// no row is a complete read of nothing, and Total is 0.
+	StopEndUnconfirmed
 )
 
 // String names the stop, so a log line or a metric label carries the name
@@ -275,6 +279,8 @@ func (s ReadStop) String() string {
 		return "StopUnidentified"
 	case StopWindowUnconfirmed:
 		return "StopWindowUnconfirmed"
+	case StopEndUnconfirmed:
+		return "StopEndUnconfirmed"
 	}
 	return fmt.Sprintf("ReadStop(%d)", int(s))
 }
@@ -283,9 +289,10 @@ func (s ReadStop) String() string {
 // rows it accounted for. A walk ending with no error handed over every row
 // at or past page.Start its answers advertised, each exactly once, as far as
 // the listing's rows did not change under the read (docs/walks.md); any
-// error ends it incomplete. No end here is a verdict on an item: absence
-// stays the caller's conclusion from a complete walk plus a pinned server
-// ([Client.Identity]).
+// error ends it incomplete. [Client.WalkHistory] weighs no count, so it ends
+// with no error only where its first answer listed no row. No end here is a
+// verdict on an item: absence stays the caller's conclusion from a complete
+// walk plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
@@ -341,9 +348,19 @@ func (e *IncompleteReadError) Error() string {
 			"it, so paging cannot reach the rest of this listing and the read stopped after %d rows: "+
 			"that reports this read, never that the rows it did not reach are gone", e.Method, e.Path, e.Read)
 	case StopUnidentified:
+		if e.Total == 0 {
+			return fmt.Sprintf("plex %s %s: Plex handed one of this read's %d rows over twice, so the read "+
+				"cannot say every row of the listing came over: that reports this read, never that a row "+
+				"is gone", e.Method, e.Path, e.Read)
+		}
 		return fmt.Sprintf("plex %s %s: Plex's pages reached the %d rows they advertised with %d rows "+
 			"handed over, one of them sent twice, so the read cannot say every advertised row came over: "+
 			"that reports this read, never that a row is gone", e.Method, e.Path, e.Total, e.Read)
+	case StopEndUnconfirmed:
+		return fmt.Sprintf("plex %s %s: Plex answered no row where this read had already handed rows over, "+
+			"and nothing this route measures says whether the listing was read out, so the read stopped "+
+			"after %d rows: that reports this read, never that the rows it did not reach are gone",
+			e.Method, e.Path, e.Read)
 	case StopWindowUnconfirmed:
 		return fmt.Sprintf("plex %s %s: Plex's first answer to this read did not name the offset it asked "+
 			"for, so the %d rows it handed over cannot be placed in the window the read resumed at: that "+
