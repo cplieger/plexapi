@@ -50,7 +50,9 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 // SectionItemsPage returns one page of a section listing (see
 // SectionItemsPagePath) and the section's totalSize, under the list cap. An
 // answer listing rows under no totalSize cannot place them and is
-// *IncompleteReadError; one listing no row under none is no rows of 0.
+// *IncompleteReadError; one listing no row under none is no rows of 0. An
+// envelope counting fewer rows than it listed, every negative count included,
+// is the wire fault the walks refuse.
 func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metadataType int, page Page) ([]Item, int64, error) {
 	path, err := SectionItemsPagePath(section, metadataType, page)
 	if err != nil {
@@ -60,6 +62,8 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 	switch {
 	case err != nil:
 		return nil, 0, err
+	case total != nil && int64(len(items)) > *total:
+		return nil, 0, rowsPastTotal(len(items), *total)
 	case total != nil:
 		return items, *total, nil
 	case len(items) > 0:
@@ -86,7 +90,7 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, *int64, e
 // (docs/walks.md), and a plain error one whose request or wait failed, whose
 // answer contradicted the paging asked for, or whose listing still grew
 // page.Size rows past the first totalSize. An item added, removed or updated
-// mid-walk can be skipped or read twice, updatedAt being the sort's first key.
+// mid-walk can be skipped or read twice.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
 	return walkPages(ctx, listWalk[Item]{
 		page:   page,
@@ -252,7 +256,8 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 // totalSize, because the X-Plex-Container-Total-Size header is empty on a
 // type-filtered query; one row is no listing, so it decodes under the general
 // cap. An answer carrying no envelope, or one listing a row under no
-// totalSize, counts nothing rather than zero (docs/walks.md).
+// totalSize, counts nothing rather than zero (docs/walks.md); a count below
+// the rows it listed, every negative one included, is a wire fault.
 func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metadataType int) (int64, error) {
 	listing, err := SectionItemsPath(section)
 	if err != nil {
@@ -273,10 +278,12 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	if err := fetchPath(ctx, c, count, &resp); err != nil {
 		return 0, err
 	}
-	switch {
-	case resp.MediaContainer.TotalSize != nil:
-		return *resp.MediaContainer.TotalSize, nil
-	case len(resp.MediaContainer.Metadata) > 0:
+	switch n, total := len(resp.MediaContainer.Metadata), resp.MediaContainer.TotalSize; {
+	case total != nil && int64(n) > *total:
+		return 0, rowsPastTotal(n, *total)
+	case total != nil:
+		return *total, nil
+	case n > 0:
 		return 0, &IncompleteReadError{Method: http.MethodGet, Path: requestRoute(count.path), Stop: StopNoTotal}
 	}
 	return 0, nil

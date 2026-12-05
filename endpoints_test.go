@@ -453,6 +453,58 @@ func TestSectionItemsPageMissingTotal(t *testing.T) {
 	}
 }
 
+// A count below the rows the answer listed, which every negative count is,
+// contradicts the envelope's own numbers: the one-shot reads refuse it as the
+// walks refuse it, rather than handing back a count no answer supports.
+func TestOneShotReadsRefuseACountBelowTheirRows(t *testing.T) {
+	const negative = `{"MediaContainer":{"totalSize":-1}}`
+
+	t.Run("a page under a negative count", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{"/library/sections/2/all": negative})
+		items, total, err := newTestClient(t, srv).SectionItemsPage(t.Context(), "2", 0, Page{Size: 1})
+		if err == nil || !strings.Contains(err.Error(), "server sent 0 rows of a listing of -1 (totalSize wrong)") {
+			t.Fatalf("err = %v, want the wire fault naming 0 rows of -1", err)
+		}
+		if len(items) != 0 || total != 0 {
+			t.Errorf("SectionItemsPage = %d items, total %d with an error, want no row and 0", len(items), total)
+		}
+	})
+	t.Run("a page counting fewer rows than it listed", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{
+			"/library/sections/2/all": `{"MediaContainer":{"totalSize":1,"size":2,"Metadata":[{"ratingKey":"7"},{"ratingKey":"8"}]}}`,
+		})
+		items, total, err := newTestClient(t, srv).SectionItemsPage(t.Context(), "2", 0, Page{Size: 2})
+		if err == nil || !strings.Contains(err.Error(), "server sent 2 rows of a listing of 1 (totalSize wrong)") {
+			t.Fatalf("err = %v, want the wire fault naming 2 rows of 1", err)
+		}
+		if len(items) != 0 || total != 0 {
+			t.Errorf("SectionItemsPage = %d items, total %d with an error, want no row and 0", len(items), total)
+		}
+	})
+	t.Run("a count under a negative count", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{"/library/sections/4/all": negative})
+		got, err := newTestClient(t, srv).CountSectionItems(t.Context(), "4", 4)
+		if err == nil || !strings.Contains(err.Error(), "server sent 0 rows of a listing of -1 (totalSize wrong)") {
+			t.Fatalf("err = %v, want the wire fault naming 0 rows of -1", err)
+		}
+		if got != 0 {
+			t.Errorf("count = %d with an error, want 0", got)
+		}
+	})
+	t.Run("a count below the row it listed", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{
+			"/library/sections/4/all": `{"MediaContainer":{"totalSize":0,"size":1,"Metadata":[{"ratingKey":"7"}]}}`,
+		})
+		got, err := newTestClient(t, srv).CountSectionItems(t.Context(), "4", 4)
+		if err == nil || !strings.Contains(err.Error(), "server sent 1 rows of a listing of 0 (totalSize wrong)") {
+			t.Fatalf("err = %v, want the wire fault naming 1 row of 0", err)
+		}
+		if got != 0 {
+			t.Errorf("count = %d with an error, want 0", got)
+		}
+	})
+}
+
 func TestCountSectionItems(t *testing.T) {
 	srv, seen := fixtureServer(t, map[string]string{
 		"/library/sections/2/all": `{"MediaContainer":{"totalSize":4360}}`,

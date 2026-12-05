@@ -125,9 +125,17 @@ func (p *pager) checkAnswer(keys []string, total *int64) error {
 	}
 	n := len(keys)
 	if int64(n) > *total {
-		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, *total)
+		return rowsPastTotal(n, *total)
 	}
 	return p.offsetIgnored(n, *total)
+}
+
+// rowsPastTotal is the wire fault of an answer listing more rows than the
+// count its envelope carries, which every negative count is: the two numbers
+// contradict each other, so neither can place the rows. The paged reads and
+// the one-shot ones share it, the fault being one class.
+func rowsPastTotal(n int, total int64) error {
+	return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, total)
 }
 
 // offsetIgnored reports a page from a nonzero offset whose rows end past
@@ -162,6 +170,12 @@ func (p *pager) advance(n int, total *int64, keys []string) (bool, error) {
 	if p.pages > 0 && n > p.next.Size {
 		return true, fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, p.next.Size)
 	}
+	// The answering envelope's count is folded in here, before any end is
+	// judged, so a stop reports the count this answer gave and not only what
+	// an answer before it gave.
+	if total != nil {
+		p.lastTotal, p.sawTotal = max(p.lastTotal, *total), true
+	}
 	if keys != nil && slices.Equal(keys, p.prevKeys) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
@@ -169,7 +183,7 @@ func (p *pager) advance(n int, total *int64, keys []string) (bool, error) {
 	if total == nil {
 		return p.advanceUncounted(n)
 	}
-	return p.advanceCounted(n, *total)
+	return p.advanceCounted(n)
 }
 
 // advanceUncounted ends the walk after an answer that carried no totalSize.
@@ -195,13 +209,12 @@ func (p *pager) advanceUncounted(n int) (bool, error) {
 	return p.capped()
 }
 
-// advanceCounted ends the walk after an answer advertising total rows, against
-// the highest count the walk has seen and the growth bound the first counted
-// answer set. An answer that reached that count has nothing left to
-// accumulate, so the row cap does not judge it; capped holds every arm from
-// which a further request goes out.
-func (p *pager) advanceCounted(n int, total int64) (bool, error) {
-	p.lastTotal, p.sawTotal = max(p.lastTotal, total), true
+// advanceCounted ends the walk after an answer that advertised a count, which
+// advance has folded into lastTotal, against the highest count the walk has
+// seen and the growth bound the first counted answer set. An answer that
+// reached that count has nothing left to accumulate, so the row cap does not
+// judge it; capped holds every arm from which a further request goes out.
+func (p *pager) advanceCounted(n int) (bool, error) {
 	end := p.next.Start + n
 	if p.pages == 0 && n > p.next.Size {
 		if int64(end) < p.lastTotal {

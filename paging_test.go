@@ -575,6 +575,49 @@ func TestWalkSectionItemsRepeatedCountedPageStops(t *testing.T) {
 	}
 }
 
+// The count the repeating answer itself advertised is the count the stop
+// reports: weighing it only after the repeat was judged would report what an
+// earlier answer gave, and 0 where none had given one.
+func TestWalkSectionItemsRepeatedPageReportsItsOwnTotal(t *testing.T) {
+	tests := []struct {
+		name  string
+		first pageReply
+		total int64
+	}{
+		{
+			name:  "the repeating answer raises the count",
+			first: pageReply{keys: []int{0, 1, 2}, total: 10},
+			total: 20,
+		},
+		{
+			name:  "no answer before it carried a count",
+			first: pageReply{keys: []int{0, 1, 2}, noTotal: true},
+			total: 500,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := newPageServer(t, func(p Page) pageReply {
+				if p.Start == 0 {
+					return tt.first
+				}
+				return pageReply{keys: []int{0, 1, 2}, total: tt.total}
+			})
+			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+			if len(keys) != 6 || len(errs) != 1 {
+				t.Fatalf("WalkSectionItems = %d keys, errors %v, want both answers' rows and one error", len(keys), errs)
+			}
+			iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+			if !ok {
+				t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+			}
+			if iw.Stop != StopNoProgress || iw.Total != tt.total || iw.Read != 6 {
+				t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, %d and 6", iw.Stop, iw.Total, iw.Read, StopNoProgress, tt.total)
+			}
+		})
+	}
+}
+
 // The history walk reports a server answering every offset with the same
 // window too, on the identity its own rows carry: historyKey when the route
 // sends one, and the view the row names when it does not.

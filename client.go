@@ -24,14 +24,13 @@ const DefaultMaxBodyBytes = 10 << 20
 // DefaultMaxListBodyBytes caps full section listings (40 MB).
 const DefaultMaxListBodyBytes = 40 << 20
 
-// DefaultMaxListRows caps the rows one paged listing read may hold: a read
-// whose answers advertise more ends on *IncompleteReadError rather than
-// reading them out, so the answering server cannot set the caller's memory
-// budget. At a listing row's measured 2.7 KB (testdata/README.md) it is
-// 540 MB of answers, 45 times the largest captured section (4461 items).
-// Raise it with [WithMaxListRows], which bounds every read that pages a
-// listing: [Client.SectionItems], [Client.WalkSectionItems] and
-// [Client.WalkHistory].
+// DefaultMaxListRows caps the rows one paged listing read may hold with a
+// further request still to go out: such a read ends on *IncompleteReadError
+// rather than reading them out, so no answering server sets the caller's
+// memory budget. An answer that delivered its listing whole is handed over
+// instead, under the body cap [WithMaxListBodyBytes] sets. At a listing row's
+// measured 2.7 KB (testdata/README.md) this cap is 540 MB, 45 times the
+// largest captured section (4461 items). [WithMaxListRows] raises it.
 const DefaultMaxListRows = 200_000
 
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2
@@ -146,9 +145,12 @@ func WithMaxListBodyBytes(n int64) Option {
 	}
 }
 
-// WithMaxListRows sets the row cap one paged listing read may hold: a read
-// whose answers advertise more rows than n ends on *IncompleteReadError
-// (default DefaultMaxListRows). Non-positive values are ignored.
+// WithMaxListRows sets the row cap one paged listing read may hold with a
+// further request still to go out: such a read ends on *IncompleteReadError
+// (default DefaultMaxListRows). An answer that delivered its listing whole is
+// handed over under the body cap [WithMaxListBodyBytes] sets instead. It
+// bounds [Client.SectionItems], [Client.WalkSectionItems] and
+// [Client.WalkHistory]. Non-positive values are ignored.
 func WithMaxListRows(n int64) Option {
 	return func(o *options) {
 		if n > 0 {
