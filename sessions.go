@@ -13,23 +13,22 @@ func (c *Client) Sessions(ctx context.Context) ([]Item, error) {
 	return c.FetchMetadata[Item](ctx, SessionsPath())
 }
 
-// History returns watch-history entries viewed at or after sinceUnix,
-// newest first, filtered server-side (see HistoryPath for the
-// literal-operator wire contract). It reads one capped answer and reports no
-// completeness, so a short answer cannot be told from a whole one; read
-// history with [Client.WalkHistory] where that matters.
+// History returns watch-history entries viewed at or after sinceUnix, newest
+// first, filtered server-side (see HistoryPath for the literal-operator wire
+// contract). It reads one capped answer and reports no completeness: read
+// history with [Client.WalkHistory] where a short answer must be told apart.
 func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 	return c.FetchMetadata[Item](ctx, HistoryPath(sinceUnix))
 }
 
 // WalkHistory pages through watch history viewed at or after sinceUnix,
 // oldest first (see HistoryPagePath), from page.Start, page.Size rows per
-// request, under the general read cap. It stops, fails and calls a non-nil
-// wait as WalkSectionItems does, *IncompleteReadError included. Two limits
-// are the route's, not this package's, and docs/walks.md states both: it
-// takes no second sort key, so a tied viewedAt second can hand a row over
-// twice and end the read on StopUnidentified, and its counted ends rest on
-// an owed capture of whether its totalSize counts the filter.
+// request, under the general read cap. It fails and calls a non-nil wait as
+// WalkSectionItems does. Two limits are this route's, not this package's
+// (docs/walks.md): it reports no counted end until a capture measures what
+// its totalSize counts under the filter, so a rowless answer, StopNoProgress
+// and StopRowLimit are its ends, and it takes no second sort key, so a tied
+// viewedAt second can hand a row over twice without the walk telling.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wait func(context.Context) error) iter.Seq2[HistoryEntry, error] {
 	return walkPages(ctx, listWalk[HistoryEntry]{
 		page:   page,
@@ -65,12 +64,11 @@ const maxHistoryKeyBytes = 512
 
 // historyRowID identifies one history row of the wire answer, so a page
 // repeating the page before it is recognised. It reads historyKey as
-// received, the length bound being on what HistoryEntry carries rather than
-// on what names a row, and falls back to the fields the route always carries,
-// whether its rows hold a historyKey being unmeasured (testdata/README.md).
-// Those three do not name a row uniquely, two plays of one item by one
-// account inside one viewedAt second sharing them, so a page holding one
-// identity twice is evidence of no repeat and no repeat stop fires on it.
+// received and falls back to the view a row names, whether its rows hold a
+// historyKey being unmeasured (testdata/README.md). Those three fields do not
+// name a row uniquely, two plays of one item by one account inside one
+// viewedAt second sharing them, so a page holding one identity twice is
+// evidence of no repeat and no repeat stop fires on it.
 func historyRowID(r historyRow) rowID {
 	if r.HistoryKey != "" {
 		return rowDigest(r.HistoryKey)

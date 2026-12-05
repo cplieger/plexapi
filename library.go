@@ -21,8 +21,7 @@ func (c *Client) Sections(ctx context.Context) ([]Section, error) {
 // listingPageRows is the window the whole-listing read pages with. A listing
 // row measures 2.7 KB with its external GUIDs asked for (testdata/README.md),
 // so a page of this many is about 2.7 MB, an order of magnitude inside
-// DefaultMaxListBodyBytes. It is no caller's choice: one sizing its own
-// window walks the section with [Client.WalkSectionItems].
+// DefaultMaxListBodyBytes.
 const listingPageRows = 1000
 
 // collectRows reads a walk out into one slice, returning the walk's terminal
@@ -40,11 +39,10 @@ func collectRows(rows iter.Seq2[Item, error]) ([]Item, error) {
 
 // SectionItems returns all items in a library section — the full listing used
 // to index a library (rating keys, titles, years, GUIDs). It reads the section
-// out through [Client.WalkSectionItems], ends as that walk ends, and holds the
-// rows its answers advertise: a listing at the [DefaultMaxListRows] cap is
-// about 540 MB of decoded rows at the 2.7 KB a row measures, so one wanting a
-// bounded footprint walks instead. An item added, removed or updated mid-read
-// can be skipped or read twice.
+// out through [Client.WalkSectionItems] and ends as that walk ends, holding
+// every row its answers advertise, about 540 MB at the [DefaultMaxListRows]
+// cap, so one wanting a bounded footprint walks instead. An item added,
+// removed or updated mid-read can be skipped or read twice.
 func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item, error) {
 	return collectRows(c.WalkSectionItems(ctx, sectionKey, 0, Page{Size: listingPageRows}, nil))
 }
@@ -53,9 +51,8 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 // SectionItemsPagePath) and the section's totalSize, under the list cap. An
 // answer listing rows under no totalSize cannot place them and is
 // *IncompleteReadError; one listing no row under none is no rows of 0. An
-// envelope counting fewer rows than it listed, every negative count included,
-// or naming an offset other than the one asked for, is the wire fault the
-// walks refuse.
+// answer counting fewer rows than it listed, holding more rows than page.Size
+// asked for, or naming another offset, is the wire fault the walks refuse.
 func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metadataType int, page Page) ([]Item, int64, error) {
 	path, err := SectionItemsPagePath(section, metadataType, page)
 	if err != nil {
@@ -67,6 +64,9 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 	}
 	if err := wrongWindow(len(items), page, env.offset); err != nil {
 		return nil, 0, err
+	}
+	if len(items) > page.Size {
+		return nil, 0, oversizePage(len(items), page.Size)
 	}
 	switch {
 	case env.total != nil && int64(len(items)) > *env.total:
@@ -96,19 +96,22 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, envelope,
 // items per request with one in flight, in SectionItemsPagePath's order and
 // filter. An end with no error handed over every row at or past page.Start
 // its answers advertised, each exactly once, as far as those answers named
-// the window they held (docs/walks.md); *IncompleteReadError ends one an
-// answer stopped short or left unidentified, and a plain error one whose
-// request or wait failed, whose answer contradicted the paging asked for or
-// left a row with no ratingKey, or whose listing kept growing.
+// the window they held and the listing's rows did not change under the read
+// (docs/walks.md); *IncompleteReadError ends one an answer stopped short or
+// left unidentified, and a plain error one whose request or wait failed or
+// whose answer broke a paging rule docs/walks.md lists.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
 	return walkPages(ctx, listWalk[Item]{
 		page:   page,
 		rowCap: c.maxListRows,
-		// A listing row with no ratingKey names no library item, so this
-		// route answering one is a wire fault rather than a row the walk
-		// cannot place.
-		unnamedIsFault: true,
-		wait:           wait,
+		// A listing row with no ratingKey names no library item, and a
+		// ratingKey names one item, so this route's rows name themselves and
+		// an answer leaving one unnamed is a wire fault.
+		idsNameRows: true,
+		// The filtered count is measured on this route (testdata/README.md),
+		// so an end may be judged against it.
+		countedEnds: true,
+		wait:        wait,
 		fetch: func(ctx context.Context, p Page) (listedPage[Item], error) {
 			path, err := SectionItemsPagePath(section, metadataType, p)
 			if err != nil {
@@ -146,9 +149,8 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 // request, calling a non-nil wait before each, under the row cap
 // [WithMaxListRows] sets. Each request reads from the first item updated at
 // or after the newest updatedAt yielded, so an item that changes mid-walk
-// never hides an unread one; an updated one comes again. Every error is
-// yielded once and ends the walk, the cap's *IncompleteReadError with
-// StopRowLimit among them (docs/walks.md lists them).
+// never hides an unread one; an updated one comes again. docs/walks.md lists
+// every error that ends it, the cap's *IncompleteReadError among them.
 func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int, wait func(context.Context) error) iter.Seq2[Item, error] {
 	path, err := UpdatedSincePath(section, metadataType, sinceUnix)
 	if err != nil {
@@ -276,12 +278,11 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 
 // CountSectionItems returns the number of items in a library section,
 // optionally filtered to one metadata type (metadataType > 0 adds ?type=N;
-// 0 means unfiltered). It requests a single item and reads the container's
-// totalSize, because the X-Plex-Container-Total-Size header is empty on a
-// type-filtered query; one row is no listing, so it decodes under the general
-// cap. An answer carrying no envelope, or one listing a row under no
-// totalSize, counts nothing rather than zero (docs/walks.md); a count below
-// the rows it listed, every negative one included, is a wire fault.
+// 0 means unfiltered). It requests one item and reads the container's
+// totalSize, the X-Plex-Container-Total-Size header being empty on a
+// type-filtered query. An answer carrying no totalSize counts nothing rather
+// than zero and is *UnknownAnswerError; one listing a row under none, or a
+// count below the rows it listed, ends as docs/walks.md states.
 func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metadataType int) (int64, error) {
 	listing, err := SectionItemsPath(section)
 	if err != nil {
@@ -310,5 +311,5 @@ func (c *Client) CountSectionItems(ctx context.Context, section RatingKey, metad
 	case n > 0:
 		return 0, &IncompleteReadError{Method: http.MethodGet, Path: requestRoute(count.path), Stop: StopNoTotal}
 	}
-	return 0, nil
+	return 0, countlessAnswer(http.MethodGet, requestRoute(count.path))
 }

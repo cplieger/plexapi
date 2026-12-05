@@ -1242,6 +1242,9 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 		{name: "envelope listing no row", body: `{"MediaContainer":{"Directory":[],"Metadata":[]}}`},
 	}
 	for _, read := range rowReads() {
+		if read.name == "CountSectionItems" {
+			continue // a count read asks the envelope for a number; the arm below covers it
+		}
 		for _, tt := range complete {
 			t.Run("complete "+read.name+", "+tt.name, func(t *testing.T) {
 				got, err := read.call(t, newTestClient(t, keylessAnswerServer(tt.body)(t)))
@@ -1253,6 +1256,24 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 				}
 			})
 		}
+	}
+	// A count read asks the envelope for a number rather than for rows, so an
+	// envelope carrying no totalSize counts nothing: read as 0 it would hand a
+	// consumer alerting on an empty library the answer an intermediary that
+	// strips the field writes.
+	for _, tt := range complete {
+		t.Run("CountSectionItems counts nothing, "+tt.name, func(t *testing.T) {
+			n, err := newTestClient(t, keylessAnswerServer(tt.body)(t)).CountSectionItems(t.Context(), "5", MetadataTypeEpisode)
+			if n != 0 || !IsUnknownAnswer(err) {
+				t.Fatalf("CountSectionItems = %d, %v, want 0 and *UnknownAnswerError", n, err)
+			}
+			if !strings.Contains(err.Error(), "carrying no totalSize") {
+				t.Errorf("message %q does not say the answer counted nothing", err)
+			}
+			if httpclient.IsTransient(err) {
+				t.Error("the same origin answers the same way, so this is not worth re-asking")
+			}
+		})
 	}
 	// No envelope at all reads differently from an envelope without the key,
 	// and the one message a caller sees must not describe the other answer.

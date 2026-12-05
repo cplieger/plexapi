@@ -57,6 +57,8 @@ const (
 	answerTrailingData
 	// answerValueless is a non-empty body that starts no JSON value at all.
 	answerValueless
+	// answerCountless is a count read's envelope carrying no totalSize.
+	answerCountless
 )
 
 // Error implements the error interface.
@@ -79,6 +81,11 @@ func (e *UnknownAnswerError) Error() string {
 				"value, so the answer carries no payload at all: whitespace alone is what a wrong "+
 				"base URL, a non-Plex origin or a proxy answers, and the same origin answers it "+
 				"the same way, while a Plex server answers exactly one JSON value", e.Method, e.Path)
+		case answerCountless:
+			return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
+				"totalSize, so the answer counts nothing: a count read as 0 there would say the "+
+				"section holds no item, which is what an intermediary stripping the field answers "+
+				"too, while a Plex server counts the rows a listing holds", e.Method, e.Path)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
@@ -238,12 +245,12 @@ const (
 	// so the rest of the listing cannot be reached by paging. That page's
 	// rows are yielded a second time before the stop and Read counts them.
 	StopNoProgress
-	// StopUnidentified is a read whose offsets reached the count its answers
-	// advertised while the rows it handed over could not be told apart that
-	// many times: a row the answer left unnamed, or one identity delivered
-	// twice, which a listing reshuffling between two requests produces. The
-	// rows are yielded before the stop; what the read did not reach is the
-	// difference between Total and the identities it could name.
+	// StopUnidentified is a read of a route whose rows name themselves that
+	// could not tell the rows it handed over apart: its offsets reached the
+	// count its answers advertised with fewer identities than that, or it
+	// handed one identity over twice where no answer counted rows. A listing
+	// reshuffling between two requests produces either. Every row is yielded
+	// before the stop, and Read holds them.
 	StopUnidentified
 )
 
@@ -267,13 +274,12 @@ func (s ReadStop) String() string {
 }
 
 // IncompleteReadError is returned when a listing read did not deliver the
-// rows it accounted for: Stop names which stop happened, Read is the rows the
-// read got through, and Total the highest row count its answers advertised (0
-// when none did). A walk ending with no error handed over every row at or
-// past page.Start its answers advertised, each exactly once, as far as those
-// answers named the window they held (docs/walks.md), and any error ends it
-// incomplete. No end here is a verdict on an item: absence stays the caller's
-// conclusion from a complete walk plus a pinned server ([Client.Identity]).
+// rows it accounted for. A walk ending with no error handed over every row
+// at or past page.Start its answers advertised, each exactly once, as far as
+// those answers named the window they held and the listing's rows did not
+// change under the read (docs/walks.md); any error ends it incomplete. No
+// end here is a verdict on an item: absence stays the caller's conclusion
+// from a complete walk plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
@@ -283,14 +289,11 @@ type IncompleteReadError struct {
 	Path string
 	// Stop names which answer ended the read.
 	Stop ReadStop
-	// Total is the row count the read had been told to expect, the highest
-	// totalSize it saw, and 0 when no answer carried one.
+	// Total is the highest row count the read's answers advertised.
 	Total int64
 	// Read is the rows the read got through before it stopped, the rows a
-	// StopNoProgress page handed over twice included. A one-shot read
-	// ([Client.SectionItemsPage], [Client.CountSectionItems]) reads no
-	// page, so it reports 0, and [Client.SectionItems] discards the rows it
-	// counts here rather than handing back half a listing.
+	// StopNoProgress page handed over twice included. A one-shot read reads
+	// no page, so it reports 0.
 	Read int64
 	// Limit is the row cap that stopped the read under StopRowLimit
 	// ([WithMaxListRows]), 0 under every other stop.

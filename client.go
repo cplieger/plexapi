@@ -723,6 +723,20 @@ func valuelessAnswer(method, route string) *UnknownAnswerError {
 	}
 }
 
+// countlessAnswer reports a 200 whose envelope carried no totalSize where a
+// count is what the read asks for. The field is what the count is read from,
+// so its absence counts nothing: reading it as 0 would hand a consumer the
+// number it alerts on, and an intermediary that strips the field answers
+// exactly like a section whose items went away.
+func countlessAnswer(method, route string) *UnknownAnswerError {
+	return &UnknownAnswerError{
+		Method: method,
+		Path:   route,
+		Code:   http.StatusOK,
+		flaw:   answerCountless,
+	}
+}
+
 // FetchMetadataByKey reads one library item by rating key into the
 // caller-owned item type T, the by-key read behind [Client.Metadata], which
 // reads into [Item]. It builds and validates the single-item path itself, so

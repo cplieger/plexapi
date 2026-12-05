@@ -66,15 +66,22 @@ func identities[T any](rows []listedRow[T]) []rowID {
 }
 
 // listWalk is one offset-paged read: where it starts and how wide its
-// requests are (page), the rows one read may hold (rowCap), whether a row the
-// answer left unnamed is a wire fault on this route (unnamedIsFault), a wait
-// called before each request and the fetch that sends it.
+// requests are (page), the rows one read may go on accumulating (rowCap, see
+// capped), the two measured route facts its ends rest on, a wait called
+// before each request and the fetch that sends it.
 type listWalk[T any] struct {
-	wait           func(context.Context) error
-	fetch          func(ctx context.Context, page Page) (listedPage[T], error)
-	page           Page
-	rowCap         int64
-	unnamedIsFault bool
+	wait   func(context.Context) error
+	fetch  func(ctx context.Context, page Page) (listedPage[T], error)
+	page   Page
+	rowCap int64
+	// idsNameRows is a route every row of which carries a field naming one
+	// row and no other, which makes a row left unnamed a wire fault and an
+	// identity handed over twice evidence of a repeat.
+	idsNameRows bool
+	// countedEnds is a route whose envelope count is measured to count the
+	// rows this walk's own filter selects. Elsewhere an end judged against
+	// that number would be judged against a number nobody measured.
+	countedEnds bool
 }
 
 // walkPages yields every row of an offset-paged listing from page.Start,
@@ -88,7 +95,7 @@ func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 			yield(zero, err)
 			return
 		}
-		p := pager{next: w.page, wait: w.wait, start: int64(w.page.Start), rowCap: w.rowCap, unnamedIsFault: w.unnamedIsFault}
+		p := pager{next: w.page, wait: w.wait, start: int64(w.page.Start), rowCap: w.rowCap, idsNameRows: w.idsNameRows}
 		for walkPage(ctx, &p, w, yield) {
 		}
 	}
@@ -117,11 +124,21 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 			return false
 		}
 	}
-	done, err := p.advance(got.env.total, ids)
+	done, err := p.advance(w.countedRows(got.env), ids)
 	if err != nil {
 		yield(zero, err)
 	}
 	return !done
+}
+
+// countedRows is the count an end may be judged against, nil on a route whose
+// envelope count is not measured against this walk's filter: the walk then
+// ends on what the server does rather than on a number nobody measured.
+func (w listWalk[T]) countedRows(env envelope) *int64 {
+	if !w.countedEnds {
+		return nil
+	}
+	return env.total
 }
 
 // distinct reports whether a page can stand as evidence that the server
@@ -160,16 +177,16 @@ type pager struct {
 	lastTotal int64
 	// start is the origin page's offset, the rows before the read's own
 	// window, which capped subtracts from a count covering the whole listing.
-	start          int64
-	rowCap         int64
-	unnamedIsFault bool
+	start       int64
+	rowCap      int64
+	idsNameRows bool
 }
 
 // checkAnswer refuses an answer whose own numbers contradict the listing it
 // says it is part of, before any of its rows is yielded, and on a route where
 // every row carries an identifying field, one that left a row unnamed.
 func (p *pager) checkAnswer(ids []rowID, env envelope) error {
-	if p.unnamedIsFault {
+	if p.idsNameRows {
 		if i := slices.Index(ids, rowID{}); i >= 0 {
 			// The offset saturates as advance's own overflow guard does: a
 			// wrapped number would point the reader at another row.
@@ -264,11 +281,31 @@ func (p *pager) advance(total *int64, ids []rowID) (bool, error) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
 	p.prevIDs = ids
+	twice := p.idsNameRows && p.handedOverTwice(ids)
 	p.fold(ids)
 	if total == nil {
-		return p.advanceUncounted(n)
+		return p.advanceUncounted(n, twice)
 	}
 	return p.advanceCounted(n)
+}
+
+// handedOverTwice reports whether a page hands over an identity this read
+// already handed over, in the page itself or on an earlier one, which a
+// listing holding still cannot do. It reads seen before fold absorbs the
+// page, and only a route whose identities name one row apiece can stand on
+// it: the history route's fallback identity is shared by two plays of one
+// item inside a second.
+func (p *pager) handedOverTwice(ids []rowID) bool {
+	page := make(map[rowID]struct{}, len(ids))
+	for _, id := range ids {
+		_, earlier := p.seen[id]
+		_, here := page[id]
+		if earlier || here {
+			return true
+		}
+		page[id] = struct{}{}
+	}
+	return false
 }
 
 // fold records the identities a page handed over, which is what a counted end
@@ -290,8 +327,10 @@ func (p *pager) fold(ids []rowID) {
 // advanceUncounted ends the walk after an answer that carried no totalSize.
 // With no count to read the rows against, the end has to come from the
 // server's own stopping behaviour: a rowless answer is the listing's end and a
-// short answer is the server capping the window and not its end.
-func (p *pager) advanceUncounted(n int) (bool, error) {
+// short answer is the server capping the window and not its end. A row handed
+// over twice (twice) ends it as it ends a counted read, the evidence being the
+// same on both.
+func (p *pager) advanceUncounted(n int, twice bool) (bool, error) {
 	// An answer carrying no count whose rows reach a count the read was given
 	// is the counted end it is, complete weighing the identities it handed
 	// over: nothing is left for the missing count to place.
@@ -314,6 +353,9 @@ func (p *pager) advanceUncounted(n int) (bool, error) {
 		return true, nil
 	}
 	p.step(n)
+	if twice {
+		return true, p.incomplete(StopUnidentified, p.read)
+	}
 	return p.capped()
 }
 
@@ -407,9 +449,9 @@ func rowLimit(total int64, size int) int64 {
 }
 
 // updatedRead is one incremental read: the bound it starts at and the new
-// rows one request asks for (size), the rows the read may hold (rowCap), the
-// route its stops name, a wait called before each request and the fetch that
-// sends it.
+// rows one request asks for (size), the rows the read may go on accumulating
+// (rowCap, see capped), the route its stops name, a wait called before each
+// request and the fetch that sends it.
 type updatedRead struct {
 	wait   func(context.Context) error
 	fetch  func(ctx context.Context, since int64, size int) ([]Item, int64, error)

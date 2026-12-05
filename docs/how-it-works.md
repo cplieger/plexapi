@@ -144,7 +144,9 @@ A credential fault is not one of those answers. Plex answers the existence quest
 
 A walk is the strongest absence evidence the API offers, and it is still not proof. `WalkSectionItems` reports what the section listed, and cannot tell you which server answered or whether the section was mounted. No listing answer carries the server's identity, so another Plex server behind a wrong base URL walks its own section, a section whose storage is unmounted lists zero rows with a 200, and an envelope listing no row while counting none ends the walk with no error.
 
-What a walk does tell you is whether it read the window it asked for out: an end with no error handed over every row at or past its `page.Start` that its answers advertised, each exactly once, as far as those answers named the window they held, and any error, `*IncompleteReadError` included, ends it incomplete. A read that reached the advertised count while one row came twice, or came unnamed, ends on `StopUnidentified` instead, which the history route's single sort key makes a live case inside a tied `viewedAt` second ([Walking a large listing](walks.md#did-the-walk-read-everything)).
+What a walk does tell you is whether it read the window it asked for out: an end with no error handed over every row at or past its `page.Start` that its answers advertised, each exactly once, as far as those answers named the window they held and the listing's rows did not change under the read. Any error, `*IncompleteReadError` included, ends it incomplete.
+
+A section read that reached the advertised count while one row came twice, or came unnamed, ends on `StopUnidentified`. The history route has neither a measured row identity nor a measured count under its filter, so that walk reports its ends on progress and the row cap ([Walking a large listing](walks.md#did-the-walk-read-everything)).
 
 Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before, as a fault to investigate rather than as items that went away.
 
