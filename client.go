@@ -158,7 +158,7 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return nil, errors.New("invalid Plex server URL: it must use the http or https scheme")
 	}
-	if parsed.Host == "" {
+	if parsed.Hostname() == "" {
 		return nil, errors.New("invalid Plex server URL: it must include a host")
 	}
 

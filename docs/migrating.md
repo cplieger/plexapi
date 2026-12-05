@@ -236,6 +236,14 @@ Steps:
   still reaches the field. The one route this library builds from an argument templates that
   segment, so a `SharedServers` error names
   `/api/servers/{machineIdentifier}/shared_servers` rather than the identifier you passed.
+- `New` refuses a base URL that carries a port with no host name, such as `http://:32400`. It names
+  the "it must include a host" rule it already uses for `http://`. `url.Parse` fills `Host` with
+  `":32400"` there, so the old check on `Host` alone accepted it. The client then dialed the local
+  machine and sent the token to whatever listened on that port. The plain-HTTP warning stayed
+  silent too, because it read the empty host name as a dotless container name. The usual source is
+  a deployment template such as `http://${PLEX_HOST}:32400` with the variable unset. A consumer
+  with that gap now fails at construction, where it used to start and read the wrong server. Check
+  a base URL you build from a template before you upgrade.
 - Every error that refuses an address names the rule it broke and renders no part of the address:
   `New` answers "invalid Plex server URL" with "it does not parse as a URL", "it must use the http
   or https scheme" or "it must include a host", and no longer quotes the URL or wraps the
