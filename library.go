@@ -50,9 +50,9 @@ func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item
 // SectionItemsPage returns one page of a section listing (see
 // SectionItemsPagePath) and the section's totalSize, under the list cap. An
 // answer listing rows under no totalSize cannot place them and is
-// *IncompleteReadError; one listing no row under none is no rows of 0. An
-// answer counting fewer rows than it listed, holding more rows than page.Size
-// asked for, or naming another offset, is the wire fault the walks refuse.
+// *IncompleteReadError; one listing no row under none is no rows of 0. The
+// wire faults the walks refuse it refuses too: a count below the rows listed,
+// more rows than page.Size, rows from a nonzero offset past the count.
 func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metadataType int, page Page) ([]Item, int64, error) {
 	path, err := SectionItemsPagePath(section, metadataType, page)
 	if err != nil {
@@ -62,21 +62,22 @@ func (c *Client) SectionItemsPage(ctx context.Context, section RatingKey, metada
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := wrongWindow(len(items), page, env.offset); err != nil {
-		return nil, 0, err
-	}
-	if len(items) > page.Size {
-		return nil, 0, oversizePage(len(items), page.Size)
+	n := len(items)
+	if n > page.Size {
+		return nil, 0, oversizePage(n, page.Size)
 	}
 	switch {
-	case env.total != nil && int64(len(items)) > *env.total:
-		return nil, 0, rowsPastTotal(len(items), *env.total)
-	case env.total != nil:
-		return items, *env.total, nil
-	case len(items) > 0:
+	case env.total == nil && n > 0:
 		return nil, 0, &IncompleteReadError{Method: http.MethodGet, Path: requestRoute(path.path), Stop: StopNoTotal}
+	case env.total == nil:
+		return items, 0, nil
+	case int64(n) > *env.total:
+		return nil, 0, rowsPastTotal(n, *env.total)
 	}
-	return items, 0, nil
+	if err := offsetIgnored(n, int64(page.Start), *env.total); err != nil {
+		return nil, 0, err
+	}
+	return items, *env.total, nil
 }
 
 func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, envelope, error) {
@@ -95,11 +96,10 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, envelope,
 // WalkSectionItems pages through a section listing from page.Start, page.Size
 // items per request with one in flight, in SectionItemsPagePath's order and
 // filter. An end with no error handed over every row at or past page.Start
-// its answers advertised, each exactly once, as far as those answers named
-// the window they held and the listing's rows did not change under the read
-// (docs/walks.md); *IncompleteReadError ends one an answer stopped short or
-// left unidentified, and a plain error one whose request or wait failed or
-// whose answer broke a paging rule docs/walks.md lists.
+// its answers advertised, each exactly once, as far as the listing's rows did
+// not change under the read; *IncompleteReadError ends one an answer stopped
+// short, left unidentified or answered an unnamed window, and a plain error
+// one whose answer, request or wait broke a rule docs/walks.md lists.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
 	return walkPages(ctx, listWalk[Item]{
 		page:   page,
@@ -162,15 +162,10 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 		bound:  sinceUnix,
 		rowCap: c.maxListRows,
 		size:   size,
-		fetch: func(ctx context.Context, since int64, size int) ([]Item, int64, error) {
+		fetch: func(ctx context.Context, since int64, size int) ([]Item, *int64, error) {
 			// UpdatedSincePath validated the arguments; a later bound is a checked row's, at or above sinceUnix.
 			rows, env, err := c.listPage(ctx, updatedSincePagePath(section, metadataType, since, size))
-			if env.total == nil {
-				// This walk weighs the count it was given, so an answer carrying
-				// none is read as a listing of none and its rows contradict it.
-				return rows, 0, err
-			}
-			return rows, *env.total, err
+			return rows, env.total, err
 		},
 	})
 }

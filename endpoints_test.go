@@ -1560,6 +1560,9 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 	page := func(total int, rows ...updatedRow) string {
 		return fmt.Sprintf(`{"MediaContainer":{"totalSize":%d,"Metadata":[%s]}}`, total, updatedRowsJSON(rows))
 	}
+	countless := func(rows ...updatedRow) string {
+		return fmt.Sprintf(`{"MediaContainer":{"Metadata":[%s]}}`, updatedRowsJSON(rows))
+	}
 	r := func(key string, at int64) updatedRow { return updatedRow{key: key, updated: at} }
 	tests := []struct {
 		name    string
@@ -1579,6 +1582,12 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 			name:    "empty later page below totalSize",
 			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(4)},
 			want:    "empty page", keys: "a,b,c",
+		},
+		{name: "rows under no totalSize", answers: []string{countless(r("a", 1000))}, want: "under no totalSize"},
+		{
+			name:    "no row and no totalSize after an answer that counted rows",
+			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), countless()},
+			want:    "under no totalSize", keys: "a,b,c",
 		},
 		{
 			name:    "no row past the rows already read",

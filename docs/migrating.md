@@ -10,14 +10,13 @@ when that same answer's `totalSize` said the listing held more. This release mak
 whether it read everything.
 
 The rule is one sentence: **a walk that ends with no error read every row at or past `page.Start`
-that its own answers advertised, as far as those answers named the window they held and the
-listing's rows did not change under the read, and any error ends it incomplete.** Match the new
-error, and keep reading none of them as absence.
+that its own answers advertised, as far as the listing's rows did not change under the read, and
+any error ends it incomplete.** Match the new error, and keep reading none of them as absence.
 
-`docs/walks.md` states the two measured gaps in those clauses: an answer naming no `offset` at all
-says nothing about which window it holds, and a row deleted while another is added mid-read leaves
-a walk that hands over as many distinct rows as its answers counted. The capture that would close
-the first is owed.
+A walk resumed at a nonzero `page.Start` needs one thing more, and `docs/walks.md` states it: its
+first answer has to name that offset in its envelope, or the walk hands its rows over and ends on
+`StopWindowUnconfirmed`. The measured gap in the clause above is a row deleted while another is
+added mid-read, which leaves a walk that hands over as many distinct rows as its answers counted.
 
 What changed in the answers you get:
 
@@ -26,10 +25,11 @@ What changed in the answers you get:
 | a page listing no row while a `totalSize` the walk has seen, that page's own or an earlier one's, advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
 | an answer carrying rows under no `totalSize` while the offsets have not reached a count the read was given | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | nothing places those rows in a listing, so they are not a page of one |
 | an answer carrying rows under no `totalSize` whose rows reach a count an earlier answer of the read gave | no error: the rows | every row the read was told to expect came over, so the missing count leaves nothing outstanding |
-| an answer whose envelope names an `offset` other than the one asked for | a plain error naming both offsets, and none of its rows | the server answered another window than the request asked for, so its rows are not the window; `SectionItemsPage` refuses it the same way |
+| the first answer of a walk resumed at a nonzero `page.Start`, naming another `offset` or naming none | `*IncompleteReadError` with `Stop` `StopWindowUnconfirmed`, every row it offered yielded first | nothing places those rows in the window the walk resumed at, and whether Plex echoes a nonzero start is unmeasured, so the walk reports the window unconfirmed rather than refusing the answer or claiming the read |
+| a section page whose rows run from a nonzero `Page.Start` past its own `totalSize`, read through `SectionItemsPage` | a plain error naming the offset and the count, and none of its rows | the server ignored `X-Plex-Container-Start`, so its rows are not the window asked for; the walks refuse it on the same route |
 | a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back with no row | nothing counts rows there, so the end has to be the server's own; an answer shorter than the window is a capped page, not the end, and it is read on from |
 | any listing answering every offset with the same rows, counted or not, where the read can tell those rows apart (every row of the page named, no identity on two of them) | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever. A page the read cannot tell apart is evidence of no repeat, so the read goes on instead |
-| any section listing, counted or not, handing one row over twice, or leaving one unnamed under a count | `*IncompleteReadError` with `Stop` `StopUnidentified`, every row yielded first | a `ratingKey` names one item, so the same row in two windows is a listing that changed under the read and one row it holds was never handed over. The history route's rows share their fallback identity, so no such stop is read from them |
+| any section listing, counted or not, handing one row over twice | `*IncompleteReadError` with `Stop` `StopUnidentified`, every row yielded first | a `ratingKey` names one item, so the same row in two windows is a listing that changed under the read and one row it holds was never handed over. The history route's rows share their fallback identity, so no such stop is read from them |
 | any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows, with a further request still to go out | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the read stops at the cap instead of reading an origin's count out, so an origin advertising millions of rows does not decide how much one read holds; the bound it holds is the cap plus one answer's rows, because a read still under the cap asks for the next window |
 | a listing one answer delivers whole, counting more rows than `WithMaxListRows` allows | no error: every row it advertised | the cap bounds what a read may go on accumulating, and an answer that reached its listing's count has nothing left to add, so what bounds it is the read cap its path carries |
 | an answer whose `totalSize` is below the rows it delivered, a negative one included | a plain error naming the wrong `totalSize`, and none of its rows | the server contradicted itself: a wire fault, not an incomplete read, and every listing read now gives that answer the same verdict, `SectionItemsPage` and `CountSectionItems` included |
@@ -44,6 +44,11 @@ What changed in the answers you get:
 
 Steps:
 
+- A read resumed at a nonzero `page.Start` ends on `StopWindowUnconfirmed` unless its first answer
+  names that offset in its envelope. Plex is measured to carry the field, and whether it echoes a
+  nonzero start is not, so a resumed read against a server that reports a base offset gets that
+  stop with every row handed over. Read from offset 0, or treat the stop as the weaker signal it
+  is: the rows arrived, the window they came from is unagreed. No answer is refused on the field.
 - Match `*IncompleteReadError`, or `IsIncompleteRead`, wherever a walk's error is handled, and read
   the `Stop` field rather than the numbers to say which stop happened. `Total`, `Read` and `Limit`
   are plain `int64`s, so a log line or a metric label needs no nil check.

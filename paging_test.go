@@ -22,18 +22,20 @@ type pageServer struct {
 }
 
 // pageReply is one served page; a nonzero status replaces the body, noTotal
-// omits totalSize from the envelope, sendOffset adds offset carrying the
-// value in offset, historyKey keys each row the way the history route does,
+// omits totalSize from the envelope, noOffset omits its offset, which
+// otherwise echoes the start the request asked for, namedOffset replaces that
+// echo with offset, historyKey keys each row the way the history route does,
 // and noKeys serves rows that identify nothing.
 type pageReply struct {
-	keys       []int
-	total      int64
-	offset     int64
-	status     int
-	noTotal    bool
-	sendOffset bool
-	historyKey bool
-	noKeys     bool
+	keys        []int
+	total       int64
+	offset      int64
+	status      int
+	noTotal     bool
+	noOffset    bool
+	namedOffset bool
+	historyKey  bool
+	noKeys      bool
 }
 
 func (p *pageServer) recorded() []string {
@@ -71,8 +73,11 @@ func newPageServer(t *testing.T, page func(Page) pageReply, opts ...Option) (*Cl
 				rows = append(rows, fmt.Sprintf(`{"ratingKey":"%d","viewedAt":%d}`, k, 1700000000+k))
 			}
 		}
-		offset := ""
-		if reply.sendOffset {
+		offset := fmt.Sprintf(`"offset":%d,`, start)
+		switch {
+		case reply.noOffset:
+			offset = ""
+		case reply.namedOffset:
 			offset = fmt.Sprintf(`"offset":%d,`, reply.offset)
 		}
 		if reply.noTotal {
@@ -1509,70 +1514,129 @@ func TestWalkSectionItemsTotallessPageReachesTheCount(t *testing.T) {
 	})
 }
 
-// A Plex listing answer names the offset it was answered from
-// (testdata/README.md), so a server that drops X-Plex-Container-Start
-// contradicts the window asked for in its own envelope. A walk resumed at an
-// offset such a server never read from is refused rather than handed the
-// first window as though it were the asked one.
-func TestWalkSectionItemsAnswerNamingAnotherOffset(t *testing.T) {
+// A listing answer carries the offset it was answered from, and whether Plex
+// echoes a nonzero start is unmeasured (testdata/README.md). So a read
+// resumed at a nonzero start claims completeness only where its first answer
+// named that offset: every row of that answer is new, and no identity
+// contradicts a server that answered the listing's head instead.
+func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 	firstWindow := func(reply pageReply) func(Page) pageReply {
 		return func(Page) pageReply { return reply }
 	}
-	t.Run("an offset other than the one asked for is refused", func(t *testing.T) {
-		c, ps := newPageServer(t, firstWindow(pageReply{keys: window(Page{Size: 50}, 100), total: 100, sendOffset: true}))
+	unconfirmed := func(t *testing.T, errs []error, read int64) {
+		t.Helper()
+		if len(errs) != 1 {
+			t.Fatalf("errors = %v, want one", errs)
+		}
+		inc, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v, want *IncompleteReadError", errs[0])
+		}
+		if inc.Stop != StopWindowUnconfirmed || inc.Read != read {
+			t.Errorf("Stop, Read = %v, %d, want %v and %d", inc.Stop, inc.Read, StopWindowUnconfirmed, read)
+		}
+	}
+
+	t.Run("an answer naming another offset hands its rows over unconfirmed", func(t *testing.T) {
+		c, ps := newPageServer(t, firstWindow(pageReply{keys: window(Page{Size: 50}, 100), total: 100, namedOffset: true}))
 		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
-		if len(keys) != 0 || len(errs) != 1 {
-			t.Fatalf("WalkSectionItems(Start 50) = %d keys, errors %v, want no key and one error", len(keys), errs)
+		if len(keys) != 50 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, want the 50 rows handed over", len(keys))
 		}
-		if got, want := errs[0].Error(), "plexapi: server answered 50 rows from offset 0, not the offset 50 asked for"; got != want {
-			t.Errorf("error = %q, want %q", got, want)
-		}
-		if IsIncompleteRead(errs[0]) {
-			t.Errorf("error = %v, want a plain wire fault rather than an incomplete read", errs[0])
-		}
+		unconfirmed(t, errs, 50)
 		if n := len(ps.recorded()); n != 1 {
 			t.Errorf("requests = %d, want 1", n)
 		}
 	})
 
-	t.Run("the offset asked for is read on from", func(t *testing.T) {
+	t.Run("an answer naming no offset leaves the window unconfirmed too", func(t *testing.T) {
+		c, _ := newPageServer(t, firstWindow(pageReply{keys: window(Page{Size: 50}, 100), total: 100, noOffset: true}))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		if len(keys) != 50 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, want the 50 rows handed over", len(keys))
+		}
+		unconfirmed(t, errs, 50)
+	})
+
+	t.Run("a rowless answer naming no offset is unconfirmed as well", func(t *testing.T) {
+		c, _ := newPageServer(t, firstWindow(pageReply{total: 50, noOffset: true}))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		if len(keys) != 0 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, want none", len(keys))
+		}
+		unconfirmed(t, errs, 0)
+	})
+
+	t.Run("a later answer cannot confirm the window", func(t *testing.T) {
 		c, _ := newPageServer(t, func(p Page) pageReply {
-			return pageReply{keys: window(p, 100), total: 100, offset: int64(p.Start), sendOffset: true}
+			reply := pageReply{keys: window(p, 100), total: 100}
+			if p.Start == 50 {
+				reply.namedOffset = true // the head's offset, under the window asked for
+			}
+			return reply
 		})
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 25}, nil))
+		if len(keys) != 50 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, want the 50 rows handed over", len(keys))
+		}
+		unconfirmed(t, errs, 50)
+	})
+
+	t.Run("a totalless listing resumed at a nonzero start is unconfirmed too", func(t *testing.T) {
+		c, _ := newPageServer(t, firstWindow(pageReply{noTotal: true, noOffset: true}))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		if len(keys) != 0 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, want none", len(keys))
+		}
+		unconfirmed(t, errs, 0)
+	})
+
+	t.Run("the offset asked for is read on from and ends complete", func(t *testing.T) {
+		c, _ := newPageServer(t, listing(100))
 		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
 		if len(keys) != 50 || len(errs) != 0 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, errors %v, want 50 keys and no error", len(keys), errs)
 		}
 	})
 
-	t.Run("an answer naming no offset is not refused on a guess", func(t *testing.T) {
-		c, _ := newPageServer(t, firstWindow(pageReply{keys: window(Page{Size: 50}, 100), total: 100}))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
-		if len(keys) != 50 || len(errs) != 0 {
-			t.Errorf("WalkSectionItems(Start 50) = %d keys, errors %v, want the 50 rows and no error", len(keys), errs)
-		}
-	})
-
-	t.Run("a rowless answer names no window", func(t *testing.T) {
-		c, _ := newPageServer(t, firstWindow(pageReply{total: 50, sendOffset: true}))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
-		if len(keys) != 0 || len(errs) != 0 {
-			t.Errorf("WalkSectionItems(Start 50) = %d keys, errors %v, want no row and no error", len(keys), errs)
+	t.Run("a read from offset zero needs no such agreement", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			return pageReply{keys: window(p, 7), total: 7, noOffset: true}
+		})
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		if len(keys) != 7 || len(errs) != 0 {
+			t.Errorf("WalkSectionItems = %d keys, errors %v, want 7 keys and no error", len(keys), errs)
 		}
 	})
 }
 
-func TestSectionItemsPageAnswerNamingAnotherOffset(t *testing.T) {
-	c, _ := newPageServer(t, func(Page) pageReply {
-		return pageReply{keys: window(Page{Size: 3}, 7), total: 7, sendOffset: true}
+// SectionItemsPage hands one window to a caller that asked for it, so no
+// answer of it is refused on the offset field either. What still refuses an
+// answer is the walks' own check: rows from a nonzero offset ending past the
+// count are not the window that offset asked for.
+func TestSectionItemsPageResumedWindow(t *testing.T) {
+	t.Run("an answer naming another offset is handed over", func(t *testing.T) {
+		c, _ := newPageServer(t, func(Page) pageReply {
+			return pageReply{keys: window(Page{Size: 3}, 7), total: 7, namedOffset: true}
+		})
+		items, total, err := c.SectionItemsPage(t.Context(), "2", 0, Page{Start: 4, Size: 3})
+		if len(items) != 3 || total != 7 || err != nil {
+			t.Fatalf("SectionItemsPage(Start 4) = %d items, total %d, err %v, want 3 items, 7 and no error", len(items), total, err)
+		}
 	})
-	items, total, err := c.SectionItemsPage(t.Context(), "2", 0, Page{Start: 4, Size: 3})
-	if len(items) != 0 || total != 0 || err == nil {
-		t.Fatalf("SectionItemsPage(Start 4) = %d items, total %d, err %v, want no item, 0 and an error", len(items), total, err)
-	}
-	if got, want := err.Error(), "plexapi: server answered 3 rows from offset 0, not the offset 4 asked for"; got != want {
-		t.Errorf("error = %q, want %q", got, want)
-	}
+
+	t.Run("rows from a nonzero offset ending past the count are refused", func(t *testing.T) {
+		c, _ := newPageServer(t, func(Page) pageReply {
+			return pageReply{keys: window(Page{Size: 3}, 7), total: 7}
+		})
+		items, total, err := c.SectionItemsPage(t.Context(), "2", 0, Page{Start: 5, Size: 3})
+		if len(items) != 0 || total != 0 || err == nil {
+			t.Fatalf("SectionItemsPage(Start 5) = %d items, total %d, err %v, want no item, 0 and an error", len(items), total, err)
+		}
+		if got, want := err.Error(), "plexapi: server ignored the page offset and sent 3 rows from 5 of 7"; got != want {
+			t.Errorf("error = %q, want %q", got, want)
+		}
+	})
 }
 
 // A page holding more rows than the window asked for places none of them: a
@@ -1580,7 +1644,7 @@ func TestSectionItemsPageAnswerNamingAnotherOffset(t *testing.T) {
 // which is why the walks refuse such an answer on this route too.
 func TestSectionItemsPageOversizeAnswer(t *testing.T) {
 	c, _ := newPageServer(t, func(Page) pageReply {
-		return pageReply{keys: window(Page{Size: 3}, 100), total: 100, sendOffset: true}
+		return pageReply{keys: window(Page{Size: 3}, 100), total: 100}
 	})
 	items, total, err := c.SectionItemsPage(t.Context(), "2", 0, Page{Size: 1})
 	if len(items) != 0 || total != 0 || err == nil {
@@ -1710,6 +1774,19 @@ func TestStopRowLimitMessageSaysWhetherTheRowsArrived(t *testing.T) {
 	}
 }
 
+// The unconfirmed window is the one stop that says nothing about the rows: a
+// read that got them all cannot place them, so the message says which answer
+// left the window unagreed and claims nothing about the listing.
+func TestStopWindowUnconfirmedMessageClaimsNothingAboutTheListing(t *testing.T) {
+	err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopWindowUnconfirmed, Total: 100, Read: 50}
+	msg := err.Error()
+	for _, want := range []string{"first answer", "did not name the offset it asked for", "never that the listing holds nothing more"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("Error() = %q, want it to say %q", msg, want)
+		}
+	}
+}
+
 // An IncompleteReadError a consumer built itself carries no stop, and its
 // message then renders the counts in the order the fields name them: rows got
 // through, then rows expected.
@@ -1733,6 +1810,7 @@ func TestReadStopStringNamesEveryStop(t *testing.T) {
 		{stop: StopRowLimit, want: "StopRowLimit"},
 		{stop: StopNoProgress, want: "StopNoProgress"},
 		{stop: StopUnidentified, want: "StopUnidentified"},
+		{stop: StopWindowUnconfirmed, want: "StopWindowUnconfirmed"},
 		{stop: ReadStop(0), want: "ReadStop(0)"},
 		{stop: ReadStop(9), want: "ReadStop(9)"},
 	}

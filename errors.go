@@ -248,10 +248,14 @@ const (
 	// StopUnidentified is a read of a route whose rows name themselves that
 	// could not tell the rows it handed over apart: its offsets reached the
 	// count its answers advertised with fewer identities than that, or it
-	// handed one identity over twice where no answer counted rows. A listing
-	// reshuffling between two requests produces either. Every row is yielded
-	// before the stop, and Read holds them.
+	// handed one identity over twice where no answer counted rows. Every row
+	// is yielded before the stop, and Read holds them.
 	StopUnidentified
+	// StopWindowUnconfirmed is a read resumed at a nonzero Page.Start whose
+	// first answer named another offset, or none: its rows are all yielded,
+	// and what no answer gave is the agreement that they came from the window
+	// asked for. A read from offset 0 never reports it.
+	StopWindowUnconfirmed
 )
 
 // String names the stop, so a log line or a metric label carries the name
@@ -269,6 +273,8 @@ func (s ReadStop) String() string {
 		return "StopNoProgress"
 	case StopUnidentified:
 		return "StopUnidentified"
+	case StopWindowUnconfirmed:
+		return "StopWindowUnconfirmed"
 	}
 	return fmt.Sprintf("ReadStop(%d)", int(s))
 }
@@ -276,10 +282,10 @@ func (s ReadStop) String() string {
 // IncompleteReadError is returned when a listing read did not deliver the
 // rows it accounted for. A walk ending with no error handed over every row
 // at or past page.Start its answers advertised, each exactly once, as far as
-// those answers named the window they held and the listing's rows did not
-// change under the read (docs/walks.md); any error ends it incomplete. No
-// end here is a verdict on an item: absence stays the caller's conclusion
-// from a complete walk plus a pinned server ([Client.Identity]).
+// the listing's rows did not change under the read (docs/walks.md); any
+// error ends it incomplete. No end here is a verdict on an item: absence
+// stays the caller's conclusion from a complete walk plus a pinned server
+// ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
@@ -289,7 +295,9 @@ type IncompleteReadError struct {
 	Path string
 	// Stop names which answer ended the read.
 	Stop ReadStop
-	// Total is the highest row count the read's answers advertised.
+	// Total is the highest row count the read's answers advertised, and 0
+	// on a route whose count this walk does not weigh ([Client.WalkHistory])
+	// whatever its answers advertised.
 	Total int64
 	// Read is the rows the read got through before it stopped, the rows a
 	// StopNoProgress page handed over twice included. A one-shot read reads
@@ -334,9 +342,12 @@ func (e *IncompleteReadError) Error() string {
 			"that reports this read, never that the rows it did not reach are gone", e.Method, e.Path, e.Read)
 	case StopUnidentified:
 		return fmt.Sprintf("plex %s %s: Plex's pages reached the %d rows they advertised with %d rows "+
-			"handed over, among them a row the answer did not name or one sent twice, so the read cannot "+
-			"say every advertised row came over: that reports this read, never that a row is gone",
-			e.Method, e.Path, e.Total, e.Read)
+			"handed over, one of them sent twice, so the read cannot say every advertised row came over: "+
+			"that reports this read, never that a row is gone", e.Method, e.Path, e.Total, e.Read)
+	case StopWindowUnconfirmed:
+		return fmt.Sprintf("plex %s %s: Plex's first answer to this read did not name the offset it asked "+
+			"for, so the %d rows it handed over cannot be placed in the window the read resumed at: that "+
+			"reports this read, never that the listing holds nothing more", e.Method, e.Path, e.Read)
 	}
 	return fmt.Sprintf("plex %s %s: the read stopped after %d rows of %d",
 		e.Method, e.Path, e.Read, e.Total)
