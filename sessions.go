@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"context"
+	"fmt"
 	"iter"
 )
 
@@ -31,7 +32,7 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 	return walkPages(ctx, listWalk[HistoryEntry]{
 		page:   page,
 		rowCap: c.maxListRows,
-		key:    func(e HistoryEntry) string { return e.HistoryKey },
+		key:    historyEntryKey,
 		wait:   wait,
 		fetch: func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
 			var resp MC[struct {
@@ -56,10 +57,24 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 }
 
 // maxHistoryKeyBytes bounds HistoryEntry.HistoryKey. A longer key is
-// dropped rather than cut, because a cut key could collide with another. A
-// page holding such a row cannot be compared with the page before it, so it
-// is the growth bound and the row cap that catch an unpaged history listing.
+// dropped rather than cut, because a cut key could collide with another.
 const maxHistoryKeyBytes = 512
+
+// historyEntryKey identifies one history row, so a page repeating the page
+// before it is recognised. historyKey is the route's own row identity, and
+// whether its rows carry one is unmeasured (the capture is owed in
+// testdata/README.md), so a row without it is keyed on the fields the route
+// does carry, which together name one view of one item by one account. A row
+// carrying neither has no identity and the walk refuses its page.
+func historyEntryKey(e HistoryEntry) string {
+	if e.HistoryKey != "" {
+		return e.HistoryKey
+	}
+	if e.RatingKey == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/%d/%d", e.RatingKey, e.ViewedAt, e.AccountID)
+}
 
 type historyRow struct {
 	RatingKey  string    `json:"ratingKey"`

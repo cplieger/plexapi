@@ -228,8 +228,9 @@ const (
 	// further request still to go out. An answer that completed the listing is
 	// not weighed, having nothing left to accumulate, and no origin's count
 	// sets a caller's budget. An offset read yields the answer that reached the
-	// cap; [Client.UpdatedSince] weighs an advertised count before yielding and
-	// ends as an offset read does once its own yielded rows pass the cap.
+	// cap; [Client.UpdatedSince] weighs a count its answer left undelivered
+	// before yielding, and ends as an offset read does once its own yielded
+	// rows pass the cap.
 	StopRowLimit
 	// StopNoProgress is a page repeating the rows the page before it
 	// delivered: the server is answering every offset with the same window,

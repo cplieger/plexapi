@@ -61,8 +61,9 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 	}
 	got, err := w.fetch(ctx, p.next)
 	p.route = got.route
+	keys := rowKeys(got.rows, w.key)
 	if err == nil {
-		err = p.checkAnswer(len(got.rows), got.total)
+		err = p.checkAnswer(keys, got.total)
 	}
 	if err != nil {
 		yield(zero, err)
@@ -73,27 +74,24 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 			return false
 		}
 	}
-	done, err := p.advance(len(got.rows), got.total, rowKeys(got.rows, w.key))
+	done, err := p.advance(len(got.rows), got.total, keys)
 	if err != nil {
 		yield(zero, err)
 	}
 	return !done
 }
 
-// rowKeys is the page's rows by identity, nil when any row's is empty:
-// slices.Equal(nil, nil) is true, so a page that cannot be identified must
-// not be compared with the page before it.
+// rowKeys is the page's rows by identity, nil for a page holding no row:
+// slices.Equal(nil, nil) is true, so a page with no row must not be compared
+// with the page before it. checkAnswer refuses a page whose rows are not all
+// identified, so every key a compared page holds names a row.
 func rowKeys[T any](rows []T, key func(T) string) []string {
 	if len(rows) == 0 {
 		return nil
 	}
 	keys := make([]string, 0, len(rows))
 	for i := range rows {
-		k := key(rows[i])
-		if k == "" {
-			return nil
-		}
-		keys = append(keys, k)
+		keys = append(keys, key(rows[i]))
 	}
 	return keys
 }
@@ -117,13 +115,20 @@ type pager struct {
 }
 
 // checkAnswer refuses an answer whose own numbers contradict the listing it
-// says it is part of, before any of its rows is yielded. A totalSize below
-// the rows delivered, a negative one included, is the wire fault walkUpdated
-// refuses in the same words: one answer shape has one verdict in both walks.
-func (p *pager) checkAnswer(n int, total *int64) error {
+// says it is part of, or whose rows cannot all be identified, before any of
+// its rows is yielded. A totalSize below the rows delivered, a negative one
+// included, and a row with no identity are the wire faults walkUpdated
+// refuses too: one answer shape has one verdict in both walks. The
+// repeated-page stop rests on the identity half, a page holding an unnamed
+// row being one no comparison can recognise.
+func (p *pager) checkAnswer(keys []string, total *int64) error {
+	if i := slices.Index(keys, ""); i >= 0 {
+		return fmt.Errorf("plexapi: server sent a row with no identity at offset %d", p.next.Start+i)
+	}
 	if total == nil {
 		return nil
 	}
+	n := len(keys)
 	if int64(n) > *total {
 		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, *total)
 	}
@@ -148,9 +153,10 @@ func (p *pager) offsetIgnored(n int, total int64) error {
 
 // advance reports whether the walk has ended after a page of n rows whose
 // envelope advertised total rows, nil when it carried no totalSize; keys is
-// that page's rows by identity, nil when they have none. A page repeating the
-// page before it is a server whose rest cannot be paged to, whatever its
-// envelope counted. The error says why an ended walk is incomplete.
+// that page's rows by identity, nil for a page holding no row. A page
+// repeating the page before it is a server whose rest cannot be paged to,
+// whatever its envelope counted. The error says why an ended walk is
+// incomplete.
 func (p *pager) advance(n int, total *int64, keys []string) (bool, error) {
 	if n > math.MaxInt-p.next.Start {
 		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
@@ -403,7 +409,11 @@ func (w *updatedWalk) checkCounts(n, want int, total int64) error {
 		return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, total)
 	case n == 0 && w.lastTotal > 0:
 		return w.incomplete(StopBelowTotal)
-	case total > w.spec.rowCap:
+	// Only an answer with a further request behind it is weighed against the
+	// cap: one that delivered every row it counted has nothing left to
+	// accumulate, the cap bounding the rows a read must hold rather than the
+	// listing's size.
+	case total > w.spec.rowCap && int64(n) < total:
 		return w.rowCapped()
 	}
 	return nil

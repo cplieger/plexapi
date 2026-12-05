@@ -22,6 +22,7 @@ What changed in the answers you get:
 | any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows, with a further request still to go out | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the read stops at the cap instead of reading an origin's count out, so an origin advertising millions of rows does not decide how much one read holds; the bound it holds is the cap plus one answer's rows, because a read still under the cap asks for the next window |
 | a listing one answer delivers whole, counting more rows than `WithMaxListRows` allows | no error: every row it advertised | the cap bounds what a read may go on accumulating, and an answer that reached its listing's count has nothing left to add, so what bounds it is the read cap its path carries |
 | an answer whose `totalSize` is below the rows it delivered, a negative one included | a plain error naming the wrong `totalSize`, and none of its rows | the server contradicted itself: a wire fault, not an incomplete read, and both walks now give that answer the same verdict |
+| a page holding a row that identifies nothing: no `ratingKey` on a section listing, and neither `historyKey` nor a `ratingKey` on a history row | a plain error naming the offset of that row, and none of that page's rows | a row with no identity cannot be recognised when the server sends it again, so admitting the page would turn the repeated-page stop off for that listing |
 | the same answer, read through `SectionItemsPage` or `CountSectionItems` | the same error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope listing no row under no `totalSize` as a walk's first answer, or one whose `totalSize` is 0 with no earlier answer of the read counting more | no error, no row | unchanged: that is the answer a server genuinely holding nothing writes |
 | a page answered from a `page.Start` at or past the `totalSize` it advertises | no error, no row | the walk asked for a window the listing has no row in, so it read that window out; a caller resuming at the offset it stopped at gets this answer |
@@ -100,6 +101,11 @@ Steps:
   twice and leave another unread with no error at all. Where that matters, narrow `sinceUnix` until
   one answer covers the window, and reconcile the rows by `HistoryKey`. A section walk has no such
   gap inside a second.
+- `WalkHistory` recognises a repeated page by each row's `historyKey`, and by the view a row names
+  (`ratingKey`, `viewedAt` and `accountID` together) where the route sends none: whether its rows
+  carry a `historyKey` is unmeasured, and that capture is owed in `testdata/README.md`. A proxy or a
+  fixture that strips both identities from a history row now gets a plain error, where before it got
+  a walk with the repeated-page stop silently off.
 - `UpdatedSince` is the one listing read that still refuses a server advertising no `totalSize` at
   all: the bound it stops an endless listing at is the first answer's count plus `size`, so an answer
   listing rows under no count ends it on `StopNoTotal`. Read such a server's sections with

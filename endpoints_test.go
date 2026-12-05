@@ -1562,6 +1562,24 @@ func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
 	}
 }
 
+// An answer that delivers every row it counted finishes the read, so the row
+// cap does not weigh it: there is no further request for those rows to be
+// held against.
+func TestUpdatedSinceWholeListingPastTheRowCapEndsClean(t *testing.T) {
+	s := &updatedServer{rows: distinctRows(8)}
+	c := newUpdatedServer(t, s, WithMaxListRows(3))
+	keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 8, nil))
+	if got, want := strings.Join(keys, ","), "0,1,2,3,4,5,6,7"; got != want {
+		t.Errorf("keys = %s, want %s (one answer delivered the listing)", got, want)
+	}
+	if len(errs) != 0 {
+		t.Errorf("errors = %v, want none: the read is finished, so the cap has nothing to bound", errs)
+	}
+	if n := len(s.recorded()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+}
+
 // A listing whose at-or-after-bound count stays under the cap while its rows
 // keep arriving is stopped by the rows the walk has read, as the offset walks
 // are. No recording covers a section edited as fast as it is read, so this
