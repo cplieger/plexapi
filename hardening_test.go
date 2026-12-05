@@ -531,6 +531,16 @@ func TestAddressErrorsNameTheRuleAndRenderNoAddress(t *testing.T) {
 			rule: "must include a host",
 		},
 		{
+			// A port with no host name: url.Parse fills Host with ":32400",
+			// which is not empty, so a check on Host alone lets this through
+			// and the client dials the local machine with the token. The
+			// usual source is a template like http://${PLEX_HOST}:32400
+			// with the variable unset.
+			name: "port without host",
+			url:  "http://:32400?X-Plex-Token=" + credentialToken,
+			rule: "must include a host",
+		},
+		{
 			name: "the token pasted in as the address",
 			url:  credentialToken,
 			rule: "http or https scheme",
