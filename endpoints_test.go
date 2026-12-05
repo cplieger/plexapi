@@ -1185,7 +1185,7 @@ func (s *updatedServer) recorded() []string {
 	return slices.Clone(s.queries)
 }
 
-func newUpdatedServer(t *testing.T, s *updatedServer) *Client {
+func newUpdatedServer(t *testing.T, s *updatedServer, opts ...Option) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -1221,7 +1221,7 @@ func newUpdatedServer(t *testing.T, s *updatedServer) *Client {
 		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, len(kept), len(page), updatedRowsJSON(page))
 	}))
 	t.Cleanup(srv.Close)
-	return newTestClient(t, srv, WithMaxAttempts(1))
+	return newTestClient(t, srv, append([]Option{WithMaxAttempts(1)}, opts...)...)
 }
 
 func updatedRowsJSON(rows []updatedRow) string {
@@ -1283,9 +1283,9 @@ func TestUpdatedSincePages(t *testing.T) {
 			t.Errorf("keys = %s, want %s", got, want)
 		}
 		wantQueries := []string{
-			"type=4&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-			"type=4&sort=updatedAt:asc&updatedAt>=1002&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
-			"type=4&sort=updatedAt:asc&updatedAt>=1005&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+			"type=4&sort=updatedAt:asc&updatedAt>=1002&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc&updatedAt>=1005&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
 		}
 		if got := s.recorded(); !slices.Equal(got, wantQueries) {
 			t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1408,9 +1408,9 @@ func TestUpdatedSinceTiesSpanPages(t *testing.T) {
 		t.Errorf("keys %s, errors %v, want %s and none", got, errs, want)
 	}
 	wantQueries := []string{
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
 	}
 	if got := s.recorded(); !slices.Equal(got, wantQueries) {
 		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1630,4 +1630,53 @@ func TestUpdatedSinceGrowthBound(t *testing.T) {
 	if n := len(s.recorded()); n != 3 {
 		t.Errorf("requests = %d, want 3", n)
 	}
+}
+
+// The caller's row cap binds the incremental read as it binds the paged ones:
+// no count the answering server chose decides how many rows one read holds.
+func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
+	t.Run("a count above the cap", func(t *testing.T) {
+		s := &updatedServer{rows: distinctRows(8)}
+		c := newUpdatedServer(t, s, WithMaxListRows(4))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		if got, want := strings.Join(keys, ","), "0,1,2"; got != want || len(errs) != 1 {
+			t.Fatalf("UpdatedSince = %s, errors %v, want %s and one error", got, errs, want)
+		}
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if iw.Stop != StopRowLimit || iw.Total != 8 || iw.Read != 3 || iw.Limit != 4 {
+			t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 8, 3 and 4",
+				iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
+		}
+		if got, want := iw.Path, "/library/sections/2/all"; got != want {
+			t.Errorf("Path = %q, want %q", got, want)
+		}
+		if n := len(s.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1 (the rows past the cap are never asked for)", n)
+		}
+	})
+
+	t.Run("rows read past the cap under a count inside it", func(t *testing.T) {
+		s := &updatedServer{rows: distinctRows(5), change: func(n int, rows []updatedRow) []updatedRow {
+			if n == 1 {
+				return append(rows, updatedRow{key: "a", updated: 1005}, updatedRow{key: "b", updated: 1006})
+			}
+			return rows
+		}}
+		c := newUpdatedServer(t, s, WithMaxListRows(5))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		if got, want := strings.Join(keys, ","), "0,1,2,3,4,a"; got != want || len(errs) != 1 {
+			t.Fatalf("UpdatedSince = %s, errors %v, want %s and one error", got, errs, want)
+		}
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if iw.Stop != StopRowLimit || iw.Total != 5 || iw.Read != 6 || iw.Limit != 5 {
+			t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 5, 6 and 5",
+				iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
+		}
+	})
 }

@@ -57,8 +57,9 @@ Steps:
   a new failure on an artist, photo or home-video section. Both captures that would settle it are
   recorded as owed in `testdata/README.md`.
 - Until then, an item added, removed **or updated** mid-read can be skipped or read twice in an
-  unmeasured order, and a read can report complete when it did: that risk is the one every released
-  version carries, and `StopNoProgress` catches only the case where the server repeats a page.
+  unmeasured order. A row handed over twice is caught: the read weighs what it delivered by row
+  identity, so it ends on the new `StopUnidentified` rather than reporting complete. A row deleted
+  while another arrives is not, and such a read can still end complete having missed one.
   Reconcile by reading the section out again and comparing.
 - **`RecentlyAdded` and `History` are the two listing reads that report no completeness, and
   neither pages.** Each reads its window in one capped answer, as it did before this release, so a
@@ -73,13 +74,16 @@ Steps:
 - `WithMaxListRows` is new, defaulting to `DefaultMaxListRows`: the rows one paged listing read may
   hold, counted from its own `page.Start` so a resumed window is judged by its own rows.
   Every paged read ends on `StopRowLimit` rather than reading out a count above it, unless one
-  answer already delivered the listing whole.
+  answer already delivered the listing whole. `UpdatedSince` is held to it too, so that walk now
+  has one `*IncompleteReadError` end where it had none.
   Raise it for a library genuinely larger than the default; its derivation is in its own
   documentation.
-- The paged section reads and `RecentlyAdded` now send `includeGuids=1`, so the rows from
-  `SectionItems`, `SectionItemsPage`, `WalkSectionItems` and `RecentlyAdded` ask for their external
-  `Guid` array; `UpdatedSince` is untouched by this release and asks the plain listing. A test or proxy rule that pins those request strings has to be updated; nothing in
-  the decoded rows was removed. It is the same request count as before.
+- Every section listing read now sends `includeGuids=1`, so the rows from `SectionItems`,
+  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince` ask for their external
+  `Guid` array, with no read left out. A test or proxy rule that pins those request strings has to
+  be updated; nothing in the decoded rows was removed. It is the same request count as before, and
+  a listing row measures 2.6 KB plain against 66 bytes for two identifiers, under a 40 MB cap
+  (`testdata/README.md`).
 - What a listing row does with that parameter is not measured: the capture set predates it and the
   measurement is owed in `testdata/README.md`, so read a blank `Guid` array on a listing row as
   unmeasured rather than as an item with no external identifier, and confirm it by key, where an
@@ -88,20 +92,25 @@ Steps:
   and gets rows without that array.
 - The two walks send different queries, and the route is why: `/status/sessions/history/all` answers
   400 to any comma-bearing sort, measured, so `WalkHistory` sends `sort=viewedAt:asc` alone, while a
-  section page sends no sort at all. Neither read can order a tied second, so neither nil end
-  identifies the rows it counted, which `docs/walks.md` states for both.
-- What the history route's single sort key costs a caller: a `WalkHistory` nil end counts rows
-  rather than identifying them, so a `viewedAt` second split across two pages can hand one row over
-  twice and leave another unread with no error at all, unless the repeat fills a whole page, which
-  ends the walk on `StopNoProgress`. Where that matters, narrow `sinceUnix` until one answer covers
-  the window, and reconcile the rows by `HistoryKey`.
+  section page sends no sort at all. Neither read can order a tied second, so on both a row that
+  comes over twice ends the read on `StopUnidentified` rather than completing it, which
+  `docs/walks.md` states for both.
+- What the history route's single sort key costs a caller: a `viewedAt` second split across two
+  pages can hand one row over twice and leave another unread, which ends the walk on
+  `StopUnidentified`, or on `StopNoProgress` where the repeat fills a whole page. Either way the
+  rows come over first and no end claims the count. Where that matters, narrow `sinceUnix` until one
+  answer covers the window, and reconcile the rows by `HistoryKey`.
 - `WalkHistory` recognises a repeated page by each row's `historyKey`, and by the view a row names
   (`ratingKey`, `viewedAt` and `accountID` together) where the route sends none: whether its rows
-  carry a `historyKey` is unmeasured, and that capture is owed in `testdata/README.md`. A proxy or a
-  fixture that strips both identities from a history row now gets a plain error, where before it got
-  a walk with the repeated-page stop silently off.
-- `UpdatedSince` reports no completeness and is unchanged by this release. It is still the one
-  listing read that refuses a server advertising no `totalSize` at all: the bound it stops an endless
+  carry a `historyKey` is unmeasured, and that capture is owed in `testdata/README.md`.
+- Two plays of one item by one account inside one second share that fallback, so a page holding both
+  is one the walk cannot tell apart: it reads on, and ends on `StopUnidentified` or at the row cap
+  rather than being cut short by a repeat that never happened. A row carrying neither identity is
+  handed over the same way, and a `historyKey` past the 512 bytes `HistoryEntry.HistoryKey` carries
+  still identifies its row.
+- `UpdatedSince` reports no completeness beyond the row cap, and nothing else about it changed
+  except the `includeGuids=1` above. It is still the one listing read that refuses a server
+  advertising no `totalSize` at all: the bound it stops an endless
   listing at is the first answer's count plus `size`, so an answer listing rows under no count ends
   it with a plain error naming the wrong `totalSize`. Read such a server's sections with
   `WalkSectionItems` or `SectionItems`, which page on instead.

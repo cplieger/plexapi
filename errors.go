@@ -235,6 +235,13 @@ const (
 	// so the rest of the listing cannot be reached by paging. That page's
 	// rows are yielded a second time before the stop and Read counts them.
 	StopNoProgress
+	// StopUnidentified is a read whose offsets reached the count its answers
+	// advertised while the rows it handed over could not be told apart that
+	// many times: a row the answer left unnamed, or one identity delivered
+	// twice, which a listing reshuffling between two requests produces. The
+	// rows are yielded before the stop; what the read did not reach is the
+	// difference between Total and the identities it could name.
+	StopUnidentified
 )
 
 // String names the stop, so a log line or a metric label carries the name
@@ -250,6 +257,8 @@ func (s ReadStop) String() string {
 		return "StopRowLimit"
 	case StopNoProgress:
 		return "StopNoProgress"
+	case StopUnidentified:
+		return "StopUnidentified"
 	}
 	return fmt.Sprintf("ReadStop(%d)", int(s))
 }
@@ -257,11 +266,11 @@ func (s ReadStop) String() string {
 // IncompleteReadError is returned when a listing read did not deliver the
 // rows it accounted for: Stop names which stop happened, Read is the rows the
 // read got through, and Total the highest row count its answers advertised (0
-// when none did). A walk ending with no error read every row at or past
-// page.Start its answers advertised, and any error ends it incomplete. No end
-// here is a verdict on an item: no listing answer names the server that
-// answered it, so absence stays the caller's conclusion from a complete walk
-// plus a pinned server ([Client.Identity]).
+// when none did). A walk ending with no error handed over every row at or
+// past page.Start its answers advertised, each exactly once, and any error
+// ends it incomplete. No end here is a verdict on an item: no listing answer
+// names the server that answered it, so absence stays the caller's conclusion
+// from a complete walk plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
@@ -317,6 +326,11 @@ func (e *IncompleteReadError) Error() string {
 		return fmt.Sprintf("plex %s %s: Plex answered the next page with the rows of the page before "+
 			"it, so paging cannot reach the rest of this listing and the read stopped after %d rows: "+
 			"that reports this read, never that the rows it did not reach are gone", e.Method, e.Path, e.Read)
+	case StopUnidentified:
+		return fmt.Sprintf("plex %s %s: Plex's pages reached the %d rows they advertised with %d rows "+
+			"handed over, among them a row the answer did not name or one sent twice, so the read cannot "+
+			"say every advertised row came over: that reports this read, never that a row is gone",
+			e.Method, e.Path, e.Total, e.Read)
 	}
 	return fmt.Sprintf("plex %s %s: the read stopped after %d rows of %d",
 		e.Method, e.Path, e.Read, e.Total)

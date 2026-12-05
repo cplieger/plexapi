@@ -27,14 +27,13 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 // request, under the general read cap. It stops, fails and calls a non-nil
 // wait as WalkSectionItems does, *IncompleteReadError included. Two limits
 // are the route's, not this package's, and docs/walks.md states both: it
-// takes no second sort key, so a tied viewedAt second can hand one row over
-// twice and leave another unread while the count adds up, and its counted
-// ends rest on an owed capture of whether its totalSize counts the filter.
+// takes no second sort key, so a tied viewedAt second can hand a row over
+// twice and end the read on StopUnidentified, and its counted ends rest on
+// an owed capture of whether its totalSize counts the filter.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wait func(context.Context) error) iter.Seq2[HistoryEntry, error] {
 	return walkPages(ctx, listWalk[HistoryEntry]{
 		page:   page,
 		rowCap: c.maxListRows,
-		key:    historyEntryKey,
 		wait:   wait,
 		fetch: func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
 			var resp MC[struct {
@@ -45,14 +44,18 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 			if err := fetchPath(ctx, c, path, &resp); err != nil {
 				return listedPage[HistoryEntry]{}, err
 			}
-			entries := make([]HistoryEntry, 0, len(resp.MediaContainer.Metadata))
-			for _, r := range resp.MediaContainer.Metadata {
+			rows := resp.MediaContainer.Metadata
+			entries := make([]HistoryEntry, 0, len(rows))
+			ids := make([]rowID, 0, len(rows))
+			for _, r := range rows {
 				entries = append(entries, r.entry())
+				ids = append(ids, historyRowID(r))
 			}
 			return listedPage[HistoryEntry]{
 				route: requestRoute(path.path),
 				total: resp.MediaContainer.TotalSize,
 				rows:  entries,
+				ids:   ids,
 			}, nil
 		},
 	})
@@ -62,20 +65,22 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 // dropped rather than cut, because a cut key could collide with another.
 const maxHistoryKeyBytes = 512
 
-// historyEntryKey identifies one history row, so a page repeating the page
-// before it is recognised. historyKey is the route's own row identity, and
-// whether its rows carry one is unmeasured (the capture is owed in
-// testdata/README.md), so a row without it is keyed on the fields the route
-// does carry, which together name one view of one item by one account. A row
-// carrying neither has no identity and the walk refuses its page.
-func historyEntryKey(e HistoryEntry) string {
-	if e.HistoryKey != "" {
-		return e.HistoryKey
+// historyRowID identifies one history row of the wire answer, so a page
+// repeating the page before it is recognised. It reads historyKey as
+// received, the length bound being on what HistoryEntry carries rather than
+// on what names a row, and falls back to the fields the route always carries,
+// whether its rows hold a historyKey being unmeasured (testdata/README.md).
+// Those three do not name a row uniquely, two plays of one item by one
+// account inside one viewedAt second sharing them, which is why a page
+// holding one identity twice stops nothing.
+func historyRowID(r historyRow) rowID {
+	if r.HistoryKey != "" {
+		return rowDigest(r.HistoryKey)
 	}
-	if e.RatingKey == "" {
-		return ""
+	if r.RatingKey == "" {
+		return rowID{}
 	}
-	return fmt.Sprintf("%s/%d/%d", e.RatingKey, e.ViewedAt, e.AccountID)
+	return rowDigest(fmt.Sprintf("%s/%d/%d", r.RatingKey, int64(r.ViewedAt), int64(r.AccountID)))
 }
 
 type historyRow struct {

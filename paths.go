@@ -117,7 +117,8 @@ func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (Li
 
 // UpdatedSincePath returns a section's listing path filtered server-side to
 // items of metadataType (MetadataTypeMovie or MetadataTypeEpisode) whose
-// updatedAt is at or after sinceUnix, oldest update first. It refuses an
+// updatedAt is at or after sinceUnix, oldest update first, asking for each
+// row's external GUIDs as every section listing read does. It refuses an
 // invalid section key, any other metadata type and a negative bound.
 func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
@@ -134,7 +135,7 @@ func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (Lis
 
 func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d",
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d&includeGuids=1",
 			section.String(), metadataType, sinceUnix),
 		kind: callByObject,
 	}

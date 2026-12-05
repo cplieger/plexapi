@@ -148,9 +148,10 @@ func WithMaxListBodyBytes(n int64) Option {
 // WithMaxListRows sets the row cap one paged listing read may hold with a
 // further request still to go out: such a read ends on *IncompleteReadError
 // (default DefaultMaxListRows). An answer that delivered its listing whole is
-// handed over under the body cap [WithMaxListBodyBytes] sets instead. It
-// bounds [Client.SectionItems], [Client.WalkSectionItems] and
-// [Client.WalkHistory]. Non-positive values are ignored.
+// handed over under the body cap [WithMaxListBodyBytes] sets instead. Every
+// paged listing read is held to it, [Client.SectionItems],
+// [Client.WalkSectionItems], [Client.WalkHistory] and [Client.UpdatedSince].
+// Non-positive values are ignored.
 func WithMaxListRows(n int64) Option {
 	return func(o *options) {
 		if n > 0 {

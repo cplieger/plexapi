@@ -85,18 +85,21 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, *int64, e
 
 // WalkSectionItems pages through a section listing from page.Start, page.Size
 // items per request with one in flight, in SectionItemsPagePath's order and
-// filter. An end with no error read out every row at or past page.Start its
-// answers advertised; *IncompleteReadError ends one an answer stopped short
-// (docs/walks.md), and a plain error one whose request or wait failed, whose
-// answer contradicted the paging asked for, or whose listing still grew
-// page.Size rows past the first totalSize. An item added, removed or updated
-// mid-walk can be skipped or read twice.
+// filter. An end with no error handed over every row at or past page.Start
+// its answers advertised, each exactly once; *IncompleteReadError ends one an
+// answer stopped short or left unidentified (docs/walks.md), and a plain
+// error one whose request or wait failed, whose answer contradicted the
+// paging asked for or left a row with no ratingKey, or whose listing still
+// grew page.Size rows past the first totalSize.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
 	return walkPages(ctx, listWalk[Item]{
 		page:   page,
 		rowCap: c.maxListRows,
-		key:    func(it Item) string { return it.RatingKey },
-		wait:   wait,
+		// A listing row with no ratingKey names no library item, so this
+		// route answering one is a wire fault rather than a row the walk
+		// cannot place.
+		unnamedIsFault: true,
+		wait:           wait,
 		fetch: func(ctx context.Context, p Page) (listedPage[Item], error) {
 			path, err := SectionItemsPagePath(section, metadataType, p)
 			if err != nil {
@@ -106,7 +109,11 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 			if err != nil {
 				return listedPage[Item]{}, err
 			}
-			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: items}, nil
+			ids := make([]rowID, 0, len(items))
+			for i := range items {
+				ids = append(ids, rowDigest(items[i].RatingKey))
+			}
+			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: items, ids: ids}, nil
 		},
 	})
 }
@@ -127,25 +134,33 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 
 // UpdatedSince walks a section's items of metadataType updated at or after
 // sinceUnix (UpdatedSincePath), oldest update first, up to size new items per
-// request, calling a non-nil wait before each. Each request reads from the
-// first item updated at or after the newest updatedAt yielded, so an item that
-// changes mid-walk never hides an unread one; an updated one comes again.
-// Every error is yielded once and ends the walk: a bad argument, a failed wait
-// or request, an answer that ignores the filter, sort, size or totalSize or
-// repeats or omits a ratingKey, and growth past the first totalSize plus size.
+// request, calling a non-nil wait before each, under the row cap
+// [WithMaxListRows] sets. Each request reads from the first item updated at
+// or after the newest updatedAt yielded, so an item that changes mid-walk
+// never hides an unread one; an updated one comes again. Every error is
+// yielded once and ends the walk, the cap's *IncompleteReadError with
+// StopRowLimit among them (docs/walks.md lists them).
 func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int, wait func(context.Context) error) iter.Seq2[Item, error] {
-	if _, err := UpdatedSincePath(section, metadataType, sinceUnix); err != nil {
+	path, err := UpdatedSincePath(section, metadataType, sinceUnix)
+	if err != nil {
 		return func(yield func(Item, error) bool) { yield(Item{}, err) }
 	}
-	return walkUpdated(ctx, sinceUnix, size, wait, func(ctx context.Context, since int64, size int) ([]Item, int64, error) {
-		// UpdatedSincePath validated the arguments; a later bound is a checked row's, at or above sinceUnix.
-		rows, total, err := c.listPage(ctx, updatedSincePagePath(section, metadataType, since, size))
-		if total == nil {
-			// This walk weighs the count it was given, so an answer carrying
-			// none is read as a listing of none and its rows contradict it.
-			return rows, 0, err
-		}
-		return rows, *total, err
+	return walkUpdated(ctx, updatedRead{
+		route:  requestRoute(path.path),
+		wait:   wait,
+		bound:  sinceUnix,
+		rowCap: c.maxListRows,
+		size:   size,
+		fetch: func(ctx context.Context, since int64, size int) ([]Item, int64, error) {
+			// UpdatedSincePath validated the arguments; a later bound is a checked row's, at or above sinceUnix.
+			rows, total, err := c.listPage(ctx, updatedSincePagePath(section, metadataType, since, size))
+			if total == nil {
+				// This walk weighs the count it was given, so an answer carrying
+				// none is read as a listing of none and its rows contradict it.
+				return rows, 0, err
+			}
+			return rows, *total, err
+		},
 	})
 }
 

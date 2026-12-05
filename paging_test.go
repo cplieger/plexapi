@@ -661,9 +661,11 @@ func TestWalkHistoryRepeatedPageStops(t *testing.T) {
 }
 
 // A page holding a row that identifies nothing cannot be compared with the
-// page before it, so the walk refuses it rather than reading a listing whose
-// repeats it could not recognise. None of that page's rows is yielded.
-func TestWalkRefusesAPageHoldingAnUnidentifiedRow(t *testing.T) {
+// page before it. On the section route a row with no ratingKey is a wire
+// fault and the walk refuses the page; on the history route, where whether a
+// row carries a historyKey is unmeasured, the rows are handed over and the
+// read reports that it cannot say they were all distinct.
+func TestWalkPageHoldingAnUnidentifiedRow(t *testing.T) {
 	unidentified := func(p Page) pageReply {
 		return pageReply{keys: window(p, 6), total: 6, noKeys: true}
 	}
@@ -684,13 +686,20 @@ func TestWalkRefusesAPageHoldingAnUnidentifiedRow(t *testing.T) {
 		}
 	})
 	t.Run("history", func(t *testing.T) {
-		c, _ := newPageServer(t, unidentified)
+		c, ps := newPageServer(t, unidentified)
 		entries, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}, nil))
-		if len(entries) != 0 || len(errs) != 1 {
-			t.Fatalf("WalkHistory = %d entries, errors %v, want no row and one error", len(entries), errs)
+		if len(entries) != 6 || len(errs) != 1 {
+			t.Fatalf("WalkHistory = %d entries, errors %v, want the 6 rows and one error", len(entries), errs)
 		}
-		if want := "plexapi: server sent a row with no identity at offset 0"; errs[0].Error() != want {
-			t.Errorf("error = %q, want %q", errs[0], want)
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if iw.Stop != StopUnidentified || iw.Total != 6 || iw.Read != 6 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 6", iw.Stop, iw.Total, iw.Read, StopUnidentified)
+		}
+		if n := len(ps.recorded()); n != 2 {
+			t.Errorf("requests = %d, want 2 (the rows are read, the count is not claimed)", n)
 		}
 	})
 }
@@ -1579,6 +1588,7 @@ func TestReadStopStringNamesEveryStop(t *testing.T) {
 		{stop: StopBelowTotal, want: "StopBelowTotal"},
 		{stop: StopRowLimit, want: "StopRowLimit"},
 		{stop: StopNoProgress, want: "StopNoProgress"},
+		{stop: StopUnidentified, want: "StopUnidentified"},
 		{stop: ReadStop(0), want: "ReadStop(0)"},
 		{stop: ReadStop(9), want: "ReadStop(9)"},
 	}
@@ -1588,5 +1598,126 @@ func TestReadStopStringNamesEveryStop(t *testing.T) {
 				t.Errorf("ReadStop(%d).String() = %q, want %q", int(tt.stop), got, tt.want)
 			}
 		})
+	}
+}
+
+// Two plays of one item by one account inside one viewedAt second carry the
+// same identity, so a page covered by such a run is evidence of nothing: the
+// walk reads past it and reports that it cannot tell its rows apart, rather
+// than calling it a server stuck at one window and dropping the rest.
+func TestHistoryWalkReadsPastCollidingRows(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
+		rows := []string{}
+		for k := start; k < start+2 && k < 5; k++ {
+			if k < 4 { // one item, one account, one second, four plays
+				rows = append(rows, `{"ratingKey":"7","accountID":1,"viewedAt":1700000000}`)
+				continue
+			}
+			rows = append(rows, `{"ratingKey":"8","accountID":1,"viewedAt":1700000009}`)
+		}
+		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":5,"size":%d,"Metadata":[%s]}}`, len(rows), strings.Join(rows, ","))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	if len(keys) != 5 || len(errs) != 1 {
+		t.Fatalf("WalkHistory = %d entries, errors %v, want all 5 rows and one error", len(keys), errs)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopUnidentified || iw.Total != 5 || iw.Read != 5 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 5 and 5", iw.Stop, iw.Total, iw.Read, StopUnidentified)
+	}
+}
+
+// A historyKey past the length HistoryEntry carries still identifies its row,
+// the bound being on what the walk hands the caller rather than on what names
+// a row, so such a page is read out instead of refused.
+func TestHistoryWalkIdentifiesAnOverLongHistoryKey(t *testing.T) {
+	long := func(n int) string {
+		return "/status/sessions/history/" + strings.Repeat("9", 513) + strconv.Itoa(n)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":2,"size":2,"Metadata":[{"historyKey":"%s","viewedAt":1700000000},{"historyKey":"%s","viewedAt":1700000001}]}}`, long(1), long(2))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	var entries []HistoryEntry
+	var errs []error
+	for e, err := range c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil) {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		entries = append(entries, e)
+	}
+	if len(entries) != 2 || len(errs) != 0 {
+		t.Fatalf("WalkHistory = %d entries, errors %v, want 2 rows and no error", len(entries), errs)
+	}
+	if entries[0].HistoryKey != "" || entries[1].HistoryKey != "" {
+		t.Errorf("HistoryKey = %q and %q, want both dropped at %d bytes", entries[0].HistoryKey, entries[1].HistoryKey, maxHistoryKeyBytes)
+	}
+}
+
+// A listing that reshuffles between two requests can hand one row over twice
+// and leave another unread while the offsets still reach the advertised
+// count, and these pages send no sort. Reaching the count is therefore not
+// enough: the read reports what it could not tell apart.
+func TestWalkReachingTheCountWithARowTwiceIsIncomplete(t *testing.T) {
+	pages := [][]string{{"a", "b", "c"}, {"c", "d", "e"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
+		rows := []string{}
+		if i := start / 3; i < len(pages) {
+			for _, k := range pages[i] {
+				rows = append(rows, fmt.Sprintf(`{"ratingKey":"%s"}`, k))
+			}
+		}
+		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":6,"size":%d,"Metadata":[%s]}}`, len(rows), strings.Join(rows, ","))
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	if got, want := strings.Join(keys, ","), "a,b,c,c,d,e"; got != want || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %s, errors %v, want %s and one error", got, errs, want)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopUnidentified || iw.Total != 6 || iw.Read != 6 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 6", iw.Stop, iw.Total, iw.Read, StopUnidentified)
+	}
+}
+
+// The one message that points a reader at a row saturates its offset as the
+// walk's own offset guard does, rather than naming a wrapped one.
+func TestWalkNamesASaturatedOffsetForAnUnidentifiedRow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"MediaContainer":{"totalSize":9223372036854775807,"size":2,"Metadata":[{"ratingKey":"1"},{"viewedAt":1700000000}]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: math.MaxInt, Size: 2}, nil))
+	if len(keys) != 0 || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %d keys, errors %v, want no row and one error", len(keys), errs)
+	}
+	if want := fmt.Sprintf("plexapi: server sent a row with no identity at offset %d", math.MaxInt); errs[0].Error() != want {
+		t.Errorf("error = %q, want %q", errs[0], want)
+	}
+}
+
+// StopUnidentified's message says what the read could not establish: the rows
+// came over, the account of them did not, and no row is reported gone.
+func TestStopUnidentifiedMessageReportsTheReadNotAnAbsence(t *testing.T) {
+	err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopUnidentified, Total: 6, Read: 6}
+	msg := err.Error()
+	for _, want := range []string{"reached the 6 rows they advertised", "6 rows handed over", "never that a row is gone"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("Error() = %q, want it to say %q", msg, want)
+		}
 	}
 }
