@@ -24,13 +24,14 @@ const DefaultMaxBodyBytes = 10 << 20
 // DefaultMaxListBodyBytes caps full section listings (40 MB).
 const DefaultMaxListBodyBytes = 40 << 20
 
-// DefaultMaxListRows caps the rows one paged listing read may hold with a
-// further request still to go out: such a read ends on *IncompleteReadError
-// rather than reading them out, so no answering server sets the caller's
-// memory budget. An answer that delivered its listing whole is handed over
-// instead, under the body cap [WithMaxListBodyBytes] sets. At a listing row's
-// measured 2.7 KB (testdata/README.md) this cap is 540 MB, 45 times the
-// largest captured section (4461 items). [WithMaxListRows] raises it.
+// DefaultMaxListRows caps the rows one paged listing read may go on
+// accumulating with a further request still to go out: such a read ends on
+// *IncompleteReadError rather than reading an origin's count out. An answer
+// that delivered its listing whole is handed over instead, and what one
+// answer may hold is the read cap its own path carries, [WithMaxListBodyBytes]
+// bounding an answer rather than a row. The cap is 45 times the largest
+// captured section (4461 items, a row measuring 2.7 KB on average;
+// testdata/README.md). [WithMaxListRows] raises it.
 const DefaultMaxListRows = 200_000
 
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2

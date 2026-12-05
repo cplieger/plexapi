@@ -109,11 +109,11 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 			if err != nil {
 				return listedPage[Item]{}, err
 			}
-			ids := make([]rowID, 0, len(items))
+			rows := make([]listedRow[Item], len(items))
 			for i := range items {
-				ids = append(ids, rowDigest(items[i].RatingKey))
+				rows[i] = listedRow[Item]{row: items[i], id: rowDigest(items[i].RatingKey)}
 			}
-			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: items, ids: ids}, nil
+			return listedPage[Item]{route: requestRoute(path.path), total: total, rows: rows}, nil
 		},
 	})
 }

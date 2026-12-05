@@ -211,10 +211,13 @@ func (e *ResponseTooLargeError) Error() string {
 type ReadStop int
 
 const (
-	// StopNoTotal is an answer carrying rows under no totalSize, which places
-	// none of them in a listing: with no count to read them against, nothing
-	// says whether they are the whole of it. IncompleteReadError.Total is the
-	// highest count an earlier answer of the read gave, 0 when none did.
+	// StopNoTotal is an answer carrying rows under no totalSize after an
+	// answer of the same read counted some: with the count gone, nothing
+	// places those rows in a listing. A listing no answer of which carries a
+	// totalSize is read out page by page and ends complete instead. The
+	// one-shot reads ([Client.SectionItemsPage], [Client.CountSectionItems])
+	// report this stop for any such answer, with Total 0; a walk reports the
+	// highest count an earlier answer of the read gave.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised

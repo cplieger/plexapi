@@ -45,17 +45,14 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 				return listedPage[HistoryEntry]{}, err
 			}
 			rows := resp.MediaContainer.Metadata
-			entries := make([]HistoryEntry, 0, len(rows))
-			ids := make([]rowID, 0, len(rows))
-			for _, r := range rows {
-				entries = append(entries, r.entry())
-				ids = append(ids, historyRowID(r))
+			entries := make([]listedRow[HistoryEntry], len(rows))
+			for i, r := range rows {
+				entries[i] = listedRow[HistoryEntry]{row: r.entry(), id: historyRowID(r)}
 			}
 			return listedPage[HistoryEntry]{
 				route: requestRoute(path.path),
 				total: resp.MediaContainer.TotalSize,
 				rows:  entries,
-				ids:   ids,
 			}, nil
 		},
 	})
@@ -71,8 +68,8 @@ const maxHistoryKeyBytes = 512
 // on what names a row, and falls back to the fields the route always carries,
 // whether its rows hold a historyKey being unmeasured (testdata/README.md).
 // Those three do not name a row uniquely, two plays of one item by one
-// account inside one viewedAt second sharing them, which is why a page
-// holding one identity twice stops nothing.
+// account inside one viewedAt second sharing them, so a page holding one
+// identity twice is evidence of no repeat and no repeat stop fires on it.
 func historyRowID(r historyRow) rowID {
 	if r.HistoryKey != "" {
 		return rowDigest(r.HistoryKey)

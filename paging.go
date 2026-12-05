@@ -25,17 +25,34 @@ func rowDigest(s string) rowID {
 	return sha256.Sum256([]byte(s))
 }
 
-// listedPage is one answered page of a walk: its rows, one identity per row
-// in the same order (ids), the row count its envelope advertised (nil when it
-// carried no totalSize) and the route the request went to, which names the
-// answer in an *IncompleteReadError. requestRoute strips the query, so every
-// request of one walk carries the same route. The fetch computes ids, being
-// the only side that sees the wire row the library trims.
+// listedRow is one row of an answered page beside the identity that names
+// it, so a page's rows and its identities cannot fall out of step and the two
+// counts a page is judged by are one. The fetch pairs them, being the only
+// side that sees the wire row the library trims.
+type listedRow[T any] struct {
+	row T
+	id  rowID
+}
+
+// listedPage is one answered page of a walk: its rows with their identities,
+// the row count its envelope advertised (nil when it carried no totalSize)
+// and the route the request went to, which names the answer in an
+// *IncompleteReadError. requestRoute strips the query, so every request of
+// one walk carries the same route.
 type listedPage[T any] struct {
 	route string
 	total *int64
-	rows  []T
-	ids   []rowID
+	rows  []listedRow[T]
+}
+
+// identities names a page's rows in the page's own order, which is what the
+// pager compares and folds: it keeps no row of a page it has handed over.
+func identities[T any](rows []listedRow[T]) []rowID {
+	ids := make([]rowID, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].id
+	}
+	return ids
 }
 
 // listWalk is one offset-paged read: where it starts and how wide its
@@ -77,19 +94,20 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 	}
 	got, err := w.fetch(ctx, p.next)
 	p.route = got.route
+	ids := identities(got.rows)
 	if err == nil {
-		err = p.checkAnswer(got.ids, got.total)
+		err = p.checkAnswer(ids, got.total)
 	}
 	if err != nil {
 		yield(zero, err)
 		return false
 	}
-	for _, r := range got.rows {
-		if !yield(r, nil) {
+	for i := range got.rows {
+		if !yield(got.rows[i].row, nil) {
 			return false
 		}
 	}
-	done, err := p.advance(len(got.rows), got.total, got.ids)
+	done, err := p.advance(got.total, ids)
 	if err != nil {
 		yield(zero, err)
 	}
@@ -185,12 +203,13 @@ func (p *pager) offsetIgnored(n int, total int64) error {
 	return nil
 }
 
-// advance reports whether the walk has ended after a page of n rows whose
-// envelope advertised total rows, nil when it carried no totalSize; ids is
-// that page's rows by identity. A page repeating the page before it is a
-// server whose rest cannot be paged to, whatever its envelope counted. The
-// error says why an ended walk is incomplete.
-func (p *pager) advance(n int, total *int64, ids []rowID) (bool, error) {
+// advance reports whether the walk has ended after a page whose rows are ids,
+// by identity in the page's own order, under an envelope advertising total
+// rows, nil when it carried no totalSize. A page repeating the page before it
+// is a server whose rest cannot be paged to, whatever its envelope counted.
+// The error says why an ended walk is incomplete.
+func (p *pager) advance(total *int64, ids []rowID) (bool, error) {
+	n := len(ids)
 	if n > math.MaxInt-p.next.Start {
 		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
 	}
@@ -205,10 +224,8 @@ func (p *pager) advance(n int, total *int64, ids []rowID) (bool, error) {
 	if total != nil {
 		p.lastTotal = max(p.lastTotal, *total)
 	}
-	// The repeat judgement comes before the fold, so the rows of a page the
-	// server sent twice are not the duplicate identities that hold complete
-	// back: a whole page repeated is evidence of a server stuck at one
-	// window, which is its own stop.
+	// A whole page repeated is a server stuck at one window, which is its own
+	// stop whatever its envelope counted.
 	if distinct(ids) && slices.Equal(ids, p.prevIDs) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
