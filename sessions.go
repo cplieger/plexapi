@@ -62,13 +62,12 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 // dropped rather than cut, because a cut key could collide with another.
 const maxHistoryKeyBytes = 512
 
-// historyRowID identifies one history row of the wire answer, so a page
-// repeating the page before it is recognised. It reads historyKey as
-// received and falls back to the view a row names, whether its rows hold a
-// historyKey being unmeasured (testdata/README.md). Those three fields do not
-// name a row uniquely, two plays of one item by one account inside one
-// viewedAt second sharing them, so a page holding one identity twice is
-// evidence of no repeat and no repeat stop fires on it.
+// historyRowID identifies one history row of the wire answer. It reads
+// historyKey as received and falls back to the view a row names, whether its
+// rows hold a historyKey being unmeasured (testdata/README.md). The fallback
+// is shared by two plays of one item by one account inside one viewedAt
+// second, so no end of this route is read from an identity (docs/walks.md)
+// until that capture settles which field names a row.
 func historyRowID(r historyRow) rowID {
 	if r.HistoryKey != "" {
 		return rowDigest(r.HistoryKey)

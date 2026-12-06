@@ -149,8 +149,7 @@ func (w listWalk[T]) countedRows(env envelope) *int64 {
 // distinct reports whether a page can stand as evidence that the server
 // answered one window twice: it holds a row, every row of it is named, and no
 // identity appears on two of its rows. A page whose rows the walk cannot tell
-// apart is evidence of nothing, and the history route's rows can collide
-// (docs/walks.md), so no stop may fire on comparing one.
+// apart is evidence of nothing.
 func distinct(ids []rowID) bool {
 	if len(ids) == 0 {
 		return false
@@ -248,9 +247,9 @@ func (p *pager) checkAnswer(ids []rowID, total *int64) error {
 		if i := slices.Index(ids, rowID{}); i >= 0 {
 			// The offset saturates as advance's own overflow guard does: a
 			// wrapped number would point the reader at another row.
-			at := p.next.Start
-			if i <= math.MaxInt-at {
-				at += i
+			at := math.MaxInt
+			if i <= math.MaxInt-p.next.Start {
+				at = p.next.Start + i
 			}
 			return fmt.Errorf("plexapi: server sent a row with no identity at offset %d", at)
 		}
@@ -316,8 +315,10 @@ func (p *pager) advance(total *int64, ids []rowID) (bool, error) {
 		p.lastTotal = max(p.lastTotal, *total)
 	}
 	// A whole page repeated is a server stuck at one window, which is its own
-	// stop whatever its envelope counted.
-	if distinct(ids) && slices.Equal(ids, p.prevIDs) {
+	// stop whatever its envelope counted. Only a route whose rows name
+	// themselves can tell one window from the next: two history rows can
+	// carry one identity, so a page of them repeats nothing (docs/walks.md).
+	if p.idsNameRows && distinct(ids) && slices.Equal(ids, p.prevIDs) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
 	p.prevIDs = ids

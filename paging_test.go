@@ -625,10 +625,11 @@ func TestWalkSectionItemsRepeatedPageReportsItsOwnTotal(t *testing.T) {
 	}
 }
 
-// The history walk reports a server answering every offset with the same
-// window too, on the identity its own rows carry: historyKey when the route
-// sends one, and the view the row names when it does not.
-func TestWalkHistoryRepeatedPageStops(t *testing.T) {
+// A history server answering every offset with the same window is read on
+// past the repeat, its rows naming nothing an end of this route is read
+// from, so the row cap is what ends such a read, whichever identity those
+// rows carry.
+func TestWalkHistoryStuckAtOneWindowStopsAtTheRowCap(t *testing.T) {
 	tests := []struct {
 		name  string
 		reply func(Page) pageReply
@@ -648,20 +649,20 @@ func TestWalkHistoryRepeatedPageStops(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, ps := newPageServer(t, tt.reply)
+			c, ps := newPageServer(t, tt.reply, WithMaxListRows(8))
 			entries, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}, nil))
-			if len(entries) != 6 || len(errs) != 1 {
-				t.Fatalf("WalkHistory = %d entries, errors %v, want the two answers' rows and one error", len(entries), errs)
+			if len(entries) != 9 || len(errs) != 1 {
+				t.Fatalf("WalkHistory = %d entries, errors %v, want the cap-crossing page's rows and one error", len(entries), errs)
 			}
 			iw, ok := errors.AsType[*IncompleteReadError](errs[0])
 			if !ok {
 				t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 			}
-			if iw.Stop != StopNoProgress || iw.Total != 0 || iw.Read != 6 {
-				t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 6: this route's count judges no end", iw.Stop, iw.Total, iw.Read, StopNoProgress)
+			if iw.Stop != StopRowLimit || iw.Read != 9 || iw.Limit != 8 {
+				t.Errorf("Stop, Read, Limit = %v, %d, %d, want %v, 9 and 8", iw.Stop, iw.Read, iw.Limit, StopRowLimit)
 			}
-			if n := len(ps.recorded()); n != 2 {
-				t.Errorf("requests = %d, want 2 (the repeat is recognised at once)", n)
+			if n := len(ps.recorded()); n != 3 {
+				t.Errorf("requests = %d, want 3 (the cap ends the read, not a repeat)", n)
 			}
 		})
 	}
@@ -1780,7 +1781,8 @@ func TestSectionItemsAgainstTheRowCap(t *testing.T) {
 }
 
 // StopNoTotal reaches a one-answer read, which has no earlier answer, and a
-// walk that has one. The message states only the count it holds.
+// walk that has one. The message states only the count it holds, and names
+// rows only where the read handed some over.
 func TestStopNoTotalMessageClaimsOnlyTheCountItHas(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1789,8 +1791,14 @@ func TestStopNoTotalMessageClaimsOnlyTheCountItHas(t *testing.T) {
 		wantRows string
 	}{
 		{
-			name:     "no earlier answer",
+			name:     "no earlier answer and no row",
 			err:      IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopNoTotal},
+			wantRows: "a 0 there would say the section holds no item",
+			absent:   "an earlier answer",
+		},
+		{
+			name:     "no earlier answer, rows handed over",
+			err:      IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopNoTotal, Read: 2},
 			wantRows: "its rows cannot be placed in a listing",
 			absent:   "an earlier answer",
 		},
@@ -1913,11 +1921,12 @@ func TestReadStopStringNamesEveryStop(t *testing.T) {
 }
 
 // Two plays of one item by one account inside one viewedAt second carry the
-// same identity, so a page covered by such a run is evidence of nothing: the
-// walk reads past it to the answer that lists no row, rather than calling it
-// a server stuck at one window and dropping the rest. It claims no count
-// there either, this route's totalSize judging none of its ends.
-func TestHistoryWalkReadsPastCollidingRows(t *testing.T) {
+// same identity, so a page whose own rows are covered by such a run is
+// evidence of nothing: the walk reads past it to the answer that lists no
+// row, rather than calling it a server stuck at one window and dropping the
+// rest. It claims no count there either, this route's totalSize judging none
+// of its ends.
+func TestHistoryWalkReadsPastRowsCollidingInOnePage(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
 		rows := []string{}
@@ -2057,9 +2066,9 @@ func TestWalkUncountedPageHoldingOneIdentityTwice(t *testing.T) {
 	}
 }
 
-// A history row's identity is shared by two plays of one item inside one
-// second, so a repeat there is evidence of nothing and that walk reads on.
-func TestWalkHistoryRepeatedIdentityIsNoStop(t *testing.T) {
+// One identity arriving on two pages of a history read is evidence of
+// nothing, those two pages differing elsewhere, so that walk reads on.
+func TestWalkHistoryReadsOnWhenTwoPagesShareAnIdentity(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
 		switch start {
@@ -2080,20 +2089,70 @@ func TestWalkHistoryRepeatedIdentityIsNoStop(t *testing.T) {
 	wantHistoryEnd(t, errs, 4)
 }
 
-// The one message that points a reader at a row saturates its offset as the
-// walk's own offset guard does, rather than naming a wrapped one.
-func TestWalkNamesASaturatedOffsetForAnUnidentifiedRow(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"MediaContainer":{"totalSize":9223372036854775807,"size":2,"Metadata":[{"ratingKey":"1"},{"viewedAt":1700000000}]}}`)
+// No end of the history route is read from an identity, so a one-row window
+// over two adjacent rows sharing one identity is read out in full: those two
+// pages compare equal while the server is making progress through the
+// listing, and a stop there would drop the rest of it.
+func TestWalkHistoryReportsNoRepeatedPageStop(t *testing.T) {
+	rows := []string{
+		`{"ratingKey":"7","accountID":1,"viewedAt":1700000000}`,
+		`{"ratingKey":"7","accountID":1,"viewedAt":1700000000}`,
+		`{"ratingKey":"8","accountID":1,"viewedAt":1700000001}`,
+		`{"ratingKey":"9","accountID":1,"viewedAt":1700000002}`,
+		`{"ratingKey":"10","accountID":1,"viewedAt":1700000003}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
+		size, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Size"))
+		var window []string
+		for k := start; k < start+size && k < len(rows); k++ {
+			window = append(window, rows[k])
+		}
+		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, len(rows), len(window), strings.Join(window, ","))
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: math.MaxInt, Size: 2}, nil))
-	if len(keys) != 0 || len(errs) != 1 {
-		t.Fatalf("WalkSectionItems = %d keys, errors %v, want no row and one error", len(keys), errs)
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 1}, nil))
+	if len(keys) != len(rows) {
+		t.Fatalf("WalkHistory = %d rows, errors %v, want all %d rows", len(keys), errs, len(rows))
 	}
-	if want := fmt.Sprintf("plexapi: server sent a row with no identity at offset %d", math.MaxInt); errs[0].Error() != want {
-		t.Errorf("error = %q, want %q", errs[0], want)
+	wantHistoryEnd(t, errs, int64(len(rows)))
+}
+
+// The one message that points a reader at a row saturates its offset as the
+// walk's own offset guard does, rather than naming a wrapped one or the
+// page's own start, either of which points at another row.
+func TestWalkNamesASaturatedOffsetForAnUnidentifiedRow(t *testing.T) {
+	tests := []struct {
+		name string
+		bad  int
+		want int
+	}{
+		{name: "offset placed", bad: 5, want: math.MaxInt - 5},
+		{name: "offset saturated", bad: 15, want: math.MaxInt},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				rows := make([]string, 16)
+				for i := range rows {
+					rows[i] = fmt.Sprintf(`{"ratingKey":"%d"}`, i+1)
+					if i == tt.bad {
+						rows[i] = `{"viewedAt":1700000000}`
+					}
+				}
+				fmt.Fprintf(w, `{"MediaContainer":{"totalSize":9223372036854775807,"size":%d,"Metadata":[%s]}}`, len(rows), strings.Join(rows, ","))
+			}))
+			t.Cleanup(srv.Close)
+			c := newTestClient(t, srv, WithMaxAttempts(1))
+			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: math.MaxInt - 10, Size: 20}, nil))
+			if len(keys) != 0 || len(errs) != 1 {
+				t.Fatalf("WalkSectionItems = %d keys, errors %v, want no row and one error", len(keys), errs)
+			}
+			if want := fmt.Sprintf("plexapi: server sent a row with no identity at offset %d", tt.want); errs[0].Error() != want {
+				t.Errorf("error = %q, want %q", errs[0], want)
+			}
+		})
 	}
 }
 

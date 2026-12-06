@@ -235,14 +235,14 @@ const (
 	// ([WithMaxListRows]) allows: its own rows, or the count its answers
 	// advertised for the rows at or past its offset, passed the cap with a
 	// further request still to go out. An answer that completed the listing is
-	// not weighed, having nothing left to accumulate, and no origin's count
-	// sets a caller's budget. The answer that reached the cap is yielded
-	// before the stop.
+	// not weighed, having nothing left to accumulate. The answer that reached
+	// the cap is yielded before the stop.
 	StopRowLimit
 	// StopNoProgress is a page repeating the rows the page before it
 	// delivered: the server is answering every offset with the same window,
 	// so the rest of the listing cannot be reached by paging. That page's
 	// rows are yielded a second time before the stop and Read counts them.
+	// Only a route whose rows name themselves reports it (docs/walks.md).
 	StopNoProgress
 	// StopUnidentified is a read of a route whose rows name themselves that
 	// could not tell the rows it handed over apart: its offsets reached the
@@ -320,6 +320,11 @@ func (e *IncompleteReadError) Error() string {
 	switch e.Stop {
 	case StopNoTotal:
 		if e.Total == 0 {
+			if e.Read == 0 {
+				return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so the count this read "+
+					"hands back cannot be given and a 0 there would say the section holds no item: that "+
+					"reports this read, never that the listing holds nothing more", e.Method, e.Path)
+			}
 			return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so its rows cannot be "+
 				"placed in a listing and the read stopped after %d rows: that reports this read, never "+
 				"that the listing holds nothing more", e.Method, e.Path, e.Read)
