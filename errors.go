@@ -209,3 +209,13 @@ type ResponseTooLargeError struct {
 func (e *ResponseTooLargeError) Error() string {
 	return fmt.Sprintf("plex API %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
 }
+
+var _ httpclient.Transient = (*ResponseTooLargeError)(nil)
+
+// IsTransient is false: a retry reads the same body under the same cap, so it
+// fails the same way. Only the caller changes that, by raising a [Client]'s
+// cap ([WithMaxBodyBytes], [WithMaxListBodyBytes]) and asking again;
+// [TV.SharedServers] reads under the fixed [DefaultMaxBodyBytes].
+func (e *ResponseTooLargeError) IsTransient() bool {
+	return false
+}

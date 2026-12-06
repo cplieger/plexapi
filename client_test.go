@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cplieger/go/httpclient"
 )
 
 // newTestClient builds a Client against srv with fast retries.
@@ -212,6 +214,12 @@ func TestDoBodyCap(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "GET /x") {
 		t.Errorf("message %q does not name the call that blew the cap", err)
+	}
+	if ok && tle.IsTransient() {
+		t.Error("IsTransient() = true, want false: a retry reads the same body under the same cap")
+	}
+	if httpclient.IsTransient(fmt.Errorf("wrapped: %w", err)) {
+		t.Error("httpclient.IsTransient(wrapped ResponseTooLargeError) = true, want false")
 	}
 }
 
