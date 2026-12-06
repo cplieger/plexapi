@@ -93,7 +93,11 @@ func SectionItemsPath(section RatingKey) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
 	}
-	return ListPath{path: "/library/sections/" + section.String() + "/all", kind: callByObject}, nil
+	return sectionItemsPath(section), nil
+}
+
+func sectionItemsPath(section RatingKey) ListPath {
+	return ListPath{path: "/library/sections/" + section.String() + "/all", kind: callByObject}
 }
 
 // RecentlyAddedPath returns a section's listing path filtered server-side
@@ -204,13 +208,17 @@ func (p Page) validate() error {
 // pages are read for, and a sort field this route does not know answers 500
 // (testdata/README.md).
 func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListPath, error) {
-	path, err := SectionItemsPath(section)
-	if err != nil {
+	if err := section.Validate(); err != nil {
 		return ListPath{}, err
 	}
 	if err := page.validate(); err != nil {
 		return ListPath{}, err
 	}
+	return sectionItemsPagePath(section, metadataType, page), nil
+}
+
+func sectionItemsPagePath(section RatingKey, metadataType int, page Page) ListPath {
+	path := sectionItemsPath(section)
 	q := url.Values{}
 	if metadataType > 0 {
 		q.Set("type", strconv.Itoa(metadataType))
@@ -219,7 +227,7 @@ func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListP
 	q.Set("X-Plex-Container-Start", strconv.Itoa(page.Start))
 	q.Set("X-Plex-Container-Size", strconv.Itoa(page.Size))
 	path.path += "?" + q.Encode()
-	return path, nil
+	return path
 }
 
 // HistoryPagePath returns one page of watch history viewed at or after

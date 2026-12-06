@@ -254,11 +254,11 @@ const (
 	// and what no answer gave is the agreement that they came from the window
 	// asked for. A read from offset 0 never reports it.
 	StopWindowUnconfirmed
-	// StopEndUnconfirmed is a later answer listing no row where no count this
-	// read weighed had placed the rows before it: a finished listing and a
-	// server that stopped answer alike, Total being 0. A first answer listing
-	// no row reads nothing out instead, or reports StopWindowUnconfirmed where
-	// it resumed at an offset that answer did not name.
+	// StopEndUnconfirmed is an answer listing no row that no count places: a
+	// later one of a read no count of which was weighed, or a first one whose
+	// envelope carried no totalSize at all. A finished listing and a server
+	// that stopped answer alike, Total being 0. A first answer counting its
+	// own rowless window reads nothing out instead.
 	StopEndUnconfirmed
 )
 
@@ -290,8 +290,8 @@ func (s ReadStop) String() string {
 // at or past page.Start its answers advertised, each exactly once, as far as
 // the listing held still (docs/walks.md); any error ends it incomplete.
 // [Client.WalkHistory] weighs no count, so it ends with no error only where
-// its first answer listed no row, from offset 0 or an offset that answer
-// named. No end here is a verdict on an item: absence stays the caller's
+// its first answer listed no row under a totalSize of its own, from offset 0
+// or an offset that answer named. No end here is a verdict on an item: absence stays the caller's
 // conclusion from a complete walk plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.

@@ -1101,9 +1101,9 @@ func collectHistory(seq func(func(HistoryEntry, error) bool)) (keys []string, er
 	return keys, errs
 }
 
-// wantHistoryEnd asserts the end a history read that handed rows over now
-// reports: that route's count judges no end of its own, so the answer
-// listing no row cannot be told from a server that stopped.
+// wantHistoryEnd asserts the end a history read reports where no count of
+// its own placed the rows: that route's count judges no end of it, so the
+// answer listing no row cannot be told from a server that stopped.
 func wantHistoryEnd(t *testing.T, errs []error, read int64) {
 	t.Helper()
 	if len(errs) != 1 {
@@ -1153,28 +1153,33 @@ func TestWalkHistoryEmptyPageUnderATotalEndsTheWalk(t *testing.T) {
 	}
 }
 
-// A walk whose first answer lists no row read a listing holding nothing:
-// nothing was ever promised, so that end claims nothing and carries no
-// error, on the history route as on the section one.
-func TestWalkHistoryFirstRowlessAnswerIsAWalkOfNothing(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		reply pageReply
-	}{
-		{name: "counted", reply: pageReply{total: 0}},
-		{name: "countless", reply: pageReply{noTotal: true}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			c, ps := newPageServer(t, func(Page) pageReply { return tt.reply })
-			keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
-			if len(keys) != 0 || len(errs) != 0 {
-				t.Fatalf("WalkHistory = %d rows, errors %v, want no row and no error", len(keys), errs)
-			}
-			if n := len(ps.recorded()); n != 1 {
-				t.Errorf("requests = %d, want 1", n)
-			}
-		})
-	}
+// A walk whose first answer lists no row read a listing holding nothing only
+// where that answer carried a totalSize: the field is what measures the
+// emptiness, and the history route weighs no count yet still tells a counted
+// answer from one carrying none.
+func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
+	t.Run("a counted answer reads a window holding nothing out", func(t *testing.T) {
+		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 0} })
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+		if len(keys) != 0 || len(errs) != 0 {
+			t.Fatalf("WalkHistory = %d rows, errors %v, want no row and no error", len(keys), errs)
+		}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
+
+	t.Run("an answer carrying no count leaves that end unmeasured", func(t *testing.T) {
+		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{noTotal: true} })
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+		if len(keys) != 0 {
+			t.Fatalf("WalkHistory = %d rows, want none", len(keys))
+		}
+		wantHistoryEnd(t, errs, 0)
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
 }
 
 // The history route's rows carry no identity the walk reads, so a read
@@ -1734,13 +1739,24 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 		unconfirmed(t, errs, 50)
 	})
 
-	t.Run("a totalless listing resumed at a nonzero start is unconfirmed too", func(t *testing.T) {
+	t.Run("a totalless listing resumed at a nonzero start reports the end instead", func(t *testing.T) {
 		c, _ := newPageServer(t, firstWindow(pageReply{noTotal: true, noOffset: true}))
 		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
 		if len(keys) != 0 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, want none", len(keys))
 		}
-		unconfirmed(t, errs, 0)
+		// No count of the read placed a row, so the window agreement that
+		// stop reports is not what the read is missing.
+		if len(errs) != 1 {
+			t.Fatalf("errors = %v, want one", errs)
+		}
+		inc, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v, want *IncompleteReadError", errs[0])
+		}
+		if inc.Stop != StopEndUnconfirmed || inc.Read != 0 {
+			t.Errorf("Stop, Read = %v, %d, want %v and 0", inc.Stop, inc.Read, StopEndUnconfirmed)
+		}
 	})
 
 	t.Run("the offset asked for is read on from and ends complete", func(t *testing.T) {

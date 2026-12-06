@@ -1089,6 +1089,10 @@ type rowRead struct {
 	name string
 	path string
 	call func(*testing.T, *Client) (int, error)
+	// paged is a read that walks a listing by pages, which reads a rowless
+	// answer carrying no totalSize as an end it could not measure rather
+	// than as a listing holding nothing.
+	paged bool
 }
 
 // rowReads lists every read whose answer is a row list a caller can read as a
@@ -1100,7 +1104,7 @@ func rowReads() []rowRead {
 			rows, err := c.Sections(t.Context())
 			return len(rows), err
 		}},
-		{name: "SectionItems", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+		{name: "SectionItems", path: "GET /library/sections/5/all", paged: true, call: func(t *testing.T, c *Client) (int, error) {
 			rows, err := c.SectionItems(t.Context(), "5")
 			return len(rows), err
 		}},
@@ -1108,7 +1112,7 @@ func rowReads() []rowRead {
 			rows, _, err := c.SectionItemsPage(t.Context(), "5", MetadataTypeEpisode, page)
 			return len(rows), err
 		}},
-		{name: "WalkSectionItems", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+		{name: "WalkSectionItems", path: "GET /library/sections/5/all", paged: true, call: func(t *testing.T, c *Client) (int, error) {
 			n := 0
 			for _, err := range c.WalkSectionItems(t.Context(), "5", MetadataTypeEpisode, page, nil) {
 				if err != nil {
@@ -1122,7 +1126,7 @@ func rowReads() []rowRead {
 			rows, err := c.RecentlyAdded(t.Context(), "5", MetadataTypeEpisode, 1700000000)
 			return len(rows), err
 		}},
-		{name: "UpdatedSince", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
+		{name: "UpdatedSince", path: "GET /library/sections/5/all", paged: true, call: func(t *testing.T, c *Client) (int, error) {
 			n := 0
 			for _, err := range c.UpdatedSince(t.Context(), "5", MetadataTypeEpisode, 1700000000, 100, nil) {
 				if err != nil {
@@ -1156,7 +1160,7 @@ func rowReads() []rowRead {
 			rows, err := c.History(t.Context(), 1700000000)
 			return len(rows), err
 		}},
-		{name: "WalkHistory", path: "GET /status/sessions/history/all", call: func(t *testing.T, c *Client) (int, error) {
+		{name: "WalkHistory", path: "GET /status/sessions/history/all", paged: true, call: func(t *testing.T, c *Client) (int, error) {
 			n := 0
 			for _, err := range c.WalkHistory(t.Context(), 1700000000, page, nil) {
 				if err != nil {
@@ -1231,9 +1235,11 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 			})
 		}
 	}
-	// An envelope listing no row is a complete answer, the one a server
-	// genuinely holding nothing writes, so refusing it would refuse a truth.
-	complete := []struct {
+	// An envelope listing no row under no totalSize is the answer a one-shot
+	// row read takes at face value, refusing it being refusing a truth. A
+	// paged read is the arm below: the count field is what would have
+	// measured that emptiness, and these bodies carry none.
+	rowless := []struct {
 		name string
 		body string
 	}{
@@ -1242,10 +1248,10 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 		{name: "envelope listing no row", body: `{"MediaContainer":{"Directory":[],"Metadata":[]}}`},
 	}
 	for _, read := range rowReads() {
-		if read.name == "CountSectionItems" || read.name == "SectionItemsPage" {
-			continue // both ask the envelope for a count; the two arms below cover them
+		if read.name == "CountSectionItems" || read.name == "SectionItemsPage" || read.paged {
+			continue // each asks the envelope for a count; the arms below cover them
 		}
-		for _, tt := range complete {
+		for _, tt := range rowless {
 			t.Run("complete "+read.name+", "+tt.name, func(t *testing.T) {
 				got, err := read.call(t, newTestClient(t, keylessAnswerServer(tt.body)(t)))
 				if err != nil {
@@ -1257,11 +1263,39 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 			})
 		}
 	}
+	// A paged read asked for a window of a listing, and the totalSize these
+	// bodies carry none of is what would say the server counted the window it
+	// answered. So every one of them hands over no row and reports an end it
+	// could not measure, which is the verdict SectionItemsPage and
+	// CountSectionItems reach on the same bytes.
+	for _, read := range rowReads() {
+		if !read.paged {
+			continue
+		}
+		for _, tt := range rowless {
+			t.Run("unconfirmed "+read.name+", "+tt.name, func(t *testing.T) {
+				got, err := read.call(t, newTestClient(t, keylessAnswerServer(tt.body)(t)))
+				if got != 0 {
+					t.Errorf("%s = %d rows, want none", read.name, got)
+				}
+				ir, ok := errors.AsType[*IncompleteReadError](err)
+				if !ok {
+					t.Fatalf("%s = %v (%T), want *IncompleteReadError", read.name, err, err)
+				}
+				if ir.Stop != StopEndUnconfirmed || ir.Total != 0 || ir.Read != 0 {
+					t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", ir.Stop, ir.Total, ir.Read, StopEndUnconfirmed)
+				}
+				if !strings.Contains(err.Error(), read.path) {
+					t.Errorf("message %q does not name the call", err)
+				}
+			})
+		}
+	}
 	// SectionItemsPage hands back a page and the count that places it, so an
 	// envelope carrying no totalSize stops that read too: a page nothing
 	// places in a listing is not a page of one, whether it listed a row or
 	// not.
-	for _, tt := range complete {
+	for _, tt := range rowless {
 		t.Run("SectionItemsPage stops, "+tt.name, func(t *testing.T) {
 			items, total, err := newTestClient(t, keylessAnswerServer(tt.body)(t)).SectionItemsPage(t.Context(), "5", MetadataTypeEpisode, Page{Size: 1})
 			if len(items) != 0 || total != 0 {
@@ -1280,7 +1314,7 @@ func TestNoEnvelopeReadsAsEmptyLibrary(t *testing.T) {
 	// envelope carrying no totalSize counts nothing: read as 0 it would hand a
 	// consumer alerting on an empty library the answer an intermediary that
 	// strips the field writes.
-	for _, tt := range complete {
+	for _, tt := range rowless {
 		t.Run("CountSectionItems counts nothing, "+tt.name, func(t *testing.T) {
 			n, err := newTestClient(t, keylessAnswerServer(tt.body)(t)).CountSectionItems(t.Context(), "5", MetadataTypeEpisode)
 			if n != 0 || !IsUnknownAnswer(err) {

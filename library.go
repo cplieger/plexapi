@@ -97,8 +97,8 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, envelope,
 // filter. An end with no error handed over every row at or past page.Start
 // its answers advertised, each exactly once, as far as the listing's rows did
 // not change under the read; *IncompleteReadError ends one an answer stopped
-// short, left unidentified or answered an unnamed window, and a plain error
-// one whose answer, request or wait broke a rule docs/walks.md lists.
+// short, left unidentified, unmeasured or answered an unnamed window, and a
+// plain error one whose answer, request or wait broke a docs/walks.md rule.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
 	listing, err := SectionItemsPath(section)
 	if err != nil {
@@ -117,10 +117,7 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 		countedEnds: true,
 		wait:        wait,
 		fetch: func(ctx context.Context, p Page) (listedPage[Item], error) {
-			path, err := SectionItemsPagePath(section, metadataType, p)
-			if err != nil {
-				return listedPage[Item]{}, err
-			}
+			path := sectionItemsPagePath(section, metadataType, p) // the key is validated above, the page by walkPages
 			items, env, err := c.listPage(ctx, path)
 			if err != nil {
 				return listedPage[Item]{}, err
@@ -154,7 +151,7 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 // [WithMaxListRows] sets. Each request reads from the first item updated at
 // or after the newest updatedAt yielded, so an item that changes mid-walk
 // never hides an unread one; an updated one comes again. docs/walks.md lists
-// every error that ends it, the cap's *IncompleteReadError among them.
+// every error that ends it, its two *IncompleteReadError stops among them.
 func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int, wait func(context.Context) error) iter.Seq2[Item, error] {
 	path, err := UpdatedSincePath(section, metadataType, sinceUnix)
 	if err != nil {

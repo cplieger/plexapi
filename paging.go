@@ -118,6 +118,9 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 	got, err := w.fetch(ctx, p.next)
 	p.route = got.route
 	p.noteWindow(got.env.offset)
+	// Read off the envelope itself, not through countedRows: a route that
+	// weighs no count still tells a counted answer from an uncounted one.
+	p.noteCount(got.env.total)
 	n := len(got.rows)
 	var ids []rowID
 	if w.idsNameRows {
@@ -199,6 +202,12 @@ type pager struct {
 	// completeness without it: every row of its first answer is new, so no
 	// identity contradicts a server that answered the listing's head instead.
 	windowNamed bool
+	// counted is set where an answer of the read carried a totalSize field,
+	// whatever it counted and whether or not this route weighs it. Neither
+	// lastTotal nor countedEnds stands in for it: one holds the number a
+	// weighed count gave and the other what the route allows, and a rowless
+	// answer's emptiness rests on the field having arrived at all.
+	counted bool
 }
 
 // noteWindow records whether the read's first answer named the offset that
@@ -208,6 +217,15 @@ type pager struct {
 func (p *pager) noteWindow(offset *int64) {
 	if p.pages == 0 && offset != nil && *offset == int64(p.next.Start) {
 		p.windowNamed = true
+	}
+}
+
+// noteCount records that an answer carried a totalSize field, which is a
+// different fact from the number it held and from whether this route weighs
+// it (countedRows): rowless reads the field's arrival, nothing else does.
+func (p *pager) noteCount(total *int64) {
+	if total != nil {
+		p.counted = true
 	}
 }
 
@@ -224,18 +242,18 @@ func (p *pager) ended() error {
 	return p.incomplete(StopWindowUnconfirmed, p.read)
 }
 
-// rowless is the verdict on an answer listing no row where no count the walk
-// weighed placed the rows before it. A first answer of that shape read a
-// listing holding nothing. A later one ends a read no answer of which ever
-// counted a row, on either route: an answer carrying a count this walk weighs
-// ends the read in advanceCounted, so none reaches here. The end then rests on
-// nothing but the server having stopped, which a finished listing and a server
-// that stopped do alike.
+// rowless is the verdict on an answer listing no row that no count of the
+// walk places. A first answer of that shape read a listing holding nothing
+// only where its envelope carried a totalSize: the field is what says the
+// server counted the window it answered, so an envelope carrying none leaves
+// the emptiness unmeasured whether or not this route weighs the number. A
+// later answer reaches here only on a read no answer of which was weighed,
+// one carrying a weighed count ending the read in advanceCounted.
 func (p *pager) rowless() error {
-	if p.pages == 0 {
-		return p.ended()
+	if p.pages > 0 || !p.counted {
+		return p.incomplete(StopEndUnconfirmed, p.read)
 	}
-	return p.incomplete(StopEndUnconfirmed, p.read)
+	return p.ended()
 }
 
 // checkAnswer refuses an answer whose own numbers contradict the listing it
@@ -591,10 +609,10 @@ func (w *updatedWalk) step(ctx context.Context, yield func(Item, error) bool) bo
 			return false
 		}
 	}
-	// checkCounts admits no count only on a first answer listing no row, the
-	// whole of a listing holding nothing, and refuses an answer listing more
-	// rows than its count, so used at the count is every row it carried.
-	if total == nil || int64(used) >= *total {
+	// checkCounts ends every answer carrying no count, and refuses one
+	// listing more rows than its count, so used at the count is every row it
+	// carried.
+	if int64(used) >= *total {
 		return false
 	}
 	if err := w.advance(rows[:used], fresh, *total); err != nil {
@@ -607,7 +625,9 @@ func (w *updatedWalk) step(ctx context.Context, yield func(Item, error) bool) bo
 // checkCounts refuses an answer whose own count contradicts the rows it
 // carries, and one carrying no count where this read needs one: the bound it
 // stops an endless listing at is a count plus size, so only its first answer
-// may arrive without one, and only while it lists no row.
+// may arrive without one, and only while it lists no row. That answer's own
+// emptiness is unmeasured, the field a count would have come in being absent,
+// so it ends the read on StopEndUnconfirmed rather than completing it.
 func (w *updatedWalk) checkCounts(n, want int, total *int64) error {
 	switch {
 	case n > want:
@@ -616,7 +636,7 @@ func (w *updatedWalk) checkCounts(n, want int, total *int64) error {
 		return fmt.Errorf("plexapi: server answered %d rows updated at or after %d under no totalSize, so "+
 			"nothing bounds this read and its end cannot be told from a short answer", n, w.bound)
 	case total == nil:
-		return nil
+		return &IncompleteReadError{Method: http.MethodGet, Path: w.req.route, Stop: StopEndUnconfirmed}
 	case int64(n) > *total:
 		return rowsPastTotal(n, *total)
 	case n == 0 && *total > 0:
