@@ -69,10 +69,9 @@
 // section, and a section whose storage is unmounted lists zero rows with a 200,
 // which ends the walk with no error where its envelope counts zero and on
 // [IncompleteReadError] where that envelope counts more or carries no count at
-// all. Pin the server
-// with [Client.Identity]'s MachineIdentifier, and read a section that walks
-// empty, or far shorter than before, as a fault to investigate rather than as
-// items that went away.
+// all. Pin the server with [Client.Identity]'s MachineIdentifier, and read a
+// section that walks empty, or far shorter than before, as a fault to
+// investigate rather than as items that went away.
 //
 // # Wire model
 //

@@ -202,7 +202,7 @@ type pager struct {
 	// completeness without it: every row of its first answer is new, so no
 	// identity contradicts a server that answered the listing's head instead.
 	windowNamed bool
-	// counted is set where an answer of the read carried a totalSize field,
+	// counted is set where the read's first answer carried a totalSize field,
 	// whatever it counted and whether or not this route weighs it. Neither
 	// lastTotal nor countedEnds stands in for it: one holds the number a
 	// weighed count gave and the other what the route allows, and a rowless
@@ -220,11 +220,13 @@ func (p *pager) noteWindow(offset *int64) {
 	}
 }
 
-// noteCount records that an answer carried a totalSize field, which is a
-// different fact from the number it held and from whether this route weighs
-// it (countedRows): rowless reads the field's arrival, nothing else does.
+// noteCount records that the read's first answer carried a totalSize field,
+// which is a different fact from the number it held and from whether this
+// route weighs it (countedRows): rowless reads the field's arrival, nothing
+// else does. A later answer cannot establish it, rowless judging the first
+// answer's shape alone.
 func (p *pager) noteCount(total *int64) {
-	if total != nil {
+	if p.pages == 0 && total != nil {
 		p.counted = true
 	}
 }

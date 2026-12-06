@@ -252,13 +252,15 @@ const (
 	// StopWindowUnconfirmed is a read resumed at a nonzero Page.Start whose
 	// first answer named another offset, or none: its rows are all yielded,
 	// and what no answer gave is the agreement that they came from the window
-	// asked for. A read from offset 0 never reports it.
+	// asked for. A read from offset 0 never reports it. A first answer that
+	// lists no row under no totalSize reports StopEndUnconfirmed instead, the
+	// count's absence being the stronger gap.
 	StopWindowUnconfirmed
 	// StopEndUnconfirmed is an answer listing no row that no count places: a
 	// later one of a read no count of which was weighed, or a first one whose
-	// envelope carried no totalSize at all. A finished listing and a server
-	// that stopped answer alike, Total being 0. A first answer counting its
-	// own rowless window reads nothing out instead.
+	// envelope carried no totalSize at all, whatever offset it named. A
+	// finished listing and a server that stopped answer alike, Total being 0.
+	// A first answer counting its own rowless window reads nothing out instead.
 	StopEndUnconfirmed
 )
 
@@ -291,8 +293,8 @@ func (s ReadStop) String() string {
 // the listing held still (docs/walks.md); any error ends it incomplete.
 // [Client.WalkHistory] weighs no count, so it ends with no error only where
 // its first answer listed no row under a totalSize of its own, from offset 0
-// or an offset that answer named. No end here is a verdict on an item: absence stays the caller's
-// conclusion from a complete walk plus a pinned server ([Client.Identity]).
+// or an offset that answer named. No end here is a verdict on an item:
+// absence stays the caller's conclusion (docs/walks.md).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
@@ -362,6 +364,12 @@ func (e *IncompleteReadError) Error() string {
 			"handed over, one of them sent twice, so the read cannot say every advertised row came over: "+
 			"that reports this read, never that a row is gone", e.Method, e.Path, e.Total, e.Read)
 	case StopEndUnconfirmed:
+		if e.Read == 0 {
+			// Read 0 is the first answer: a later rowless one needs rows before it.
+			return fmt.Sprintf("plex %s %s: Plex answered no row under no totalSize, so nothing measured "+
+				"whether that listing holds nothing: that reports this read, never that the listing is "+
+				"empty", e.Method, e.Path)
+		}
 		return fmt.Sprintf("plex %s %s: Plex answered no row where this read had already handed rows over, "+
 			"and no count this read weighed placed those rows in a listing, so the read stopped after %d "+
 			"rows: that reports this read, never that the rows it did not reach are gone",

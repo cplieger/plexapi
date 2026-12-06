@@ -2275,18 +2275,36 @@ func TestStopUnidentifiedMessageReportsTheReadNotAnAbsence(t *testing.T) {
 }
 
 // The stop that ends a read whose route measures no count reports the rows it
-// handed over and claims no advertised number, there being none to claim.
+// handed over and claims no advertised number, there being none to claim. A
+// first answer reaches the same stop having handed none over, so its message
+// names the absent field instead.
 func TestStopEndUnconfirmedMessageClaimsNoCount(t *testing.T) {
-	err := IncompleteReadError{Method: "GET", Path: "/status/sessions/history/all", Stop: StopEndUnconfirmed, Read: 6}
-	msg := err.Error()
-	for _, want := range []string{"answered no row", "already handed rows over", "after 6 rows", "never that the rows it did not reach are gone"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("Error() = %q, want it to say %q", msg, want)
+	t.Run("after rows", func(t *testing.T) {
+		err := IncompleteReadError{Method: "GET", Path: "/status/sessions/history/all", Stop: StopEndUnconfirmed, Read: 6}
+		msg := err.Error()
+		for _, want := range []string{"answered no row", "already handed rows over", "after 6 rows", "never that the rows it did not reach are gone"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Error() = %q, want it to say %q", msg, want)
+			}
 		}
-	}
-	for _, unwanted := range []string{"advertised", "totalSize"} {
-		if strings.Contains(msg, unwanted) {
-			t.Errorf("Error() = %q, want no %q: this read weighed no count", msg, unwanted)
+		for _, unwanted := range []string{"advertised", "totalSize"} {
+			if strings.Contains(msg, unwanted) {
+				t.Errorf("Error() = %q, want no %q: this read weighed no count", msg, unwanted)
+			}
 		}
-	}
+	})
+	t.Run("first answer", func(t *testing.T) {
+		err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopEndUnconfirmed}
+		msg := err.Error()
+		for _, want := range []string{"answered no row under no totalSize", "nothing measured whether that listing holds nothing", "never that the listing is empty"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Error() = %q, want it to say %q", msg, want)
+			}
+		}
+		for _, unwanted := range []string{"already handed rows over", "advertised"} {
+			if strings.Contains(msg, unwanted) {
+				t.Errorf("Error() = %q, want no %q: this read handed no row over", msg, unwanted)
+			}
+		}
+	})
 }
