@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"math"
@@ -187,6 +188,8 @@ func (w *updatedWalk) check(rows []Item, want int, total int64) error {
 	case n == 0 && total > 0:
 		return fmt.Errorf("plexapi: server sent an empty page of a listing of %d updated at or after %d", total, w.bound)
 	}
+	// No message names a ratingKey: it is a string the server or a proxy
+	// wrote, so it can carry a credential into a consumer's logs.
 	keys := make(map[string]struct{}, n)
 	prev := w.bound
 	for i := range rows {
@@ -195,14 +198,14 @@ func (w *updatedWalk) check(rows []Item, want int, total int64) error {
 			return fmt.Errorf("plexapi: server sent an item updated at %d with no ratingKey", it.UpdatedAt)
 		}
 		if _, dup := keys[it.RatingKey]; dup {
-			return fmt.Errorf("plexapi: server sent ratingKey %s twice in one answer", it.RatingKey)
+			return errors.New("plexapi: server sent one ratingKey twice in one answer")
 		}
 		keys[it.RatingKey] = struct{}{}
 		switch u := it.UpdatedAt; {
 		case i == 0 && u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt filter: item %s updated at %d is below %d", it.RatingKey, u, prev)
+			return fmt.Errorf("plexapi: server ignored the updatedAt filter: an item updated at %d is below %d", u, prev)
 		case u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt sort: item %s updated at %d follows %d, out of order", it.RatingKey, u, prev)
+			return fmt.Errorf("plexapi: server ignored the updatedAt sort: an item updated at %d follows %d, out of order", u, prev)
 		default:
 			prev = u
 		}

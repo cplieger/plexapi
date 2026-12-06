@@ -57,6 +57,8 @@ const (
 	answerTrailingData
 	// answerValueless is a non-empty body that starts no JSON value at all.
 	answerValueless
+	// answerInvalidKey is a row naming a key that breaks the rating key rule.
+	answerInvalidKey
 )
 
 // Error implements the error interface.
@@ -79,6 +81,11 @@ func (e *UnknownAnswerError) Error() string {
 				"value, so the answer carries no payload at all: whitespace alone is what a wrong "+
 				"base URL, a non-Plex origin or a proxy answers, and the same origin answers it "+
 				"the same way, while a Plex server answers exactly one JSON value", e.Method, e.Path)
+		case answerInvalidKey:
+			return fmt.Sprintf("plex %s %s: Plex answered 200 with a grandparentRatingKey that breaks "+
+				"the rating key rule (%s), so the answer names no show a read can use: a Plex server "+
+				"writes every rating key that way, while a wrong base URL, a non-Plex origin or a "+
+				"proxy answers whatever it holds", e.Method, e.Path, invalidKeyRule)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+

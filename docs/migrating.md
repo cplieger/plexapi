@@ -10,6 +10,11 @@ and behaves.
 - The `Status` field is deleted. Read `Code` for the status, and `http.StatusText(Code)` for its standard text.
 - `Error()` renders the code and its standard text, such as `403 Forbidden`, where it rendered the answer's own status line. A code with no standard text renders as the bare number. Code that matched the old text should match `Code` instead.
 
+A GUID search no longer quotes a server-written key back into its error.
+
+- `ShowForEpisodeGUID` answers `*UnknownAnswerError` with code 200 for a match whose `grandparentRatingKey` is not a canonical rating key, where it returned an untyped error. `IsUnknownAnswer` now matches it, and `IsTransient` answers false. Its message names the rating key rule and no longer quotes the key.
+- An updated-since walk that refuses a page no longer names the row's rating key when the server repeats a row or ignores the `updatedAt` filter or sort. The message names the rule and the `updatedAt` values it compared.
+
 ## v3.0.0 to v3.1.0
 
 Plex has no answer that means "this item is gone", so the library stopped claiming it had one. Match
@@ -182,11 +187,11 @@ Steps:
   caller exactly like a GUID the library holds no item for, so an unset GUID field bought an answer
   that looks like absence. Check the field before searching, and report the error.
 - `Client.ShowForEpisodeGUID` refuses every answer it will not read. A match whose
-  `grandparentRatingKey` is set but is not a canonical rating key returns an error, and matches
-  that disagree on their show return `ErrAmbiguousGUID`; both errors are wrapped with the method
-  and the route the search used, and the refused `grandparentRatingKey` is named with its value,
-  which came from the answer. Neither names the GUID you searched: it is your own argument, and a
-  value a caller passes can carry a credential into your logs. Both previously
+  `grandparentRatingKey` is set but is not a canonical rating key returns `*UnknownAnswerError`
+  with code 200, and matches that disagree on their show return `ErrAmbiguousGUID`; both errors
+  name the method and the route the search used. Neither names the GUID you searched, because it
+  is your own argument and a value a caller passes can carry a credential into your logs. Nor
+  does the first name the refused key, because a server or a proxy wrote that text. Both previously
   answered `("", nil)`, which reads at a caller exactly like "the GUID matched nothing", so a
   caller acting on no match was acting on an answer it must not act on. `("", nil)` now means only
   that no match named a show, either because nothing matched or because what matched is not an
@@ -264,8 +269,8 @@ Steps:
 - `invalid rating key` no longer quotes the key. It names the rule instead: a rating key must be a
   canonical decimal integer. Beyond the route of a path you build yourself, which the `Path` bullet
   above covers, the two lists below are every value any error or log line in this package still
-  renders with its own text, and none of them can hold a credential. Caller-supplied, and all of
-  them numbers:
+  renders with its own text, and only the `FlexInt` string named last can hold a credential.
+  Caller-supplied, and all of them numbers:
 
   - the metadata type and the updated-since bound an updated-since listing refuses
     (`UpdatedSincePath`)
@@ -275,17 +280,20 @@ Steps:
 
   Answer-carried, so they come from the server rather than from you:
 
-  - the refused `grandparentRatingKey` of a GUID search (`ShowForEpisodeGUID`)
-  - the rating key a paging check names when a server repeats a row, or ignores the `updatedAt`
-    filter or sort, and the `updatedAt` of a row that arrives with no rating key
-    (`updatedWalk.check`)
+  - the `updatedAt` of the row a paging check refuses, when a server ignores the `updatedAt` filter
+    or sort or sends a row with no rating key (`updatedWalk.check`)
   - the row counts, page offsets and listing totals the paging checks compare (`walkPage`,
     `pager.advance`, `updatedWalk.check`, `updatedWalk.advance`)
   - the status code and the byte limit the typed errors name (`*StatusError`,
     `*ResponseTooLargeError`)
   - the value a `FlexInt` or `FlexInt64` field could not parse, quoted when the answer sent a string
     and rendered bare when it sent a JSON number (`FlexInt.UnmarshalJSON`,
-    `FlexInt64.UnmarshalJSON`)
+    `FlexInt64.UnmarshalJSON`). The quoted string is whatever the server wrote in that field.
+
+  A wrapped standard-library error keeps its own text, and some of it is the server's: `net/http`
+  quotes a malformed status line, header line or `Content-Length`, `encoding/xml` names the element
+  or entity a `SharedServers` answer broke on, and `encoding/json` names the field path, which
+  holds a map key the answer chose when your own decode target has a map.
 
   One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
   a constant this package owns.
