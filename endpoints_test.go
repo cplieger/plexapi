@@ -1690,14 +1690,18 @@ func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
 	})
 }
 
-// One updatedAt second whose rows outgrow the list body cap wedges the bound:
-// every further request asks for the rows already read at that second plus
-// size, so no size the caller passes shrinks it. The walk says that over the
-// cap's own error, whose remedy read alone, ask for less, cannot work here.
+// The rows already read at the bound ride in every further request of an
+// UpdatedSince walk, so an answer over the list body cap there has two
+// remedies and the walk names both: a smaller size, which still moves the
+// bound where size is the larger term, and a larger cap where those rows
+// alone outgrow it.
 func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
 	wide := strings.Repeat("7", 300)
-	wedged := "plexapi: the 1 rows updated at 1000 already read make every further request of this walk larger, " +
-		"so its bound cannot advance past that second until WithMaxListBodyBytes is raised: "
+	wedged := func(rows int, at int64) string {
+		return fmt.Sprintf("plexapi: the %d rows updated at %d already read ride in every further request of "+
+			"this walk, so no size shrinks its window below them: ask for a smaller size, or raise "+
+			"WithMaxListBodyBytes where those rows alone outgrow it: ", rows, at)
+	}
 
 	t.Run("a bound the rows already read cannot move", func(t *testing.T) {
 		s := &updatedServer{rows: tiedRows(1000, wide+"1", wide+"2", wide+"3")}
@@ -1706,8 +1710,8 @@ func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
 		if len(keys) != 1 || len(errs) != 1 {
 			t.Fatalf("UpdatedSince = %d keys, errors %v, want 1 key and one error", len(keys), errs)
 		}
-		if got := errs[0].Error(); !strings.HasPrefix(got, wedged) {
-			t.Errorf("error = %q, want it to begin %q", got, wedged)
+		if got := errs[0].Error(); !strings.HasPrefix(got, wedged(1, 1000)) {
+			t.Errorf("error = %q, want it to begin %q", got, wedged(1, 1000))
 		}
 		tle, ok := errors.AsType[*ResponseTooLargeError](errs[0])
 		if !ok {
@@ -1728,8 +1732,37 @@ func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
 		if _, ok := errors.AsType[*ResponseTooLargeError](errs[0]); !ok {
 			t.Fatalf("error = %v (%T), want *ResponseTooLargeError", errs[0], errs[0])
 		}
-		if got := errs[0].Error(); strings.Contains(got, "cannot advance past that second") {
+		if got := errs[0].Error(); strings.Contains(got, "already read ride in every further request") {
 			t.Errorf("error = %q, want the cap's plain error: no row of this second has been read, so a smaller size does help", got)
+		}
+	})
+
+	// A bound holding one row under a size of three asks for four rows, so
+	// size is the larger term and the rows it pulls in past the bound are
+	// what overruns the cap. The same server read at size one walks out.
+	t.Run("a size above the rows read is a window the caller can shrink", func(t *testing.T) {
+		staircase := func() []updatedRow {
+			return []updatedRow{
+				{key: "a", updated: 1000},
+				{key: "b", updated: 1000},
+				{key: wide + "c", updated: 1001},
+				{key: wide + "d", updated: 1002},
+				{key: wide + "e", updated: 1003},
+			}
+		}
+		c := newUpdatedServer(t, &updatedServer{rows: staircase()}, WithMaxListBodyBytes(800))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		if len(keys) != 3 || len(errs) != 1 {
+			t.Fatalf("UpdatedSince(size 3) = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
+		}
+		if got := errs[0].Error(); !strings.HasPrefix(got, wedged(1, 1001)) {
+			t.Errorf("error = %q, want it to begin %q", got, wedged(1, 1001))
+		}
+
+		small := newUpdatedServer(t, &updatedServer{rows: staircase()}, WithMaxListBodyBytes(800))
+		keys, errs = collectItems(small.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		if len(keys) != 5 || len(errs) != 0 {
+			t.Errorf("UpdatedSince(size 1) = %d keys, errors %v, want all 5 keys and no error: a smaller size moved the bound", len(keys), errs)
 		}
 	})
 }

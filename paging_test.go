@@ -1160,6 +1160,37 @@ func TestWalkHistoryFirstRowlessAnswerIsAWalkOfNothing(t *testing.T) {
 	}
 }
 
+// The history route's rows carry no identity the walk reads, so a read
+// resumed at a nonzero start rests on the envelope's offset alone: an answer
+// listing no row from an offset it does not name leaves the window unagreed.
+func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
+	t.Run("the offset echoed reads the resumed window out", func(t *testing.T) {
+		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 6} })
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
+		if len(keys) != 0 || len(errs) != 0 {
+			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want no row and no error", len(keys), errs)
+		}
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
+
+	t.Run("no offset named leaves the window unconfirmed", func(t *testing.T) {
+		c, _ := newPageServer(t, func(Page) pageReply { return pageReply{total: 6, noOffset: true} })
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
+		if len(keys) != 0 || len(errs) != 1 {
+			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want no row and one error", len(keys), errs)
+		}
+		inc, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if inc.Stop != StopWindowUnconfirmed || inc.Total != 0 || inc.Read != 0 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", inc.Stop, inc.Total, inc.Read, StopWindowUnconfirmed)
+		}
+	})
+}
+
 // The history route's envelope count is unmeasured under its viewedAt filter
 // (testdata/README.md), so a server counting the window it answered rather
 // than the whole history is read rather than refused: every page after the

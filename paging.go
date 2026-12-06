@@ -326,8 +326,11 @@ func (p *pager) advance(total *int64, n int, ids []rowID) (bool, error) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
 	p.prevIDs = ids
-	twice := p.idsNameRows && p.handedOverTwice(ids)
+	var twice bool
 	if p.idsNameRows {
+		// Only advanceUncounted reads twice, and no counted answer reaches
+		// it: computing it there would build a map per page for nobody.
+		twice = total == nil && p.handedOverTwice(ids)
 		p.fold(ids)
 	}
 	if total == nil {
@@ -547,11 +550,12 @@ func (w *updatedWalk) want() int {
 	return len(w.seen) + w.req.size
 }
 
-// wedged says what an answer over the read cap means where the request window
-// is driven by the rows already read at the bound: asking for a smaller size
-// cannot shrink a window of those rows plus size, so the bound cannot move
-// past that updatedAt second until the body cap is raised. It wraps the cap's
-// own error, whose Limit a caller still reads.
+// wedged says what an answer over the read cap means where rows at the bound
+// have already been read: every further request asks for those rows plus
+// size, which is the floor of its window. A smaller size still moves the
+// bound where size is the larger term, so only a floor outgrowing the cap on
+// its own leaves raising it as the remedy. It wraps the cap's own error,
+// whose Limit a caller still reads.
 func (w *updatedWalk) wedged(err error) error {
 	if len(w.seen) == 0 {
 		return err
@@ -559,9 +563,9 @@ func (w *updatedWalk) wedged(err error) error {
 	if _, ok := errors.AsType[*ResponseTooLargeError](err); !ok {
 		return err
 	}
-	return fmt.Errorf("plexapi: the %d rows updated at %d already read make every further request of this "+
-		"walk larger, so its bound cannot advance past that second until WithMaxListBodyBytes is raised: %w",
-		len(w.seen), w.bound, err)
+	return fmt.Errorf("plexapi: the %d rows updated at %d already read ride in every further request of this "+
+		"walk, so no size shrinks its window below them: ask for a smaller size, or raise WithMaxListBodyBytes "+
+		"where those rows alone outgrow it: %w", len(w.seen), w.bound, err)
 }
 
 func (w *updatedWalk) step(ctx context.Context, yield func(Item, error) bool) bool {
