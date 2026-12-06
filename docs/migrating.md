@@ -3,7 +3,7 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
-## v3.1.0-dev.3 to v3.1.0-dev.5
+## v3.1.0-dev.3 to v3.1.0-dev.4
 
 `*StatusError` no longer carries the server's status line. A server or a proxy writes the reason phrase in that line, so it could hold a credential and carry it into every log that printed the error.
 
