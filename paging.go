@@ -322,7 +322,8 @@ func (p *pager) advance(total *int64, n int, ids []rowID) (bool, error) {
 	// stop whatever its envelope counted. Only a route whose rows name
 	// themselves can tell one window from the next: elsewhere a page carries
 	// no identity at all, so no page of it repeats another (docs/walks.md).
-	if p.idsNameRows && distinct(ids) && slices.Equal(ids, p.prevIDs) {
+	// Comparing first keeps distinct's map off every page but a repeat.
+	if p.idsNameRows && slices.Equal(ids, p.prevIDs) && distinct(ids) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
 	p.prevIDs = ids

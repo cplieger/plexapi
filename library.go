@@ -40,9 +40,10 @@ func collectRows(rows iter.Seq2[Item, error]) ([]Item, error) {
 // SectionItems returns all items in a library section — the full listing used
 // to index a library (rating keys, titles, years, GUIDs). It reads the section
 // out through [Client.WalkSectionItems] and ends as that walk ends, holding
-// every row its answers advertise, about 540 MB at the [DefaultMaxListRows]
-// cap, so one wanting a bounded footprint walks instead. An item added,
-// removed or updated mid-read can be skipped or read twice.
+// every row its answers advertise: about 210 MB of decoded rows at the
+// [DefaultMaxListRows] cap, read from about 540 MB of listing JSON, so one
+// wanting a bounded footprint walks instead. An item added, removed or updated
+// mid-read can be skipped or read twice.
 func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item, error) {
 	return collectRows(c.WalkSectionItems(ctx, sectionKey, 0, Page{Size: listingPageRows}, nil))
 }

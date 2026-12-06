@@ -74,11 +74,14 @@ Steps:
   answer, so one sentence covers every paged listing read in the library rather than several call
   sites a caller has to remember.
 - Three consequences of that paging to check: a section bigger than `WithMaxListBodyBytes` now comes
-  back whole instead of as `*ResponseTooLargeError`; the call holds the rows its answers advertise,
-  which at the 2.7 KB a listing row measures is about 540 MB of decoded rows for a listing at the
-  200,000-row `DefaultMaxListRows` cap, so a caller that wants a bounded footprint reads the section
-  through `WalkSectionItems` instead; and the request string changed, which matters to a recorded
-  fixture or a proxy rule that matches one exactly.
+  back whole instead of as `*ResponseTooLargeError`; the call holds every row its answers advertise,
+  so a caller that wants a bounded footprint reads the section through `WalkSectionItems` instead;
+  and the request string changed, which matters to a recorded fixture or a proxy rule that matches
+  one exactly.
+- What that footprint is, each number naming what it measures: a listing row is 2.7 KB on the wire
+  and about 1.1 KB of heap once decoded, the heap figure measured over 2000 decodes of
+  `testdata/updated-since.json`. So a listing at the 200,000-row `DefaultMaxListRows` cap arrives as
+  about 540 MB of listing JSON and is held as about 210 MB of decoded rows.
 - `SectionItems`, `SectionItemsPage` and `WalkSectionItems` now send `X-Plex-Container-Start`,
   `X-Plex-Container-Size` and `includeGuids=1`. **They send no sort**, as every released version has
   not, so a section still comes back in the server's default order.
@@ -92,6 +95,11 @@ Steps:
   read weighs what it delivered by row identity, so it ends on the new `StopUnidentified` rather
   than reporting complete. A row deleted while another arrives is not, and such a read can still
   end complete having missed one. Reconcile by reading the section out again and comparing.
+- **Those mid-read ends are a read to repeat, not a failed collection.** An item added or removed
+  between two requests of one `WalkSectionItems` walk ends it on `StopUnidentified` or
+  `StopBelowTotal`, and a live section does that on its own. Code that records a failed collection,
+  or increments an error metric, on any error from `WalkSectionItems` does so on every pass during
+  which the section changed.
 - **`RecentlyAdded` and `History` are the two listing reads that report no completeness, and
   neither pages.** Each reads its window in one capped answer, as it did before this release, so a
   short answer cannot be told from a whole one; read history with `WalkHistory` where that matters.
@@ -135,11 +143,12 @@ Steps:
   stopped at sends, has a third end: `StopWindowUnconfirmed`, where its first answer lists no row
   without naming that offset. A server stuck at one window ends the walk at the row cap rather than
   on a repeated page, that route carrying no identity a repeat could be recognised by.
-- **Keep the rows a history read handed over.** Every `WalkHistory` read that yielded a row ends on
-  `*IncompleteReadError` with `Stop` `StopEndUnconfirmed`, so that stop is the read's normal end
-  rather than a failure: take the rows and record what you built from them as unconfirmed. A
-  different `Stop`, or a plain error, is a read that failed. Code that discards what a history walk
-  built on any error from it discards every read against a server holding plays.
+- **Keep the rows a history read handed over.** A `WalkHistory` read the server stops delivering to
+  ends on `*IncompleteReadError` with `Stop` `StopEndUnconfirmed`, so that stop is the read's normal
+  end rather than a failure: take the rows and record what you built from them as unconfirmed.
+  `StopRowLimit` is your own cap stopping the read, so the rows it handed over are yours to keep
+  too; a plain error is a read that failed. Code that discards what a history walk built on any
+  error from it discards every read against a server holding plays.
 - A caller matching `StopBelowTotal` or `StopNoTotal` on history reads a stop that route no longer
   reports, and a history walk now costs one request more than the rows need, the one answering none.
 - No answer of the history route is refused on its count either, so a server counting the window it

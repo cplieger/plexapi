@@ -1916,17 +1916,31 @@ func TestStopWindowUnconfirmedMessageClaimsNothingAboutTheListing(t *testing.T) 
 
 // An IncompleteReadError a consumer built itself carries no stop, and its
 // message then renders the counts in the order the fields name them: rows got
-// through, then rows expected.
+// through, then rows expected. A stop this package has not named yet renders
+// the same way, so adding one without its own arm is visible here.
 func TestIncompleteReadErrorWithNoStopRendersBothCounts(t *testing.T) {
-	err := &IncompleteReadError{Method: http.MethodGet, Path: "/library/sections/2/all", Read: 7, Total: 9}
-	want := "plex GET /library/sections/2/all: the read stopped after 7 rows of 9"
-	if got := err.Error(); got != want {
-		t.Errorf("Error() = %q, want %q", got, want)
+	tests := []struct {
+		name string
+		stop ReadStop
+	}{
+		{name: "no stop", stop: 0},
+		{name: "past the last named stop", stop: ReadStop(8)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := &IncompleteReadError{Method: http.MethodGet, Path: "/library/sections/2/all", Stop: tt.stop, Read: 7, Total: 9}
+			want := "plex GET /library/sections/2/all: the read stopped after 7 rows of 9"
+			if got := err.Error(); got != want {
+				t.Errorf("Error() = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
 // A consumer told to match Stop logs it too, so each stop renders its name
-// and a value this package did not produce renders its number.
+// and a value this package did not produce renders its number. The row at 8,
+// the first value past the last named stop, is what makes an eighth stop
+// added to the vocabulary visible here.
 func TestReadStopStringNamesEveryStop(t *testing.T) {
 	tests := []struct {
 		stop ReadStop
@@ -1940,7 +1954,7 @@ func TestReadStopStringNamesEveryStop(t *testing.T) {
 		{stop: StopWindowUnconfirmed, want: "StopWindowUnconfirmed"},
 		{stop: StopEndUnconfirmed, want: "StopEndUnconfirmed"},
 		{stop: ReadStop(0), want: "ReadStop(0)"},
-		{stop: ReadStop(9), want: "ReadStop(9)"},
+		{stop: ReadStop(8), want: "ReadStop(8)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {

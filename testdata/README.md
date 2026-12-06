@@ -96,4 +96,4 @@ These four answers were recorded against Plex Media Server 1.43.6.11212 and are 
 
 The form the start is sent in is what limits this. Both nonzero-start recordings send `X-Plex-Container-Start` as an HTTP header, while every paged read plexapi builds sends it as a query parameter, and the only query-form recording is at start 0. So the echo is measured for the header form at a nonzero start and for the query form only at zero, which is why the narrower capture above stays owed.
 
-The first row is also a start past the end: `offset` 1 against `totalSize` 1 with no row, which is the resume case `StopBelowTotal` documents.
+The first row is also a start past the end: `offset` 1 against `totalSize` 1 with no row. That is the resumed read `StopBelowTotal`'s own documentation excludes rather than an instance of that stop: the answer named the offset the read asked for, so the read ends complete with no row, and this recording is that clean end's fixture.

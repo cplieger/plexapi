@@ -14,6 +14,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 | `WithTimeout(d)` | 2 minutes | The per-request limit, used only when the context has no deadline |
 | `WithMaxBodyBytes(n)` | 10 MB | The read cap for metadata, sessions, history and server information. A value of 0 or less is ignored |
 | `WithMaxListBodyBytes(n)` | 40 MB | The read cap for full section listings. A value of 0 or less is ignored |
+| `WithMaxListRows(n)` | 200,000 (`DefaultMaxListRows`) | The rows one paged listing read may go on accumulating, counted from its own `page.Start`. A value of 0 or less is ignored |
 | `WithLogger(l)` | `slog.Default()` | Where the client's own warnings go, the plain-HTTP warning and the over-cap warning |
 | `WithOnRetry(fn)` | none | A hook called on each retry, for a retry counter |
 | `WithHTTPClient(hc)` | the built-in transport | Your own `*http.Client`, which replaces the retries, the CA pin and the redirect policy entirely. Meant for tests |
@@ -51,6 +52,8 @@ Each attempt times out after 15 seconds without response headers. That turns a s
 ## Read caps
 
 Every response body is capped before it is decoded. Section listings, from `SectionItems`, `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince`, use the list cap. Everything else uses the general cap, `CountSectionItems` included, because its one-row request is no listing. A call takes the cap from the type of the path it reads, a `Path` or a `ListPath`, so no call picks one of its own. A body over its cap returns `*ResponseTooLargeError` with the method, the route and the limit, and the client logs one warning, `plexapi: response exceeded read cap`, through its logger. A cut-off body is never decoded.
+
+Beside those two body caps a paged listing read carries a row cap, `WithMaxListRows`, defaulting to `DefaultMaxListRows`: it bounds the rows one read may go on accumulating rather than the size of any one body, and a read asked to pass it ends on `*IncompleteReadError` with `StopRowLimit` ([When a read is asked to hold too many rows](walks.md#when-a-read-is-asked-to-hold-too-many-rows)).
 
 Watch history uses the general cap on purpose, in `WalkHistory` too. If Plex ignored the history filter and sent the full history, the cap turns that into an error instead of a large decode.
 
