@@ -1,7 +1,9 @@
 package plexapi
 
 import (
+	"errors"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -174,4 +176,90 @@ func TestSharedServersOversizedBody(t *testing.T) {
 	if err != nil && !strings.Contains(err.Error(), "GET "+sharedServersRoute) {
 		t.Errorf("message %q does not name the call that blew the cap", err)
 	}
+}
+
+// inputRefusal is one call the package refuses on its caller's argument, with
+// the message it renders, pinned verbatim.
+type inputRefusal struct {
+	name string
+	want string
+	call func() error
+}
+
+// firstErr returns the first error a walk yields.
+func firstErr[T any](seq iter.Seq2[T, error]) error {
+	for _, err := range seq {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func inputRefusals(t *testing.T) []inputRefusal {
+	t.Helper()
+	c, err := New("http://plex:32400", "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	newErr := func(base string, opts ...Option) func() error {
+		return func() error { _, err := New(base, "tok", opts...); return err }
+	}
+	const key = "invalid rating key: a rating key must be a canonical decimal integer"
+	return []inputRefusal{
+		{"New unparsable URL", "invalid Plex server URL: it does not parse as a URL", newErr("http://plex:32400/%zz")},
+		{"New scheme", "invalid Plex server URL: it must use the http or https scheme", newErr("ftp://plex")},
+		{"New host", "invalid Plex server URL: it must include a host", newErr("http://:32400")},
+		{"New CA pin", "pinning Plex CA: httpclient: no PEM-encoded certificates found", newErr("https://plex", WithCACertPEM(nil))},
+		{"Get unparsable path", "plex GET: plex request path does not parse as a URL reference", func() error { return c.Get(ctx, "/%zz", nil) }},
+		{"Get absolute path", "plex GET: plex request path must be relative to the configured server", func() error { return c.Get(ctx, "//evil/x", nil) }},
+		{"Get empty path", "plex GET: empty request path; a zero Path or ListPath addresses nothing, so nothing was sent: build the path with a path builder or RawPath", func() error { return c.Get(ctx, "", nil) }},
+		{"FetchMetadata root", "plex GET /: request path addresses nothing; it resolves to the server root, whose answer holds no rows, so nothing was sent: build the path with a path builder or RawPath, and read the root through Client.Identity", func() error { _, err := c.FetchMetadata[Item](ctx, RawPath("/")); return err }},
+		{"Validate", key, func() error { return RatingKey("007").Validate() }},
+		{"Metadata", key, func() error { _, err := c.Metadata(ctx, "abc"); return err }},
+		{"ItemsByGUID empty", "plex GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ItemsByGUID(ctx, ""); return err }},
+		{"ShowForEpisodeGUID empty", "plex GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ShowForEpisodeGUID(ctx, ""); return err }},
+		{"UpdatedSincePath type", "invalid metadata type 2 for an updated-since listing", func() error { _, err := UpdatedSincePath("1", 2, 0); return err }},
+		{"UpdatedSincePath bound", "invalid updated-since bound -1", func() error { _, err := UpdatedSincePath("1", MetadataTypeMovie, -1); return err }},
+		{"UpdatedSince size", "invalid page size 0", func() error { return firstErr(c.UpdatedSince(ctx, "1", MetadataTypeMovie, 0, 0, nil)) }},
+		{"SectionItemsPagePath page", "invalid page: start -1, size 10", func() error { _, err := SectionItemsPagePath("1", 0, Page{Start: -1, Size: 10}); return err }},
+		{"HistoryPagePath page", "invalid page: start 0, size 0", func() error { _, err := HistoryPagePath(0, Page{}); return err }},
+		{"WalkSectionItems page", "invalid page: start 0, size 0", func() error { return firstErr(c.WalkSectionItems(ctx, "1", 0, Page{}, nil)) }},
+	}
+}
+
+// TestInputRefusalsAreInputErrors pins that every refusal of a caller's
+// argument is an *InputError, never transient nor a config fault, and that the
+// type left each message's text as it was.
+func TestInputRefusalsAreInputErrors(t *testing.T) {
+	for _, tc := range inputRefusals(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if err == nil {
+				t.Fatal("err = nil, want a refusal")
+			}
+			if _, ok := errors.AsType[*InputError](err); !ok || !IsInputError(err) {
+				t.Errorf("err = %T %v, want an *InputError", err, err)
+			}
+			if got := err.Error(); got != tc.want {
+				t.Errorf("message = %q, want %q", got, tc.want)
+			}
+			if httpclient.IsTransient(err) || IsConfigError(err) || IsUnknownAnswer(err) {
+				t.Errorf("err = %v reports transient, a config fault or an unknown answer", err)
+			}
+		})
+	}
+	t.Run("CA pin wraps its cause", func(t *testing.T) {
+		_, err := New("https://plex", "tok", WithCACertPEM([]byte("not a pem")))
+		if !errors.Is(err, httpclient.ErrNoCertsInPEM) {
+			t.Errorf("err = %v, want it to wrap httpclient.ErrNoCertsInPEM", err)
+		}
+	})
+	t.Run("zero value", func(t *testing.T) {
+		var e InputError
+		if e.Error() == "" || e.Unwrap() != nil || e.IsTransient() {
+			t.Errorf("zero InputError = %q, unwrap %v, transient %v", e.Error(), e.Unwrap(), e.IsTransient())
+		}
+	})
 }

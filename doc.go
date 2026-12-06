@@ -51,7 +51,8 @@
 // of those [IsConfigError] reports. An [ErrAmbiguousGUID],
 // wrapped the same way, answers a GUID search whose matches sit under more
 // than one show, and a [ResponseTooLargeError] an answer over the read cap
-// its call decodes under.
+// its call decodes under. An [InputError] answers a call that refused its
+// caller's argument before sending anything; [IsInputError] matches it.
 //
 // No error reports absence, because no Plex answer marks it: a missing item, an
 // unserved route and a refresh of a missing key come back as the same 404 with

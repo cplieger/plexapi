@@ -3,7 +3,6 @@ package plexapi
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 )
@@ -156,26 +155,31 @@ func (r RatingKey) String() string { return string(r) }
 // non-canonical form would also fail Metadata's comparison of the asked key
 // against the key Plex answers with.
 func (r RatingKey) Validate() error {
-	if r == "" || r[0] == '0' {
-		return invalidKey()
-	}
-	for i := range len(r) {
-		if r[i] < '0' || r[i] > '9' {
-			return invalidKey()
-		}
-	}
-	if _, err := strconv.ParseInt(string(r), 10, 64); err != nil {
-		return invalidKey()
+	if !r.canonical() {
+		return refuse(invalidKeyRule)
 	}
 	return nil
 }
 
-// invalidKey names the rule the key broke and never renders the key: a rating
-// key is a caller-supplied value, which can carry a credential into a
-// consumer's logs, and the caller holds the value it passed.
-func invalidKey() error {
-	return errors.New("invalid rating key: a rating key must be a canonical decimal integer")
+// canonical is Validate's rule, which also judges a key a server answered
+// with: refusing that key is no refusal of the caller's input.
+func (r RatingKey) canonical() bool {
+	if r == "" || r[0] == '0' {
+		return false
+	}
+	for i := range len(r) {
+		if r[i] < '0' || r[i] > '9' {
+			return false
+		}
+	}
+	_, err := strconv.ParseInt(string(r), 10, 64)
+	return err == nil
 }
+
+// invalidKeyRule names the rule a key broke and never renders the key: a
+// rating key is a caller-supplied value, which can carry a credential into a
+// consumer's logs, and the caller holds the value it passed.
+const invalidKeyRule = "invalid rating key: a rating key must be a canonical decimal integer"
 
 // Item is Plex's polymorphic metadata item: episodes, seasons, shows,
 // movies, history entries, and live sessions all share this wire shape with

@@ -366,6 +366,9 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			if !strings.Contains(err.Error(), "grandparentRatingKey") || !strings.Contains(err.Error(), gp) {
 				t.Errorf("err = %q, want it to name grandparentRatingKey and %q", err, gp)
 			}
+			if IsInputError(err) {
+				t.Errorf("err = %v is an *InputError, but the refused key is the server's, not the caller's", err)
+			}
 			if strings.Contains(err.Error(), "abc") {
 				t.Errorf("err = %q renders the GUID searched, a caller-supplied value", err)
 			}

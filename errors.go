@@ -219,3 +219,47 @@ var _ httpclient.Transient = (*ResponseTooLargeError)(nil)
 func (e *ResponseTooLargeError) IsTransient() bool {
 	return false
 }
+
+// InputError is returned when a call refuses its caller's argument before
+// sending anything: a base URL or CA pin [New] cannot use, a request path that
+// is empty, absolute or resolves to the server root, a malformed rating key,
+// an empty GUID, or a metadata type, bound or page a builder refuses. Its
+// message names the rule the argument broke and renders no part of a caller's
+// address, path, key or token. It wraps the cause a refusal delegated:
+// [httpclient.ErrNoCertsInPEM] for a CA pin holding no certificate.
+type InputError struct {
+	err error
+}
+
+// refuse returns the *InputError whose message fmt.Errorf renders from format
+// and args, wrapping what a %w verb names.
+func refuse(format string, args ...any) error {
+	return &InputError{err: fmt.Errorf(format, args...)}
+}
+
+// Error implements the error interface.
+func (e *InputError) Error() string {
+	if e.err == nil {
+		return "plexapi: invalid input"
+	}
+	return e.err.Error()
+}
+
+// Unwrap returns the cause a refusal delegated, nil for one the package made.
+func (e *InputError) Unwrap() error {
+	return errors.Unwrap(e.err)
+}
+
+var _ httpclient.Transient = (*InputError)(nil)
+
+// IsTransient is false: a retry sends the same argument, which is refused the
+// same way.
+func (e *InputError) IsTransient() bool {
+	return false
+}
+
+// IsInputError reports whether err is (or wraps) an *InputError.
+func IsInputError(err error) bool {
+	_, ok := errors.AsType[*InputError](err)
+	return ok
+}

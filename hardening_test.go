@@ -900,7 +900,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			rendered = append(rendered, rec.lines...)
 			rec.mu.Unlock()
 			for _, r := range rendered {
-				for _, word := range strings.Fields(reasonPhrase) {
+				for word := range strings.FieldsSeq(reasonPhrase) {
 					if strings.Contains(r, word) {
 						t.Errorf("%q renders the reason phrase's %q", r, word)
 					}

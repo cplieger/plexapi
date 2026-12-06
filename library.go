@@ -163,7 +163,7 @@ func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 // library holds no item for, which is the absence an unset field must not buy.
 func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
-		return nil, fmt.Errorf("plex %s %s: invalid GUID for a library search: an empty GUID names "+
+		return nil, refuse("plex %s %s: invalid GUID for a library search: an empty GUID names "+
 			"nothing to match", http.MethodGet, itemsByGUIDRoute)
 	}
 	return c.FetchMetadata[Item](ctx, Path{path: itemsByGUIDPath(guid), kind: callRoute})
@@ -199,9 +199,9 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 		if gp == "" {
 			continue // a row that is not an episode names no show
 		}
-		if err := RatingKey(gp).Validate(); err != nil {
-			return "", fmt.Errorf("plex %s %s: answer's grandparentRatingKey %q: %w",
-				http.MethodGet, itemsByGUIDRoute, gp, err)
+		if !RatingKey(gp).canonical() {
+			return "", fmt.Errorf("plex %s %s: answer's grandparentRatingKey %q: %s",
+				http.MethodGet, itemsByGUIDRoute, gp, invalidKeyRule)
 		}
 		switch {
 		case show == "":

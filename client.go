@@ -153,13 +153,13 @@ type Token string
 func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, errors.New("invalid Plex server URL: it does not parse as a URL")
+		return nil, refuse("invalid Plex server URL: it does not parse as a URL")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, errors.New("invalid Plex server URL: it must use the http or https scheme")
+		return nil, refuse("invalid Plex server URL: it must use the http or https scheme")
 	}
 	if parsed.Hostname() == "" {
-		return nil, errors.New("invalid Plex server URL: it must include a host")
+		return nil, refuse("invalid Plex server URL: it must include a host")
 	}
 
 	o := options{
@@ -246,6 +246,9 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	var base *http.Transport
 	if o.caSet {
 		tr, err := httpclient.CATransport(o.caPEM)
+		if errors.Is(err, httpclient.ErrNoCertsInPEM) {
+			return nil, nil, refuse("pinning Plex CA: %w", err)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("pinning Plex CA: %w", err)
 		}
@@ -304,10 +307,10 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 func (c *Client) resolvePath(path string) (string, error) {
 	ref, err := url.Parse(path)
 	if err != nil {
-		return "", errors.New("plex request path does not parse as a URL reference")
+		return "", refuse("plex request path does not parse as a URL reference")
 	}
 	if ref.IsAbs() || ref.Host != "" {
-		return "", errors.New("plex request path must be relative to the configured server")
+		return "", refuse("plex request path must be relative to the configured server")
 	}
 	return c.baseURL.ResolveReference(ref).String(), nil
 }
@@ -431,13 +434,13 @@ func (c *Client) refuseRowlessRoot(method, path string) error {
 		strings.TrimSuffix(resolved, "/") != strings.TrimSuffix(c.baseURL.EscapedPath(), "/") {
 		return nil
 	}
-	return fmt.Errorf("plex %s %s: request path addresses nothing; it resolves to the server root, "+
+	return refuse("plex %s %s: request path addresses nothing; it resolves to the server root, "+
 		"whose answer holds no rows, so nothing was sent: build the path with a path builder or "+
 		"RawPath, and read the root through Client.Identity", method, requestRoute(path))
 }
 
 func errEmptyPath(method string) error {
-	return fmt.Errorf("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
+	return refuse("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
