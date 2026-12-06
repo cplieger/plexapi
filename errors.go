@@ -165,8 +165,7 @@ var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than on
 // non-200 answer, 404 included, and checks no marker.
 type StatusError struct {
 	Method string
-	// Path is the request's route, with no query string, for the reason
-	// [UnknownAnswerError.Path] gives.
+	// Path is the route with no query string, as [UnknownAnswerError.Path].
 	Path   string
 	Status string
 	Code   int
@@ -202,8 +201,7 @@ func IsConfigError(err error) bool {
 // endpoint's read cap.
 type ResponseTooLargeError struct {
 	Method string
-	// Path is the request's route, with no query string, for the reason
-	// [UnknownAnswerError.Path] gives.
+	// Path is the route with no query string, as [UnknownAnswerError.Path].
 	Path  string
 	Limit int64
 }
@@ -220,17 +218,20 @@ type ReadStop int
 const (
 	// StopNoTotal is an answer carrying rows under no totalSize after a count
 	// this read weighed had counted some: with the count gone, nothing places
-	// those rows in a listing. A listing no answer of which carries a
-	// totalSize never reaches this stop: where its end is the unconfirmed
-	// thing it reports one of the unconfirmed stops below, and otherwise the
-	// stop that ended it (docs/walks.md). Total is the highest count an
-	// earlier answer gave, 0 for a one-shot read.
+	// those rows in a listing. A one-shot page read
+	// ([Client.SectionItemsPage]) reports it for an envelope carrying no
+	// totalSize whether or not that answer listed a row, the count being half
+	// of what it hands back. Total is the highest count an earlier answer
+	// gave, 0 for a one-shot read.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had weighed, that answer's own or an earlier one's, advertised
 	// more rows than it had delivered: rows the server itself counted never
-	// arrived. A read starting at or past that count is not this stop: it ends
-	// with no row, complete where its first answer named that offset.
+	// arrived. A count is weighed only where it counts the rows this read's
+	// own filter selects, and [Client.WalkHistory]'s can exclude rows its
+	// count includes, so no answer of that route reports this stop. A read
+	// starting at or past that count is not this stop: it ends with no row,
+	// complete where its first answer named that offset.
 	StopBelowTotal
 	// StopRowLimit is a read asked to hold more rows than the row cap in force
 	// ([WithMaxListRows]) allows: its own rows, or the count its answers
@@ -300,9 +301,7 @@ func (s ReadStop) String() string {
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
-	// Path is the request's route, with no query string, for the reason
-	// [UnknownAnswerError] gives. Read and Total place the stop inside the
-	// listing that route named.
+	// Path is the route with no query string, as [UnknownAnswerError.Path].
 	Path string
 	// Stop names which answer ended the read.
 	Stop ReadStop
