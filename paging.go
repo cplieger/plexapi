@@ -201,6 +201,7 @@ type pager struct {
 	// request asked for. A read resumed at a nonzero start cannot claim
 	// completeness without it: every row of its first answer is new, so no
 	// identity contradicts a server that answered the listing's head instead.
+	// The doubt is the read's, so ended judges it at every end of the read.
 	windowNamed bool
 	// counted is set where an answer carried a totalSize counting zero rows
 	// or more, whether or not this route weighs the number. rowless reads it
@@ -245,21 +246,18 @@ func (p *pager) ended() error {
 }
 
 // rowless is the verdict on an answer listing no row that no count of the
-// walk places. A first answer of that shape read a listing holding nothing
-// only where its envelope carried a totalSize: the field is what says the
-// server counted the window it answered, so an envelope carrying none leaves
-// the emptiness unmeasured. The window is judged first, a resumed read's
-// doubt about rows skipped being the one its caller acts on. A later answer
-// reaches here only on a read no answer of which was weighed, one carrying a
-// weighed count ending the read in advanceCounted.
+// walk places. The window is judged first and for the read, not for this
+// answer: a resumed read's doubt about rows skipped is the one its caller
+// acts on, first answer or later. A first answer of that shape read a listing
+// holding nothing only where its envelope carried a totalSize, the field that
+// says the server counted the window it answered. A later answer reaches here
+// only on a read no answer of which was weighed, one carrying a weighed count
+// ending the read in advanceCounted.
 func (p *pager) rowless() error {
-	if p.pages > 0 {
-		return p.incomplete(StopEndUnconfirmed, p.read)
-	}
 	if err := p.ended(); err != nil {
 		return err
 	}
-	if !p.counted {
+	if p.pages > 0 || !p.counted {
 		return p.incomplete(StopEndUnconfirmed, p.read)
 	}
 	return nil

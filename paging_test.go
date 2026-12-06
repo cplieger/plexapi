@@ -1200,8 +1200,9 @@ func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 // The history route's rows carry no identity the walk reads, so a read
 // resumed at a nonzero start rests on the envelope's offset alone: an answer
 // listing no row from an offset it does not name leaves the window unagreed.
-// That doubt outranks an unmeasured end, being the one a resuming caller acts
-// on, so an answer carrying no count either still reports the window.
+// That doubt belongs to the read and outranks an unmeasured end, being the one
+// a resuming caller acts on, so an answer carrying no count still reports the
+// window, and so does a rowless answer that rows came before.
 func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 	t.Run("the offset echoed reads the resumed window out", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 6} })
@@ -1241,6 +1242,26 @@ func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 		}
 		if inc.Stop != StopWindowUnconfirmed || inc.Total != 0 || inc.Read != 0 {
 			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", inc.Stop, inc.Total, inc.Read, StopWindowUnconfirmed)
+		}
+	})
+
+	t.Run("rows before the rowless answer report the window too", func(t *testing.T) {
+		c, ps := newPageServer(t, func(p Page) pageReply {
+			return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 9), noTotal: true, noOffset: true}
+		})
+		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
+		if len(rows) != 3 || len(errs) != 1 {
+			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want 3 rows and one error", len(rows), errs)
+		}
+		inc, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if inc.Stop != StopWindowUnconfirmed || inc.Total != 0 || inc.Read != 3 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 3", inc.Stop, inc.Total, inc.Read, StopWindowUnconfirmed)
+		}
+		if n := len(ps.recorded()); n != 3 {
+			t.Errorf("requests = %d, want 3 (two windows of rows and the rowless one)", n)
 		}
 	})
 }
@@ -1780,6 +1801,42 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 		// The window outranks the end here: rows possibly skipped is what a
 		// resuming caller acts on, and the count's absence is the weaker gap.
 		unconfirmed(t, errs, 0)
+	})
+
+	t.Run("a totalless listing whose rows come before its rowless answer is too", func(t *testing.T) {
+		c, ps := newPageServer(t, func(p Page) pageReply {
+			return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 53), noTotal: true, noOffset: true}
+		})
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 2}, nil))
+		if len(keys) != 3 {
+			t.Errorf("WalkSectionItems(Start 50) = %d keys, want the 3 rows handed over", len(keys))
+		}
+		// The doubt is the read's, not that answer's: a window never confirmed
+		// is reported however many answers came before the rowless one.
+		unconfirmed(t, errs, 3)
+		if n := len(ps.recorded()); n != 3 {
+			t.Errorf("requests = %d, want 3 (two windows of rows and the rowless one)", n)
+		}
+	})
+
+	t.Run("the offset named reports the unconfirmed end instead", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 53), noTotal: true}
+		})
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 2}, nil))
+		if len(keys) != 3 {
+			t.Fatalf("WalkSectionItems(Start 50) = %d keys, want the 3 rows handed over", len(keys))
+		}
+		if len(errs) != 1 {
+			t.Fatalf("errors = %v, want one", errs)
+		}
+		inc, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if inc.Stop != StopEndUnconfirmed || inc.Read != 3 {
+			t.Errorf("Stop, Read = %v, %d, want %v and 3", inc.Stop, inc.Read, StopEndUnconfirmed)
+		}
 	})
 
 	t.Run("the offset asked for is read on from and ends complete", func(t *testing.T) {

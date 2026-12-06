@@ -221,8 +221,8 @@ const (
 	// StopNoTotal is an answer carrying rows under no totalSize after an
 	// answer of the same read counted some: with the count gone, nothing
 	// places those rows in a listing. A listing no answer of which carries a
-	// totalSize ends on StopEndUnconfirmed instead. Total is the highest count
-	// an earlier answer gave, 0 for a one-shot read.
+	// totalSize ends on one of the unconfirmed stops below. Total is the
+	// highest count an earlier answer gave, 0 for a one-shot read.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised
@@ -252,14 +252,15 @@ const (
 	// StopWindowUnconfirmed is a read resumed at a nonzero Page.Start whose
 	// first answer named another offset, or none: its rows are all yielded,
 	// and what no answer gave is the agreement that they came from the window
-	// asked for. A read from offset 0 never reports it.
+	// asked for. The doubt is the read's, so every incomplete end of it
+	// reports this stop. A read from offset 0 never reports it.
 	StopWindowUnconfirmed
-	// StopEndUnconfirmed is an answer listing no row that no count places: a
-	// later one of a read no count of which was weighed, or a first one, from
-	// offset 0 or an offset it named, whose envelope carried no totalSize at
-	// all or one below zero. A finished listing and a server that stopped
-	// answer alike, Total being 0. A first answer counting its own rowless
-	// window reads nothing out instead.
+	// StopEndUnconfirmed is an answer listing no row that no count places, on
+	// a read from offset 0 or one whose first answer named that offset: a
+	// later answer of a read no count of which was weighed, or a first answer
+	// carrying no totalSize at all, or one below zero on a route whose count
+	// is not weighed. A finished listing and a server that stopped answer
+	// alike, Total being 0.
 	StopEndUnconfirmed
 )
 
@@ -375,7 +376,7 @@ func (e *IncompleteReadError) Error() string {
 			e.Method, e.Path, e.Read)
 	case StopWindowUnconfirmed:
 		return fmt.Sprintf("plex %s %s: Plex's first answer to this read did not name the offset it asked "+
-			"for, so the %d rows it handed over cannot be placed in the window the read resumed at: that "+
+			"for, so the %d rows this read handed over cannot be placed in the window it resumed at: that "+
 			"reports this read, never that the listing holds nothing more", e.Method, e.Path, e.Read)
 	}
 	return fmt.Sprintf("plex %s %s: the read stopped after %d rows of %d",
