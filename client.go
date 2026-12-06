@@ -532,13 +532,10 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	drain := func() { _, _ = io.Copy(io.Discard, cr) }
 
 	if decErr == nil {
-		// The decoder stops at the end of the first JSON value. Whether the
-		// answer carried anything after it is a question about bytes, not
-		// about what those bytes parse as: encoding/json synthesises
-		// io.ErrUnexpectedEOF both for a trailing scalar that ends mid-token
-		// and for a transfer cut after the value, so a parse cannot tell a
-		// complete unusable answer from an incomplete one. The first
-		// non-whitespace byte answers it with no residue. Probe the
+		// Whether the answer carried anything after the first value is a
+		// question about bytes, not about what they parse as: encoding/json
+		// synthesises io.ErrUnexpectedEOF both for a trailing scalar cut
+		// mid-token and for a transfer cut after the value. Probe the
 		// decoder's buffer before the raw remainder, since the drain below
 		// bypasses that buffer.
 		extra, probeErr := firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
@@ -579,9 +576,10 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// sentinel; a field type wrapping either sentinel is the failure below.
 	case decErr == io.ErrUnexpectedEOF:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
-	// The reader's own error is the transfer failing rather than anything the
-	// answer's value says, and reducing its text is the HTTP client's job.
-	case readErr != nil && errors.Is(decErr, readErr):
+	// The reader's own error is the transfer failing, and reducing its text is
+	// the HTTP client's job. Identity, not a chain match: net/http leaves
+	// io.EOF standing on a complete answer, which a field type's error may wrap.
+	case readErr != nil && decErr == readErr:
 		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(decErr))
 	default:
 		return decodeFailure(method, route, decErr, result)
@@ -589,17 +587,21 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 }
 
 // decodeFailure reports a JSON answer the decoder refused, decoded into
-// target. It renders the cause's text only where that rendering is bounded,
-// and matches those two shapes on err's own type rather than down its chain:
-// a field type's unmarshaler, the caller's T among them, is free to wrap
-// either of them with the bytes it refused, and the bound covers what the
-// decoder wrote, not what another package wrote around it.
+// target. It renders a cause only where every byte of the rendering is one
+// this package can establish as its own, which the cause's type cannot
+// establish by itself: a field type's unmarshaler, the caller's T among them,
+// may return any of these types carrying the bytes it refused, so answerSafe
+// checks each string it keeps. A *json.SyntaxError quotes one byte of the
+// answer, which cannot carry a credential, and *json.InvalidUnmarshalError
+// holds a reflect.Type and names the caller's own mistake.
 func decodeFailure(method, route string, err error, target any) error {
 	switch e := err.(type) {
 	case *json.SyntaxError:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
 	case *json.UnmarshalTypeError:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(e, target))
+	case *json.InvalidUnmarshalError:
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
 	default:
 		return &answerDecodeError{method: method, route: route, cause: err}
 	}
@@ -627,20 +629,21 @@ func (e *answerDecodeError) GoString() string { return e.Error() }
 
 func (e *answerDecodeError) Unwrap() error { return e.cause }
 
-// answerSafe returns ute with the answer's text taken out, decoded into
-// target. encoding/json puts a failed number's or quoted value's text in Value
-// and a map key in Field, and the server wrote both, so either can carry a
-// credential into a consumer's logs. Value keeps its kind word, Field keeps
-// the struct fields and indexes it names with each map key as {key}, and Err
-// keeps only a strconv sentinel.
+// answerSafe returns ute carrying only the strings this package can establish
+// as its own, decoded into target. encoding/json puts a failed value's text in
+// Value and a map key in Field, and a field type returning this type builds
+// every one of its strings itself, so each is kept only where its provenance
+// holds: Value as a kind word encoding/json writes, Struct as the name of the
+// root type decoded into, Field through safeFieldPath, and Err as a strconv
+// sentinel.
 func answerSafe(ute *json.UnmarshalTypeError, target any) error {
-	kind, _, _ := strings.Cut(ute.Value, " ")
+	t := reflect.TypeOf(target)
 	safe := &json.UnmarshalTypeError{
-		Value:  kind,
+		Value:  jsonKindWord(ute.Value),
 		Type:   ute.Type,
 		Offset: ute.Offset,
-		Struct: ute.Struct,
-		Field:  safeFieldPath(reflect.TypeOf(target), ute.Field),
+		Struct: rootTypeName(t, ute.Struct),
+		Field:  safeFieldPath(t, ute.Field),
 	}
 	if errors.Is(ute.Err, strconv.ErrSyntax) {
 		safe.Err = strconv.ErrSyntax
@@ -650,10 +653,36 @@ func answerSafe(ute *json.UnmarshalTypeError, target any) error {
 	return safe
 }
 
+// jsonKindWord returns the leading word of an UnmarshalTypeError's Value when
+// it is one of the six encoding/json writes there, and "" otherwise: whatever
+// follows that word is the answer's own text, and a value naming no kind came
+// from a type that wrote the whole string itself.
+func jsonKindWord(value string) string {
+	kind, _, _ := strings.Cut(value, " ")
+	switch kind {
+	case jsonKindBool, jsonKindNumber, jsonKindString, jsonKindArray, jsonKindObject, jsonKindNull:
+		return kind
+	}
+	return ""
+}
+
+// rootTypeName returns name when it names the type decoded into, which is the
+// type encoding/json names in Struct, and "" otherwise.
+func rootTypeName(t reflect.Type, name string) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if name == t.Name() {
+		return name
+	}
+	return ""
+}
+
 // safeFieldPath walks field, the dotted path an UnmarshalTypeError names, down
-// t, keeping a segment the type itself names (a struct field's JSON name, an
-// array index) and writing {key} for a map key. Once a segment matches
-// nothing the type names, the rest is written as {key} too.
+// t, the type decoded into, keeping a segment the type itself names (a struct
+// field's JSON name, an array index) and writing {key} for a map key. Once a
+// segment matches nothing the type names, the rest is written as {key} too.
+// Every caller decodes into a pointer, so no step of the walk sees a nil type.
 func safeFieldPath(t reflect.Type, field string) string {
 	if field == "" {
 		return ""
@@ -676,12 +705,10 @@ func safeFieldPath(t reflect.Type, field string) string {
 // fieldStep is one segment of safeFieldPath: the segment as it may render,
 // and the type it leads to, nil when t names no such segment.
 func fieldStep(t reflect.Type, seg string) (string, reflect.Type) {
-	for t != nil && t.Kind() == reflect.Pointer {
+	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	switch {
-	case t == nil:
-		return seg, nil
 	case t.Kind() == reflect.Struct:
 		return seg, jsonFieldType(t, seg)
 	case t.Kind() == reflect.Map:

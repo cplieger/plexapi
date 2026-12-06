@@ -124,25 +124,36 @@ func flexTypeError(data []byte, t reflect.Type, parseErr error) error {
 	return ute
 }
 
+// The six words encoding/json writes first in an UnmarshalTypeError's Value,
+// each naming the kind of JSON value it refused.
+const (
+	jsonKindArray  = "array"
+	jsonKindBool   = "bool"
+	jsonKindNull   = "null"
+	jsonKindNumber = "number"
+	jsonKindObject = "object"
+	jsonKindString = "string"
+)
+
 // jsonKind names the kind of the JSON value data starts, the word
 // encoding/json puts first in an UnmarshalTypeError's Value.
 func jsonKind(data []byte) string {
 	if len(data) == 0 {
-		return "number"
+		return jsonKindNumber
 	}
 	switch data[0] {
 	case '"':
-		return "string"
+		return jsonKindString
 	case 't', 'f':
-		return "bool"
+		return jsonKindBool
 	case 'n':
-		return "null"
+		return jsonKindNull
 	case '{':
-		return "object"
+		return jsonKindObject
 	case '[':
-		return "array"
+		return jsonKindArray
 	}
-	return "number"
+	return jsonKindNumber
 }
 
 // FlexBool decodes a Plex JSON flag sent as true/false, 0/1, "0"/"1", or

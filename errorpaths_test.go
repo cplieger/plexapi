@@ -204,6 +204,7 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 		wantType     reflect.Type
 		wantValue    string
 		wantField    string
+		wantStruct   string
 		wantSentinel error
 	}{
 		{
@@ -222,6 +223,11 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 		{
 			name: "FlexInt object", body: `{"viewCount":{}}`, target: func() any { return new(Item) },
 			wantType: reflect.TypeFor[FlexInt](), wantValue: "object",
+		},
+		{
+			name: "field of the root type", body: `{"ratingKey":[]}`, target: func() any { return new(Item) },
+			wantType: reflect.TypeFor[string](), wantValue: "array",
+			wantField: "ratingKey", wantStruct: "Item",
 		},
 		{
 			name: "integer map key", body: `{"x1":1}`, target: func() any { return new(map[int]int) },
@@ -256,6 +262,9 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 				t.Errorf("got Type %v Value %q Field %q, want %v %q %q",
 					ute.Type, ute.Value, ute.Field, tt.wantType, tt.wantValue, tt.wantField)
 			}
+			if ute.Struct != tt.wantStruct {
+				t.Errorf("got Struct %q, want %q", ute.Struct, tt.wantStruct)
+			}
 			if tt.wantSentinel != nil && !errors.Is(err, tt.wantSentinel) {
 				t.Errorf("errors.Is(%v, %v) = false", err, tt.wantSentinel)
 			}
@@ -264,6 +273,37 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a type's own error renders none of its strings", func(t *testing.T) {
+		const answer = "x1"
+		raw := &json.UnmarshalTypeError{
+			Value:  answer,
+			Type:   reflect.TypeFor[FlexInt](),
+			Struct: answer,
+			Field:  answer,
+		}
+		err := answerSafe(raw, new(Item))
+		ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+		}
+		if ute.Value != "" || ute.Struct != "" || ute.Field != "{key}" {
+			t.Errorf("got Value %q Struct %q Field %q, want %q %q %q",
+				ute.Value, ute.Struct, ute.Field, "", "", "{key}")
+		}
+		if strings.Contains(err.Error(), answer) {
+			t.Errorf("Error() = %q renders the answer's text", err)
+		}
+	})
+	t.Run("a nil target names the caller's mistake", func(t *testing.T) {
+		raw := json.Unmarshal([]byte(`{"ratingKey":"1"}`), (*Item)(nil))
+		if _, ok := raw.(*json.InvalidUnmarshalError); !ok {
+			t.Fatalf("json.Unmarshal returned %T, want a *json.InvalidUnmarshalError", raw)
+		}
+		err := decodeFailure(http.MethodGet, "/x", raw, (*Item)(nil))
+		if !strings.Contains(err.Error(), raw.Error()) {
+			t.Errorf("err = %q, want it to render %q", err, raw)
+		}
+	})
 	t.Run("syntax error renders", func(t *testing.T) {
 		raw := json.Unmarshal([]byte(`{"a":x}`), new(Item))
 		err := decodeFailure(http.MethodGet, "/x", raw, new(Item))

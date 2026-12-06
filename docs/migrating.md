@@ -18,8 +18,8 @@ A GUID search no longer quotes a server-written key back into its error.
 Decode errors no longer quote what the answer wrote. A server or a proxy chooses those bytes, so any of them could hold a credential.
 
 - A `FlexInt` or `FlexInt64` field that holds no integer returns a `*json.UnmarshalTypeError` whose `Type` is `FlexInt` or `FlexInt64` and whose `Value` is the JSON kind alone, such as `string`. It used to return `flexint: parse "<value>"` wrapping a `*strconv.NumError`, which rendered the value twice. `errors.Is` still matches `strconv.ErrSyntax` or `strconv.ErrRange`. The error now arrives under `decoding response` where it arrived under `reading body`, and `IsTransient` still answers false.
-- Every `*json.UnmarshalTypeError` a `Get`, `GetInto` or `FetchMetadataByKey` decode returns keeps its `Type`, `Offset` and `Struct`, and `errors.As` still reaches it. Its `Value` holds the JSON kind alone, such as `number`, where it could hold the number's or the quoted value's text. A map key in its `Field` reads `{key}`, because the answer chose it. Code that read the value from the error should read the field from the answer instead.
-- Every other decode failure those three reads answer renders the route and `a field's type refused the answer's value`, and no part of the error beneath it. That error comes from the field type's own unmarshaler, `time.Time`, `netip.Addr` and a type of your own among them, and it quotes whatever the answer sent, which a server or a proxy chose. It used to arrive under `reading body` with that text rendered in full. `errors.As` and `errors.Is` still reach the cause, so a caller who owns the type reads its detail deliberately; `IsTransient` answers false, as it did before.
+- Every `*json.UnmarshalTypeError` a `Get`, `GetInto` or `FetchMetadataByKey` decode returns keeps its `Type` and `Offset`, and `errors.As` still reaches it. Its `Value` holds the JSON kind alone, such as `number`, where it could hold the number's or the quoted value's text, and it is empty where the value named no kind. Its `Struct` holds the name of the type you decoded into and is empty otherwise, since a field type that builds this error itself writes that name too. A map key in its `Field` reads `{key}`, because the answer chose it. Code that read the value from the error should read the field from the answer instead.
+- Every other decode failure those three reads answer renders the route and `a field's type refused the answer's value`, and no part of the error beneath it. That error comes from the field type's own unmarshaler, `time.Time`, `netip.Addr` and a type of your own among them, and it quotes whatever the answer sent, which a server or a proxy chose. It used to arrive under `reading body` with that text rendered in full. `errors.As` and `errors.Is` still reach the cause, so a caller who owns the type reads its detail deliberately; `IsTransient` answers false, as it did before. A target that is nil or not a pointer is your mistake rather than an answer's, so it still renders `encoding/json`'s own `*json.InvalidUnmarshalError`.
 - A `SharedServers` answer that `encoding/xml` refuses renders the route and either `malformed document at line <n>` or `the document is not a shared_servers answer`. It used to render the parser's text, which quotes element names, entities and attribute values. `errors.Is` still reaches the parser's error, and `errors.Unwrap` no longer returns it.
 
 ## v3.0.0 to v3.1.0
@@ -294,7 +294,9 @@ Steps:
     `*ResponseTooLargeError`)
   - the line a malformed `SharedServers` document broke on
 
-  A decode error names the JSON kind, the Go type and the field path of a value it could not use.
+  A decode error names the JSON kind and the Go type, and the field path where the decoder itself
+  produced the error, while a `FlexInt` or `FlexInt64` refusal names the type and the route:
+  `encoding/json` decorates no error a field type returned.
   A `*json.SyntaxError` quotes the one character it stopped at, which cannot hold a credential.
   Any other decode failure, a field type's own unmarshaler among them, renders that category alone
   and no part of the error beneath it, which `errors.As` still reaches.
@@ -303,10 +305,10 @@ Steps:
   server's or the network's. Until the HTTP client this library uses ships its reduction of that
   text, these can hold a credential: `net/http` quotes a malformed status code, version, header
   line, `Content-Length` or trailer key, and a certificate that fails verification can name the
-  hosts it was issued for. A failed DNS lookup names the host it looked up, which that reduction
-  does not cover either, so that one waits on a fix in the HTTP client rather than on its release.
-  A proxy that echoes the token it was sent into one of those places, or a token pasted as the base
-  URL's host, puts it in the error.
+  hosts it was issued for. A failed DNS lookup names the host it looked up, and that one is a
+  decision rather than a gap: the HTTP client's owner holds `*net.DNSError` out of that reduction,
+  and the host named is the one you configured. A proxy that echoes the token it was sent into one
+  of the other places, or a token pasted as the base URL's host, puts it in the error.
 
   One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
   a constant this package owns.

@@ -869,11 +869,10 @@ func hostnameMismatchServer(t *testing.T) (base string, pemBytes []byte) {
 }
 
 // TestReasonPhraseNeverReachesError plants credentialToken in each place a
-// hostile server, a proxy or a man in the middle writes into an answer, and in
-// the DNS name and certificate a dial reads, then asserts that no rendering a
-// consumer logs carries it: the message, %+v and %#v of every error in the
-// chain, and every slog line the call wrote. The transport cases fail while
-// the pinned httpclient's LogSafeError passes net/http's parse text through.
+// hostile server, a proxy or a man in the middle writes into an answer, then
+// asserts that no rendering a consumer logs carries it: the message, %+v and
+// %#v of every error in the chain, and every slog line the call wrote. The
+// transport shapes this package has not closed are the tripwire's below.
 func TestReasonPhraseNeverReachesError(t *testing.T) {
 	const tok = credentialToken
 	client := func(t *testing.T, base string, opts ...Option) *Client {
@@ -1029,6 +1028,33 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			}
 			return err
 		}},
+		{name: "JSON field type returning its own type error", call: func(t *testing.T) error {
+			var out MC[struct {
+				Field typeErrorField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if ute, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok {
+				t.Errorf("err = %v, want a *json.UnmarshalTypeError", err)
+			} else if ute.Value != "" || ute.Struct != "" {
+				t.Errorf("got Value %q Struct %q, want both dropped", ute.Value, ute.Struct)
+			}
+			return err
+		}},
+		{name: "JSON field type wrapping the body's EOF", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field eofQuotingField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if !errors.Is(err, io.EOF) {
+				t.Errorf("err = %v, want the field type's wrapped io.EOF in the chain", err)
+			}
+			if strings.Contains(err.Error(), "reading body") {
+				t.Errorf("err = %q reports a value a field refused as a failed transfer", err)
+			}
+			return err
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1079,6 +1105,37 @@ func (*quotingField) UnmarshalJSON(b []byte) error {
 	return fmt.Errorf("%w: %s", errQuotingField, b)
 }
 
+// typeErrorField is a caller-owned field type whose unmarshaler returns a
+// *json.UnmarshalTypeError it built itself, the idiom FlexInt uses, with the
+// bytes it refused in every string encoding/json would have written. Its Value
+// names no JSON kind, which is the shape a reduction keeping Value's first
+// word renders whole.
+type typeErrorField struct{}
+
+func (*typeErrorField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{
+		Value:  value,
+		Type:   reflect.TypeFor[typeErrorField](),
+		Struct: value,
+		Field:  value,
+	}
+}
+
+// eofQuotingField is a caller-owned field type whose unmarshaler quotes the
+// bytes it refused and wraps io.EOF, the error net/http's body reader leaves
+// standing once a complete answer has been read, so a decode path telling a
+// failed transfer from a refused value by that error's chain renders this
+// one's text as the HTTP client's.
+type eofQuotingField struct{}
+
+func (*eofQuotingField) UnmarshalJSON(b []byte) error {
+	return fmt.Errorf("refusing %s: %w", b, io.EOF)
+}
+
 // embeddingField is a caller-owned field type whose unmarshaler parses an
 // embedded payload out of its string value and quotes that payload when the
 // parse fails, the commonest shape of a hand-written UnmarshalJSON. It wraps
@@ -1112,21 +1169,12 @@ func causeQuotes(err error, tok string) bool {
 
 // TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2 asserts a leak
 // this package has not closed, so that closing it is an event rather than a
-// silence. net/http quotes the bytes it refused in a protocol parse error, in
-// the DNS name it looked up and in the hosts a certificate names, and
-// github.com/cplieger/go/httpclient v1.2.0, the pinned version, returns an
-// error carrying no *url.Error unchanged, so those bytes reach the error
-// plexapi returns. The reduction exists in httpclient's untagged v2
-// (operandClass, stdlibOperandClass, plainOperandClass), so plexapi adopts it
-// at the tag rather than keeping a second enumeration of net/http's internals.
-//
-// This test goes red two ways, and both are the point. It fails if plexapi
-// ever reduces these errors itself, which is the other repo's job. It fails
-// the moment the httpclient bump lands, and the response then is to invert
-// each assertion and rename the test, never to adjust it until it passes. A
-// failed DNS lookup is the one case the untagged v2 does not cover either,
-// since net.DNSError appears only in its deadline paths, so that row waits on
-// a fix in httpclient rather than on the bump.
+// silence: net/http quotes the bytes it refused in a protocol parse error and
+// the hosts a certificate names, and the pinned httpclient v1.2.0 returns an
+// error carrying no *url.Error unchanged. Its untagged v2 reduces them
+// (operandClass, stdlibOperandClass, plainOperandClass), so this goes red at
+// that bump, and red too if plexapi reduces them itself, which is the other
+// repo's job. The answer either way is to invert each assertion and rename it.
 func TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2(t *testing.T) {
 	const tok = credentialToken
 	client := func(t *testing.T, base string, opts ...Option) *Client {
@@ -1168,10 +1216,6 @@ func TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2(t *testing.T)
 			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
 				"2\r\n{}\r\n0\r\n" + tok + "\r\n\r\n"),
 		},
-		{name: "DNS host", call: func(t *testing.T) error {
-			_, err := client(t, "http://"+tok+".invalid").Identity(t.Context())
-			return err
-		}},
 		{name: "x509 hostname", call: func(t *testing.T) error {
 			base, pemBytes := hostnameMismatchServer(t)
 			_, err := client(t, base, WithCACertPEM(pemBytes)).Identity(t.Context())
@@ -1188,5 +1232,25 @@ func TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2(t *testing.T)
 				t.Errorf("err = %q no longer renders the planted token: invert this assertion and rename the test", err)
 			}
 		})
+	}
+}
+
+// TestDNSLookupFailureNamesTheHost pins a rendering this library keeps: a
+// lookup that fails names the host it looked up, which is the host a caller
+// configured. go/httpclient's owner ruled *net.DNSError out of that package's
+// reduction deliberately, so this is settled behaviour rather than a gap
+// waiting on a release, and docs/migrating.md states it as the decision it is.
+func TestDNSLookupFailureNamesTheHost(t *testing.T) {
+	const host = credentialToken + ".invalid"
+	c, err := New("http://"+host, "tok", WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, lookupErr := c.Identity(t.Context())
+	if lookupErr == nil {
+		t.Fatal("nil error for a host that does not resolve")
+	}
+	if !strings.Contains(lookupErr.Error(), host) {
+		t.Errorf("err = %q does not name the host it looked up", lookupErr)
 	}
 }
