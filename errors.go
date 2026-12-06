@@ -221,9 +221,8 @@ const (
 	// StopNoTotal is an answer carrying rows under no totalSize after an
 	// answer of the same read counted some: with the count gone, nothing
 	// places those rows in a listing. A listing no answer of which carries a
-	// totalSize is read out page by page and ends complete instead. A one-shot
-	// read reports it with Total 0, its own doc naming which answers reach it;
-	// a walk reports the highest count an earlier answer gave.
+	// totalSize is read out page by page and ends complete instead. Total is
+	// the highest count an earlier answer gave, 0 for a one-shot read.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised
@@ -255,10 +254,11 @@ const (
 	// and what no answer gave is the agreement that they came from the window
 	// asked for. A read from offset 0 never reports it.
 	StopWindowUnconfirmed
-	// StopEndUnconfirmed is a later answer that listed no row on a route whose
+	// StopEndUnconfirmed is a later answer listing no row on a route whose
 	// count this package may not weigh ([Client.WalkHistory]): a finished
-	// listing and a server that stopped answer alike. A first answer listing
-	// no row is a complete read of nothing, and Total is 0.
+	// listing and a server that stopped answer alike, Total being 0. A first
+	// such answer reads nothing out, or reports StopWindowUnconfirmed where
+	// the read resumed at an offset it did not name.
 	StopEndUnconfirmed
 )
 
@@ -288,11 +288,11 @@ func (s ReadStop) String() string {
 // IncompleteReadError is returned when a listing read did not deliver the
 // rows it accounted for. A walk ending with no error handed over every row
 // at or past page.Start its answers advertised, each exactly once, as far as
-// the listing's rows did not change under the read (docs/walks.md); any
-// error ends it incomplete. [Client.WalkHistory] weighs no count, so it ends
-// with no error only where its first answer listed no row. No end here is a
-// verdict on an item: absence stays the caller's conclusion from a complete
-// walk plus a pinned server ([Client.Identity]).
+// the listing held still (docs/walks.md); any error ends it incomplete.
+// [Client.WalkHistory] weighs no count, so it ends with no error only where
+// its first answer listed no row, from offset 0 or an offset that answer
+// named. No end here is a verdict on an item: absence stays the caller's
+// conclusion from a complete walk plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
