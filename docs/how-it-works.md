@@ -152,6 +152,8 @@ What a walk does tell you is whether it read the window it asked for out: an end
 
 A section read that reached the advertised count while one row came twice ends on `StopUnidentified`, and one resumed at a nonzero offset whose first answer did not name that offset ends on `StopWindowUnconfirmed`. The history route has neither a measured row identity nor a measured count under its filter, so that walk reports its ends on `StopEndUnconfirmed`, the row cap and, where it was resumed at a nonzero offset its first rowless answer did not name, `StopWindowUnconfirmed`, with `Total` 0 whatever its answers advertised ([Walking a large listing](walks.md#did-the-walk-read-everything)).
 
+A section read reports that same `StopEndUnconfirmed` where no answer of it carried a `totalSize`: the stop is about what the read weighed, not about which route it went to.
+
 Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before, as a fault to investigate rather than as items that went away.
 
 - `*UnknownAnswerError` is returned when a call whose path names an object gets an answer that says nothing about it: a 404 from Plex, or a 200 whose envelope does not hold the rating key you asked for.

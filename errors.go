@@ -221,8 +221,8 @@ const (
 	// StopNoTotal is an answer carrying rows under no totalSize after an
 	// answer of the same read counted some: with the count gone, nothing
 	// places those rows in a listing. A listing no answer of which carries a
-	// totalSize is read out page by page and ends complete instead. Total is
-	// the highest count an earlier answer gave, 0 for a one-shot read.
+	// totalSize ends on StopEndUnconfirmed instead. Total is the highest count
+	// an earlier answer gave, 0 for a one-shot read.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
 	// read had already seen, that answer's own or an earlier one's, advertised
@@ -254,11 +254,11 @@ const (
 	// and what no answer gave is the agreement that they came from the window
 	// asked for. A read from offset 0 never reports it.
 	StopWindowUnconfirmed
-	// StopEndUnconfirmed is a later answer listing no row on a route whose
-	// count this package may not weigh ([Client.WalkHistory]): a finished
-	// listing and a server that stopped answer alike, Total being 0. A first
-	// such answer reads nothing out, or reports StopWindowUnconfirmed where
-	// the read resumed at an offset it did not name.
+	// StopEndUnconfirmed is a later answer listing no row where no count this
+	// read weighed had placed the rows before it: a finished listing and a
+	// server that stopped answer alike, Total being 0. A first answer listing
+	// no row reads nothing out instead, or reports StopWindowUnconfirmed where
+	// it resumed at an offset that answer did not name.
 	StopEndUnconfirmed
 )
 
@@ -363,8 +363,8 @@ func (e *IncompleteReadError) Error() string {
 			"that reports this read, never that a row is gone", e.Method, e.Path, e.Total, e.Read)
 	case StopEndUnconfirmed:
 		return fmt.Sprintf("plex %s %s: Plex answered no row where this read had already handed rows over, "+
-			"and nothing this route measures says whether the listing was read out, so the read stopped "+
-			"after %d rows: that reports this read, never that the rows it did not reach are gone",
+			"and no count this read weighed placed those rows in a listing, so the read stopped after %d "+
+			"rows: that reports this read, never that the rows it did not reach are gone",
 			e.Method, e.Path, e.Read)
 	case StopWindowUnconfirmed:
 		return fmt.Sprintf("plex %s %s: Plex's first answer to this read did not name the offset it asked "+

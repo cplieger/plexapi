@@ -402,7 +402,7 @@ func TestBodyCapOptions(t *testing.T) {
 	payload := `{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"` + strings.Repeat("x", 200) + `"}]}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if start := r.URL.Query().Get("X-Plex-Container-Start"); start != "" && start != "0" {
-			_, _ = w.Write([]byte(`{"MediaContainer":{"size":0,"Metadata":[]}}`))
+			_, _ = w.Write(pastTheEnd(t, payload, start))
 			return
 		}
 		_, _ = w.Write([]byte(payload))

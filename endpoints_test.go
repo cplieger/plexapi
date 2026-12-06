@@ -22,6 +22,24 @@ import (
 	"github.com/cplieger/go/xmlx"
 )
 
+// pastTheEnd is what the measured server answers a paged request whose start
+// sits past the rows its route holds: the start echoed, no row, and the count
+// of the listing (testdata/README.md, "A nonzero start's offset echo"). body
+// is the window the same server answered at start 0.
+func pastTheEnd(t *testing.T, body, start string) []byte {
+	t.Helper()
+	var env struct {
+		MediaContainer struct {
+			Metadata []json.RawMessage `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		t.Errorf("fixture body: %v", err)
+	}
+	return []byte(fmt.Sprintf(`{"MediaContainer":{"offset":%s,"size":0,"totalSize":%d,"Metadata":[]}}`,
+		start, len(env.MediaContainer.Metadata)))
+}
+
 // fixtureServer serves canned JSON per path prefix and records requests. It
 // sets X-Plex-Protocol on every answer, the 404 included, because the rule
 // that reads it must be exercised against an answer a Plex server wrote.
@@ -44,9 +62,7 @@ func fixtureServer(t *testing.T, routes map[string]string) (*httptest.Server, *[
 			return
 		}
 		if start := r.URL.Query().Get("X-Plex-Container-Start"); start != "" && start != "0" {
-			// A paged read asks past the rows this route holds once it has
-			// read them; a server honouring the offset answers that with none.
-			_, _ = w.Write([]byte(`{"MediaContainer":{"size":0,"Metadata":[]}}`))
+			_, _ = w.Write(pastTheEnd(t, routes[best], start))
 			return
 		}
 		_, _ = w.Write([]byte(routes[best]))
@@ -1620,6 +1636,32 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 
 // A listing Plex keeps updating ahead of the walk ends it with an error
 // once it has read the first totalSize plus size rows.
+// A size this walk cannot ask for is refused before any request, and the
+// error names the call it refused, as every stop of this walk does: it is the
+// one error here that no answer produced.
+func TestUpdatedSinceRefusesASizeAndNamesTheCall(t *testing.T) {
+	srv, seen := fixtureServer(t, map[string]string{
+		"/library/sections/2/all": `{"MediaContainer":{"size":0,"totalSize":0,"Metadata":[]}}`,
+	})
+	var errs []error
+	for _, err := range newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1700000000, 0, nil) {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errors = %v, want one", errs)
+	}
+	for _, want := range []string{"plexapi: invalid page size 0", "/library/sections/2/all"} {
+		if !strings.Contains(errs[0].Error(), want) {
+			t.Errorf("error = %v, want it to name %q", errs[0], want)
+		}
+	}
+	if n := len(*seen); n != 0 {
+		t.Errorf("requests = %d, want none", n)
+	}
+}
+
 func TestUpdatedSinceGrowthBound(t *testing.T) {
 	next := int64(2000)
 	s := &updatedServer{rows: distinctRows(6), change: func(n int, rows []updatedRow) []updatedRow {
