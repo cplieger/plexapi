@@ -275,8 +275,8 @@ func rowsPastTotal(n int, total int64) error {
 }
 
 // oversizePage is the wire fault of an answer holding more rows than the
-// request asked for, which places none of them: stepping past its rows would
-// skip the rows it never sent.
+// request asked for, which is not the window asked for: neither stepping by
+// the asked size nor stepping past its rows places its rows.
 func oversizePage(n, asked int) error {
 	return fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, asked)
 }
@@ -308,8 +308,8 @@ func (p *pager) advance(total *int64, n int, ids []rowID) (bool, error) {
 		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
 	}
 	// A page after the first holding more rows than asked places none of
-	// them: stepping past its rows would skip the rows it never sent, which
-	// the first page's own arms refuse below for the same reason.
+	// them (oversizePage), which the first page's own arms refuse below for
+	// the same reason.
 	if p.pages > 0 && n > p.next.Size {
 		return true, oversizePage(n, p.next.Size)
 	}
@@ -592,9 +592,10 @@ func (w *updatedWalk) step(ctx context.Context, yield func(Item, error) bool) bo
 			return false
 		}
 	}
-	// checkCounts admits an answer carrying no count only as a first answer
-	// listing no row, which is the whole of a listing holding nothing.
-	if total == nil || (used == len(rows) && int64(used) >= *total) {
+	// checkCounts admits no count only on a first answer listing no row, the
+	// whole of a listing holding nothing, and refuses an answer listing more
+	// rows than its count, so used at the count is every row it carried.
+	if total == nil || int64(used) >= *total {
 		return false
 	}
 	if err := w.advance(rows[:used], fresh, *total); err != nil {

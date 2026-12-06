@@ -44,7 +44,7 @@ Two routes carry no recording and need none. `GET /`, the route `Client.Identity
 
 Nine captures are owed, each with what it settles. Two of them, the immutable sort key and the default order of a section listing, block any sort returning to an offset-paged section read and are the directory's highest priority: a measured immutable key would give those reads a fixed order at no cost to any caller.
 
-- The listing envelope's `offset` at a nonzero start: `GET /library/sections/<key>/all?type=1&X-Plex-Container-Start=10&X-Plex-Container-Size=10` read for the `offset` value its `MediaContainer` carries. `updated-since.json` measures that field as `0` at start 0, and nothing measures whether it echoes a nonzero start. Until it lands, a read resumed at a nonzero start claims no completeness unless its first answer names that offset: no answer is refused on the field, and one naming another offset or none ends such a read on `StopWindowUnconfirmed` with its rows handed over, which `docs/walks.md` states. When it lands and shows the requested start echoed, that stop goes.
+- Whether the query form of a nonzero start is echoed, as plexapi sends it: `GET /library/sections/<key>/all?type=1&X-Plex-Container-Start=10&X-Plex-Container-Size=10` read for the `offset` its `MediaContainer` carries. The echo is measured for the header form at a nonzero start and for the query form only at start 0 ("A nonzero start's offset echo" below), and every paged read this library builds sends the query form. Until it lands, a read resumed at a nonzero start claims no completeness unless its first answer names that offset, which `docs/walks.md` states. The stop stays whatever it shows, as the guard for a server answering another window.
 
 - The recently-added route's sort: `GET /library/sections/<key>/all?type=1&sort=addedAt:desc` read at two overlapping offsets, start 0 size 20 against start 10 size 10, repeated. It settles whether that route's offsets compose, which `Client.RecentlyAdded` needs before it can page. Until it lands, that call reads one capped answer and reports no completeness.
 - plex.tv's empty answer: a `GET /api/servers/<id>/shared_servers` answer with a payload-less body. It settles whether such a body is plex.tv's empty-list shape or an answer that carried no payload at all. Until it lands, `TV.SharedServers` keeps reading an empty body as zero shared servers with a nil error, the one stated exception to the envelope rule the media-server client applies; when it lands, that arm moves onto the envelope rule.
@@ -82,3 +82,18 @@ These were measured against Plex Media Server 1.43.7.11114, on a movie section o
 | The history route refuses a second sort key | `GET /status/sessions/history/all?sort=viewedAt:asc,id:asc&viewedAt>=0` | 400, as does a bogus second field, while the single-key form answers 200: the history walk can neither order nor page inside a tied `viewedAt` second |
 | The `updatedAt` filter drops rows that carry no `updatedAt` | the section unfiltered, then `updatedAt>=0` | 4461 rows unfiltered and 4455 under the filter: the six rows missing are exactly the six that carry no `updatedAt`, so no bound, 0 included, reaches them |
 | The history route's rows carry no `ratingKey` | the 24,545 rows of `GET /status/sessions/history/all`, read for that field | not one of them carries it, so the view a row names cannot identify one on this server, which is half of why `Client.WalkHistory` reads no identity at all and no stop of that route is read from one |
+
+## A nonzero start's offset echo
+
+These four answers were recorded against Plex Media Server 1.43.6.11212 and are held outside this repository, bodies included. Plex echoes the start it was asked for in `MediaContainer.offset`, not a base offset and not zero:
+
+| Recording | Route | Start sent as | What came back |
+| --- | --- | --- | --- |
+| `file-search-section-paged-1-1` | `GET /library/sections/1/all?type=1&file=…` | `X-Plex-Container-Start: 1`, a header | `offset` 1, `size` 0, `totalSize` 1 |
+| `file-search-substring-paged-1-1` | `GET /library/all?file=…` | `X-Plex-Container-Start: 1`, a header | `offset` 1, `size` 1, `totalSize` 2 |
+| `section-all-paged-0-1` | `GET /library/sections/1/all` | `X-Plex-Container-Start: 0`, a header | `offset` 0, `size` 1, `totalSize` 1 |
+| `file-search-substring-paged-query` | `GET /library/all?file=…` | `X-Plex-Container-Start=0`, a query parameter | `offset` 0, `size` 1, `totalSize` 2 |
+
+The form the start is sent in is what limits this. Both nonzero-start recordings send `X-Plex-Container-Start` as an HTTP header, while every paged read plexapi builds sends it as a query parameter, and the only query-form recording is at start 0. So the echo is measured for the header form at a nonzero start and for the query form only at zero, which is why the narrower capture above stays owed.
+
+The first row is also a start past the end: `offset` 1 against `totalSize` 1 with no row, which is the resume case `StopBelowTotal` documents.

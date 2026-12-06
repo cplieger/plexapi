@@ -27,7 +27,7 @@ What changed in the answers you get:
 | a page listing no row while a `totalSize` the walk has seen, that page's own or an earlier one's, advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
 | an answer carrying rows under no `totalSize` while the offsets have not reached a count the read was given | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | nothing places those rows in a listing, so they are not a page of one |
 | an answer carrying rows under no `totalSize` whose rows reach a count an earlier answer of the read gave | no error: the rows | every row the read was told to expect came over, so the missing count leaves nothing outstanding |
-| the first answer of a walk resumed at a nonzero `page.Start`, naming another `offset` or naming none | `*IncompleteReadError` with `Stop` `StopWindowUnconfirmed`, every row it offered yielded first | nothing places those rows in the window the walk resumed at, and whether Plex echoes a nonzero start is unmeasured, so the walk reports the window unconfirmed rather than refusing the answer or claiming the read |
+| the first answer of a walk resumed at a nonzero `page.Start`, naming another `offset` or naming none | `*IncompleteReadError` with `Stop` `StopWindowUnconfirmed`, every row it offered yielded first | nothing places those rows in the window the walk resumed at, and the echo of a nonzero start is measured for the header form of the request and not for the query form this library sends, so the walk reports the window unconfirmed rather than refusing the answer or claiming the read |
 | a section page whose rows run from a nonzero `Page.Start` past its own `totalSize`, read through `SectionItemsPage` | a plain error naming the offset and the count, and none of its rows | the server ignored `X-Plex-Container-Start`, so its rows are not the window asked for; the walks refuse it on the same route |
 | a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back with no row | nothing counts rows there, so the end has to be the server's own; an answer shorter than the window is a capped page, not the end, and it is read on from |
 | any section listing answering every offset with the same rows, counted or not, where the read can tell those rows apart (every row of the page named, no identity on two of them) | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever. A page the read cannot tell apart is evidence of no repeat, so the read goes on instead, and the history route, whose rows can share an identity, reports this stop on no answer |
@@ -49,10 +49,11 @@ What changed in the answers you get:
 Steps:
 
 - A read resumed at a nonzero `page.Start` ends on `StopWindowUnconfirmed` unless its first answer
-  names that offset in its envelope. Plex is measured to carry the field, and whether it echoes a
-  nonzero start is not, so a resumed read against a server that reports a base offset gets that
-  stop with every row handed over. Read from offset 0, or treat the stop as the weaker signal it
-  is: the rows arrived, the window they came from is unagreed. No answer is refused on the field.
+  names that offset in its envelope. Plex is measured to carry the field and to echo a nonzero start
+  sent as a header, while the query form this library sends is measured only at start 0, so a
+  resumed read against a server that reports a base offset gets that stop with every row handed
+  over. Read from offset 0, or treat the stop as the weaker signal it is: the rows arrived, the
+  window they came from is unagreed.
 - Match `*IncompleteReadError`, or `IsIncompleteRead`, wherever a walk's error is handled, and read
   the `Stop` field rather than the numbers to say which stop happened. `Total`, `Read` and `Limit`
   are plain `int64`s, so a log line or a metric label needs no nil check.
@@ -134,6 +135,11 @@ Steps:
   stopped at sends, has a third end: `StopWindowUnconfirmed`, where its first answer lists no row
   without naming that offset. A server stuck at one window ends the walk at the row cap rather than
   on a repeated page, that route carrying no identity a repeat could be recognised by.
+- **Keep the rows a history read handed over.** Every `WalkHistory` read that yielded a row ends on
+  `*IncompleteReadError` with `Stop` `StopEndUnconfirmed`, so that stop is the read's normal end
+  rather than a failure: take the rows and record what you built from them as unconfirmed. A
+  different `Stop`, or a plain error, is a read that failed. Code that discards what a history walk
+  built on any error from it discards every read against a server holding plays.
 - A caller matching `StopBelowTotal` or `StopNoTotal` on history reads a stop that route no longer
   reports, and a history walk now costs one request more than the rows need, the one answering none.
 - No answer of the history route is refused on its count either, so a server counting the window it
@@ -163,9 +169,10 @@ Steps:
   `updatedAt` second already read plus `size`, so one second holding more rows than
   `WithMaxListBodyBytes` can carry, about 15,500 at 2.7 KB a row, fails every attempt with
   `*ResponseTooLargeError` whatever `size` the caller passes.
-- That error is now wrapped with what it means and names the body cap as the bound to raise,
-  because its plain meaning, ask for less, cannot work there. Raise `WithMaxListBodyBytes` or
-  rebuild the section with `WalkSectionItems`.
+- That error is now wrapped with what it means: the rows already read at the bound ride in every
+  further request of that walk, so they are the floor of its window. Ask for a smaller `size`
+  wherever `size` is the larger term, raise `WithMaxListBodyBytes` where that floor outgrows the cap
+  on its own, or rebuild the section with `WalkSectionItems`.
 - Nothing about identity pinning moves into the library. `plex-language-sync`, `plex-exporter` and
   `tautulli-remap` keep checking `Identity`'s `machineIdentifier` themselves, because no listing or
   by-key answer names the server that answered it, so plexapi cannot do it for them. What this
@@ -176,7 +183,8 @@ Steps:
   owed captures; whether `WalkHistory` reports a counted end at all, which waits on what that
   route's `totalSize` counts under a filter; how a history row is identified, which waits on whether
   its rows carry a `historyKey`; and whether an answer naming no `offset` can be told from one that
-  honoured the start it was asked for, which waits on the `offset` a nonzero start answers with. All
+  honoured the start it was asked for, which waits on the `offset` the query form of a nonzero start
+  answers with, the form this library sends. All
   five are recorded in `testdata/README.md`.
 
 ## v3.0.0 to v3.1.0
