@@ -2376,7 +2376,7 @@ func TestStopEndUnconfirmedMessageClaimsNoCount(t *testing.T) {
 	t.Run("first answer", func(t *testing.T) {
 		err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopEndUnconfirmed}
 		msg := err.Error()
-		for _, want := range []string{"answered no row under no totalSize", "nothing measured whether that listing holds nothing", "never that the listing is empty"} {
+		for _, want := range []string{"answered no row and no totalSize placing a row came with it", "the field absent or counting below zero", "nothing measured whether that listing holds nothing", "never that the listing is empty"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("Error() = %q, want it to say %q", msg, want)
 			}

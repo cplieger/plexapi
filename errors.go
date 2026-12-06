@@ -251,9 +251,9 @@ const (
 	StopUnidentified
 	// StopWindowUnconfirmed is a read resumed at a nonzero Page.Start whose
 	// first answer named another offset, or none: its rows are all yielded,
-	// and what no answer gave is the agreement that they came from the window
-	// asked for. The doubt is the read's, so every incomplete end of it
-	// reports this stop. A read from offset 0 never reports it.
+	// and no answer agreed they came from the window asked for. The doubt is
+	// the read's, so it replaces any end that would be complete or
+	// StopEndUnconfirmed; another stop's own reason is reported instead.
 	StopWindowUnconfirmed
 	// StopEndUnconfirmed is an answer listing no row that no count places, on
 	// a read from offset 0 or one whose first answer named that offset: a
@@ -366,9 +366,10 @@ func (e *IncompleteReadError) Error() string {
 	case StopEndUnconfirmed:
 		if e.Read == 0 {
 			// Read 0 is the first answer: a later rowless one needs rows before it.
-			return fmt.Sprintf("plex %s %s: Plex answered no row under no totalSize that could place a "+
-				"row, so nothing measured whether that listing holds nothing: that reports this read, "+
-				"never that the listing is empty", e.Method, e.Path)
+			return fmt.Sprintf("plex %s %s: Plex answered no row and no totalSize placing a row came "+
+				"with it, the field absent or counting below zero, so nothing measured whether that "+
+				"listing holds nothing: that reports this read, never that the listing is empty",
+				e.Method, e.Path)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered no row where this read had already handed rows over, "+
 			"and no count this read weighed placed those rows in a listing, so the read stopped after %d "+

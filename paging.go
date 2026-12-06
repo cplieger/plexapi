@@ -201,13 +201,12 @@ type pager struct {
 	// request asked for. A read resumed at a nonzero start cannot claim
 	// completeness without it: every row of its first answer is new, so no
 	// identity contradicts a server that answered the listing's head instead.
-	// The doubt is the read's, so ended judges it at every end of the read.
 	windowNamed bool
-	// counted is set where an answer carried a totalSize counting zero rows
-	// or more, whether or not this route weighs the number. rowless reads it
-	// on the read's first answer, the only one that can precede that read.
-	// Neither lastTotal nor countedEnds stands in for it: those hold the
-	// number a weighed count gave and what the route allows.
+	// counted is set by any answer carrying a totalSize counting zero rows or
+	// more, whether or not this route weighs the number. Only rowless reads
+	// it, and only where pages is 0, so the deciding value is the one the
+	// read's first answer left. Neither lastTotal nor countedEnds stands in
+	// for it: those hold a weighed count's number and what the route allows.
 	counted bool
 }
 
@@ -237,7 +236,8 @@ func (p *pager) noteCount(total *int64) {
 // complete. A read resumed at a nonzero start is complete only where its
 // first answer named that offset: an answer naming another window, or naming
 // none, leaves the window unagreed rather than contradicted, so the rows are
-// handed over and the read stops on StopWindowUnconfirmed.
+// handed over and the read stops on StopWindowUnconfirmed. Only complete and
+// rowless call this, so a read stopping for a reason of its own keeps it.
 func (p *pager) ended() error {
 	if p.start == 0 || p.windowNamed {
 		return nil
