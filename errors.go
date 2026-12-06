@@ -286,14 +286,14 @@ func (s ReadStop) String() string {
 	return fmt.Sprintf("ReadStop(%d)", int(s))
 }
 
-// IncompleteReadError is returned when a listing read did not deliver the
-// rows it accounted for. A walk ending with no error handed over each row
-// at or past page.Start its answers advertised, exactly once, while the
-// listing held still; any error ends it incomplete. [Client.WalkHistory]
-// weighs no count and ends with no error only where its first answer listed
-// no row under a totalSize of its own, 0 or more, from offset 0 or one it
-// named. No end is a verdict on an item: absence stays the caller's
-// conclusion from a complete walk plus a pinned server ([Client.Identity]).
+// IncompleteReadError is returned when a listing read did not deliver the rows
+// it accounted for. A walk ending with no error handed over each row at or
+// past page.Start its answers advertised, exactly once, while the listing held
+// still (docs/walks.md); any error ends it incomplete. [Client.WalkHistory]
+// weighs no count and ends with no error only where its first answer listed no
+// row under a totalSize of its own, 0 or more, from offset 0 or one it named.
+// No end is a verdict on an item: absence stays the caller's conclusion from a
+// complete walk plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string

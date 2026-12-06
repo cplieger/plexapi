@@ -32,9 +32,13 @@ So the walk builds no identity there and no end of that route is read from one. 
 
 The second limit is the route's count. What the `totalSize` of a `viewedAt>=N` answer counts, the filtered window or the whole history, is unmeasured, and an unfiltered count would end every filtered walk on a `StopBelowTotal` that never happened. So that route reports no counted end until the capture lands, rather than reading a stop out of a number nobody measured. No answer of it is refused on that count either: a server counting the window it answered would otherwise have every page after its first read as a wire fault.
 
-A history walk therefore ends on one of three stops. An answer listing no row stops it on `StopEndUnconfirmed`, where earlier answers of the same walk delivered rows or where its own envelope carried no `totalSize` at all. The row cap stops it on `StopRowLimit`. A first answer that lists no row without naming the nonzero `page.Start` it was resumed at stops it on `StopWindowUnconfirmed`. Those three sit beside the plain wire faults that route refuses, an answer wider than the window asked for among them.
+A history walk therefore ends on one of three stops. An answer listing no row stops it on `StopEndUnconfirmed`, where earlier answers of the same walk delivered rows or where its own envelope carried no `totalSize` at all, or one below zero. The row cap stops it on `StopRowLimit`. A first answer that lists no row without naming the nonzero `page.Start` it was resumed at stops it on `StopWindowUnconfirmed`. Those three sit beside the plain wire faults that route refuses, an answer wider than the window asked for among them.
 
-A server stuck at one window ends that walk at the row cap rather than on a repeated page, this route carrying no identity a repeat could be recognised by. A first answer listing no row under a `totalSize` of its own counting zero rows or more ends it with no error. That holds where the walk started at offset 0, or where that answer named the offset it was resumed at. Nothing was promised there.
+A server stuck at one window ends that walk at the row cap rather than on a repeated page, this route carrying no identity a repeat could be recognised by.
+
+A first answer listing no row under a `totalSize` of its own counting zero rows or more ends it with no error. That holds where the walk started at offset 0, or where that answer named the offset it was resumed at. Nothing was promised there.
+
+A count above zero beside no row ends it with no error too, the number being unmeasured under the filter and so placing no row of the window that answer covered. The section route weighs that count instead, so the same bytes end a section walk on `StopBelowTotal`.
 
 That walk asked for more rows because earlier answers delivered some, and on a route whose count cannot be weighed a finished listing and a server that stopped answer that request alike. So the end is reported rather than claimed. Where a stronger end is needed, narrow `sinceUnix` so one answer covers the window, and reconcile the rows by `HistoryKey`.
 
@@ -76,9 +80,10 @@ These answers do **not** end a walk incomplete:
 - An answer carrying no `totalSize` whose rows **reach** a count an earlier answer of the same read gave is that count's end. Every row the read was told to expect came over, so the walk ends with no error. It still weighs the rows it handed over by identity.
 - An answer whose `totalSize` is **below** the rows it delivered, a negative one included, ends a section listing read with a plain error naming the wrong `totalSize`, and none of its rows is yielded. The server contradicted itself, which is a wire fault rather than an incomplete read. `WalkHistory` refuses nothing on that count, its route's count not being weighed, so it hands those rows over and reads on.
 
-A listing **no** answer of which carries a `totalSize` is a different case: four shapes end such a read incomplete.
+A listing **no** answer of which carries a `totalSize` is a different case: five shapes end such a read incomplete.
 
-- The end itself: an answer listing no row, which no count of the read places, its first answer included. The walk hands over every row it was given, none at all where that first answer listed none, and ends on `StopEndUnconfirmed`, nothing saying whether the listing ran out or the server stopped.
+- The end itself: an answer listing no row, which no count of the read places, its first answer included, from offset 0 or an offset it named. The walk hands over every row it was given, none at all where that first answer listed none, and ends on `StopEndUnconfirmed`, nothing saying whether the listing ran out or the server stopped.
+- That same first answer on a read resumed at a nonzero `page.Start`, where it does not name that offset, `StopWindowUnconfirmed` instead. The rows it may have skipped are the doubt its caller acts on, so the window outranks the unconfirmed end.
 - An answer repeating the rows of the answer before it, `StopNoProgress`, which is a server ignoring the start offset.
 - A row handed over twice on a route whose rows name themselves, `StopUnidentified`, which is a listing that changed under the read.
 - A listing that never ends, `StopRowLimit` at the row cap.

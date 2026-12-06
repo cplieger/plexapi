@@ -40,7 +40,7 @@ What changed in the answers you get:
 | any history answer, whatever its rows carry | the page's rows, and the walk reads on | that route's rows carry no identity the walk reads, so no page of it is evidence of a repeat; it reports its ends on `StopEndUnconfirmed`, which no count of the read places, the row cap and `StopWindowUnconfirmed` instead |
 | an answer carrying rows under no `totalSize`, read through `SectionItemsPage` or `CountSectionItems` | the same `StopNoTotal` error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope carrying no `totalSize` at all, read through `SectionItemsPage` | the same `StopNoTotal` error with `Read` 0, where a page and a total of 0 came back before | the count is half of what that call hands back, so an answer carrying none places no row and counts none |
-| an answer listing no row where no count the read weighed had placed the rows before it: on the history route, or on a section listing no answer of which carried a count | `*IncompleteReadError` with `Stop` `StopEndUnconfirmed`, `Total` 0 and `Read` the rows yielded | the walk asked for more rows and the server handed over none, which a finished listing and a server that stopped do alike where no count of the read places those rows; a first answer listing no row reaches this stop too where its envelope carried no `totalSize` at all |
+| an answer listing no row where no count the read weighed had placed the rows before it: on the history route, or on a section listing no answer of which carried a count | `*IncompleteReadError` with `Stop` `StopEndUnconfirmed`, `Total` 0 and `Read` the rows yielded | the walk asked for more rows and the server handed over none, which a finished listing and a server that stopped do alike where no count of the read places those rows; a first answer listing no row reaches this stop too where its envelope carried no `totalSize` at all and it came from offset 0 or an offset it named |
 | an envelope carrying no `totalSize` at all, read through `CountSectionItems` | `*UnknownAnswerError` with code 200, where a 0 came back before | a count is the whole of what that call reads, so an answer carrying none counts nothing: a 0 would say the section holds no item, which is what an intermediary stripping the field answers for a section holding thousands |
 | a section page holding more rows than `page.Size` asked for, read through `SectionItemsPage` | a plain error naming both counts, and none of its rows | stepping by the asked size would re-read the rows past that window, so the answer places none of them; the walks refuse it on the same route |
 | an envelope listing no row under a `totalSize` of 0 as a walk's first answer, with no earlier answer of the read counting more | no error, no row | unchanged: the count field is what says the server measured the window it answered, and a count of 0 beside no row is a server counting its own emptiness |
@@ -68,11 +68,13 @@ Steps:
   answer under no count ending it with a plain error that hands no row over. That stop is the end of
   this dialect rather than a failure: keep the rows and record what you built from them as
   unconfirmed.
-- **An answer listing no row counts as that end too, the read's first answer included.** An
-  envelope carrying no `totalSize` beside no rows leaves the listing's emptiness unmeasured. So
-  `{"MediaContainer":{"size":0}}` now reports `StopEndUnconfirmed` on all four reads instead of a
-  complete walk of nothing. A consumer that published "empty" off a nil end would have published
-  it for a library holding thousands; a rowless answer counting 0 still ends such a read complete.
+- **An answer listing no row counts as that end too, the read's first answer included, from
+  offset 0 or an offset it named.** An envelope carrying no `totalSize` beside no rows leaves the
+  emptiness unmeasured. So `{"MediaContainer":{"size":0}}` now reports `StopEndUnconfirmed` on
+  all four reads from those offsets, instead of a complete walk of nothing. A consumer that
+  published "empty" off a nil end would have published it for a library holding thousands; a
+  rowless answer counting 0 still ends such a read complete. A resumed read whose first answer
+  does not name its offset reports `StopWindowUnconfirmed`.
 - A `totalSize` below 0 places no row, so it measures no emptiness either. A history walk's first
   answer listing no row under one reports `StopEndUnconfirmed` rather than ending complete, and a
   section listing read refuses that answer as the wire fault the table above lists.
@@ -159,7 +161,8 @@ Steps:
   the filtered window or the whole history, is unmeasured, and an unfiltered count would end every
   filtered history walk on a `StopBelowTotal` that never happened. So that walk ends on
   `StopEndUnconfirmed`, where an answer lists no row after earlier ones delivered rows or where its
-  own envelope carried no `totalSize` at all. Its other end is the row cap, `StopRowLimit`.
+  own envelope carried no `totalSize` at all, or one below zero. Its other end is the row cap,
+  `StopRowLimit`.
 - A history walk resumed at a nonzero `page.Start`, which a caller polling on from the offset it
   stopped at sends, has a third end. That is `StopWindowUnconfirmed`, where its first answer lists
   no row without naming that offset. A server stuck at one window ends the walk at the row cap
