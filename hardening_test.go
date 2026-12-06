@@ -1136,6 +1136,28 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			}
 			return err
 		}},
+		{name: "JSON field type returning an attempt timeout", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field timeoutMarkingField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if !httpclient.IsAttemptTimeout(err) {
+				t.Errorf("err = %v, want the field type's own retry mark in the chain", err)
+			}
+			if httpclient.IsTransient(err) {
+				t.Errorf("err = %v reports a value a field refused as worth another attempt", err)
+			}
+			if httpclient.IsTransient(fmt.Errorf("listing a section: %w", err)) {
+				t.Errorf("err = %v reports retryable under a caller's own wrap", err)
+			}
+			if ade, ok := errors.AsType[*answerDecodeError](err); !ok {
+				t.Errorf("err = %v, want this package's decode error in the chain", err)
+			} else if ade.IsTransient() {
+				t.Error("answerDecodeError.IsTransient() = true, want false")
+			}
+			return err
+		}},
 		{name: "JSON field type wrapping the body's EOF", causeUnbounded: true, call: func(t *testing.T) error {
 			var out struct {
 				Field eofQuotingField `json:"field"`
@@ -1362,6 +1384,16 @@ type resetWrappingField struct{}
 
 func (*resetWrappingField) UnmarshalJSON(b []byte) error {
 	return fmt.Errorf("refusing %s: %w", b, syscall.ECONNRESET)
+}
+
+// timeoutMarkingField is a caller-owned field type whose unmarshaler returns
+// an error marked httpclient.AttemptTimeout, which httpclient's predicate
+// reads ahead of any IsTransient method, so a decode error carrying no
+// permanent mark reports a refused answer as worth another attempt.
+type timeoutMarkingField struct{}
+
+func (*timeoutMarkingField) UnmarshalJSON(b []byte) error {
+	return httpclient.AttemptTimeout(fmt.Errorf("refusing %s", b))
 }
 
 // renderings returns the strings a consumer logs for err: its message, the

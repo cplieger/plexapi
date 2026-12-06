@@ -199,9 +199,8 @@ func invalidKeyAnswer(method, route string) *UnknownAnswerError {
 // show row carries no grandparentRatingKey): a search result, not a verdict
 // that a show is gone. Matches that disagree answer ErrAmbiguousGUID, a
 // grandparentRatingKey that is no canonical rating key answers an
-// [UnknownAnswerError] that does not render it, and an empty GUID is refused
-// as [Client.ItemsByGUID] refuses it. A non-nil error
-// means the lookup did not complete, and no outcome of it means a show is gone.
+// [UnknownAnswerError] that does not render it, an empty GUID is refused as
+// [Client.ItemsByGUID] refuses it, and any error means an incomplete lookup.
 func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (string, error) {
 	items, err := c.ItemsByGUID(ctx, episodeGUID)
 	if err != nil {

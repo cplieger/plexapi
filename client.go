@@ -588,18 +588,17 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 
 // decodeFailure reports a JSON answer the decoder refused, decoded into
 // target. It renders a cause only where every byte of the rendering is one
-// this package can establish as its own, which the cause's type cannot
-// establish by itself: a field type's unmarshaler, the caller's T among them,
-// may return any of these types carrying the bytes it refused, so answerSafe
-// checks each string it keeps. A *json.SyntaxError quotes one byte of the
-// answer, which cannot carry a credential, and *json.InvalidUnmarshalError
-// renders only where its type is the value handed to the decoder, which is
-// the caller's own mistake it reports; a field type returning that type with
-// any other reflect.Type chose that type itself.
+// this package can establish as its own. A *json.SyntaxError quotes one byte
+// of the answer, which cannot carry a credential, and renders with no Offset,
+// since a decoder's byte position and an integer a field type took from the
+// answer are both int64. A *json.InvalidUnmarshalError renders only where its
+// type is the value handed to the decoder, the caller's own mistake it reports.
 func decodeFailure(method, route string, err error, target any) error {
 	switch e := err.(type) {
 	case *json.SyntaxError:
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
+		safe := *e
+		safe.Offset = 0
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, &safe)
 	case *json.UnmarshalTypeError:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(e, target))
 	case *json.InvalidUnmarshalError:
@@ -607,7 +606,10 @@ func decodeFailure(method, route string, err error, target any) error {
 			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
 		}
 	}
-	return &answerDecodeError{method: method, route: route, cause: err}
+	// Permanent, which httpclient's predicate reads before an AttemptTimeout
+	// mark a field type's own error may carry; Error delegates, so the
+	// message a consumer logs is answerDecodeError's own.
+	return httpclient.Permanent(&answerDecodeError{method: method, route: route, cause: err})
 }
 
 // answerDecodeError reports an answer a field's own unmarshaler refused. It
@@ -635,9 +637,10 @@ func (e *answerDecodeError) Unwrap() error { return e.cause }
 var _ httpclient.Transient = (*answerDecodeError)(nil)
 
 // IsTransient is false: the answer that was refused is the one the server
-// holds, so a retry decodes the same bytes. The method answers for the whole
-// error, so no cause's shape, a field type wrapping a reset or an EOF among
-// them, makes httpclient's predicate read a permanent failure as retryable.
+// holds, so a retry decodes the same bytes. The method answers a direct call,
+// and decodeFailure's Permanent mark answers httpclient's predicate, which
+// reads a cause's shape and an AttemptTimeout mark a field type returned
+// before it reads this method.
 func (e *answerDecodeError) IsTransient() bool { return false }
 
 // answerSafe returns ute carrying only the strings and the type this package
@@ -646,13 +649,13 @@ func (e *answerDecodeError) IsTransient() bool { return false }
 // this type builds every one of its fields itself, so each is kept only where
 // its provenance holds: Value as a kind word encoding/json writes, Struct as
 // the name of the root type decoded into, Field through safeFieldPath, Type
-// through answerType, and Err as a strconv sentinel.
+// through answerType, and Err as a strconv sentinel. Offset is dropped, like
+// every value no declaration of ours reaches.
 func answerSafe(ute *json.UnmarshalTypeError, target any) error {
 	t := reflect.TypeOf(target)
 	safe := &json.UnmarshalTypeError{
 		Value:  jsonKindWord(ute.Value),
 		Type:   answerType(t, ute.Type),
-		Offset: ute.Offset,
 		Struct: rootTypeName(t, ute.Struct),
 		Field:  safeFieldPath(t, ute.Field),
 	}
@@ -758,29 +761,33 @@ func safeFieldPath(t reflect.Type, field string) string {
 	return strings.Join(segs, ".")
 }
 
-// fieldStep is one segment of safeFieldPath: the segment as it may render,
-// and the type it leads to, nil when t names no such segment. An index is
-// written as a placeholder like a map key, because encoding/json's own
-// indexes are digits and so is a value a field type puts there, which no
-// test on the segment's own characters can tell apart.
+// fieldStep is one segment of safeFieldPath: how the segment renders and the
+// type it leads to, "" and nil when t names no such segment, where the walk
+// stops. An index is written as a placeholder like a map key, because
+// encoding/json's own indexes are digits and so is a value a field type puts
+// there, which no test on the segment's own characters can tell apart.
 func fieldStep(t reflect.Type, seg string) (string, reflect.Type) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	switch {
 	case t.Kind() == reflect.Struct:
-		return seg, jsonFieldType(t, seg)
+		return jsonFieldType(t, seg)
 	case t.Kind() == reflect.Map:
 		return "{key}", t.Elem()
 	case t.Kind() == reflect.Slice || t.Kind() == reflect.Array:
 		return "{index}", t.Elem()
 	}
-	return seg, nil
+	return "", nil
 }
 
-// jsonFieldType returns the type of t's field encoding/json decodes name
-// into, matched case-insensitively as encoding/json matches it, or nil.
-func jsonFieldType(t reflect.Type, name string) reflect.Type {
+// jsonFieldType returns the JSON name this package declares for the field
+// encoding/json decodes name into, its tag or its Go name, and that field's
+// type; "" and nil when t declares no such field. The name returned is the
+// declaration's own spelling rather than the segment it matched, which
+// encoding/json matches case-insensitively, so a fold variant of a name we
+// declare renders as the bytes we wrote.
+func jsonFieldType(t reflect.Type, name string) (string, reflect.Type) {
 	for _, f := range reflect.VisibleFields(t) {
 		if !f.IsExported() {
 			continue
@@ -795,10 +802,10 @@ func jsonFieldType(t reflect.Type, name string) reflect.Type {
 			tag = f.Name
 		}
 		if strings.EqualFold(tag, name) {
-			return f.Type
+			return tag, f.Type
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // firstNonSpaceByte reports whether r holds a byte that is not JSON

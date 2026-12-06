@@ -294,6 +294,72 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 			t.Errorf("Error() = %q renders the answer's text", err)
 		}
 	})
+	t.Run("a fold variant of a declared field renders the declaration", func(t *testing.T) {
+		const foldVariant = "rating\u212Aey" // U+212A folds to the k of the ratingKey tag
+		raw := &json.UnmarshalTypeError{
+			Value: jsonKindArray,
+			Type:  reflect.TypeFor[string](),
+			Field: foldVariant,
+		}
+		err := answerSafe(raw, new(Item))
+		ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+		}
+		if ute.Field != "ratingKey" {
+			t.Errorf("got Field %q, want the declared tag %q byte for byte", ute.Field, "ratingKey")
+		}
+		for _, r := range renderings(err) {
+			if strings.Contains(r, "\u212A") {
+				t.Errorf("%q renders the bytes the answer matched the tag with", r)
+			}
+		}
+	})
+	t.Run("an answer's integer never reaches the offset", func(t *testing.T) {
+		const answerInteger = 4000000112233445
+		raw := &json.UnmarshalTypeError{
+			Value:  jsonKindString,
+			Type:   reflect.TypeFor[FlexInt](),
+			Offset: answerInteger,
+		}
+		err := answerSafe(raw, new(Item))
+		ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+		}
+		if ute.Offset != 0 {
+			t.Errorf("got Offset %d, want 0", ute.Offset)
+		}
+		for _, r := range renderings(err) {
+			if strings.Contains(r, strconv.Itoa(answerInteger)) {
+				t.Errorf("%q renders the integer the answer sent", r)
+			}
+		}
+	})
+	t.Run("a syntax error carries no offset", func(t *testing.T) {
+		const answerInteger = 4000000112233446
+		raw, ok := errors.AsType[*json.SyntaxError](json.Unmarshal([]byte(`{"a":x}`), new(Item)))
+		if !ok {
+			t.Fatal("json.Unmarshal returned no *json.SyntaxError")
+		}
+		raw.Offset = answerInteger
+		err := decodeFailure(http.MethodGet, "/x", raw, new(Item))
+		se, ok := errors.AsType[*json.SyntaxError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.SyntaxError", err)
+		}
+		if se.Offset != 0 {
+			t.Errorf("got Offset %d, want 0", se.Offset)
+		}
+		if raw.Offset != answerInteger {
+			t.Errorf("decodeFailure wrote %d over the Offset of the error it was handed", raw.Offset)
+		}
+		for _, r := range renderings(err) {
+			if strings.Contains(r, strconv.Itoa(answerInteger)) {
+				t.Errorf("%q renders the integer the answer sent", r)
+			}
+		}
+	})
 	t.Run("a nil target names the caller's mistake", func(t *testing.T) {
 		raw := json.Unmarshal([]byte(`{"ratingKey":"1"}`), (*Item)(nil))
 		if _, ok := raw.(*json.InvalidUnmarshalError); !ok {
