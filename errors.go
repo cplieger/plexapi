@@ -57,6 +57,8 @@ const (
 	answerTrailingData
 	// answerValueless is a non-empty body that starts no JSON value at all.
 	answerValueless
+	// answerInvalidKey is a row naming a key that breaks the rating key rule.
+	answerInvalidKey
 )
 
 // Error implements the error interface.
@@ -79,6 +81,11 @@ func (e *UnknownAnswerError) Error() string {
 				"value, so the answer carries no payload at all: whitespace alone is what a wrong "+
 				"base URL, a non-Plex origin or a proxy answers, and the same origin answers it "+
 				"the same way, while a Plex server answers exactly one JSON value", e.Method, e.Path)
+		case answerInvalidKey:
+			return fmt.Sprintf("plex %s %s: Plex answered 200 with a grandparentRatingKey that breaks "+
+				"the rating key rule (%s), so the answer names no show a read can use: a Plex server "+
+				"writes every rating key that way, while a wrong base URL, a non-Plex origin or a "+
+				"proxy answers whatever it holds", e.Method, e.Path, invalidKeyRule)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
@@ -160,14 +167,18 @@ type StatusError struct {
 	Method string
 	// Path is the request's route, with no query string, for the reason
 	// [UnknownAnswerError.Path] gives.
-	Path   string
-	Status string
-	Code   int
+	Path string
+	Code int
 }
 
-// Error implements the error interface.
+// Error renders Code and its standard text from [http.StatusText], never the
+// answer's reason phrase: the server or an intermediary writes that text, so a
+// credential echoed into it would reach every log that prints this error.
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("plex API %s %s: %s", e.Method, e.Path, e.Status)
+	if text := http.StatusText(e.Code); text != "" {
+		return fmt.Sprintf("plex API %s %s: %d %s", e.Method, e.Path, e.Code, text)
+	}
+	return fmt.Sprintf("plex API %s %s: %d", e.Method, e.Path, e.Code)
 }
 
 var _ httpclient.Transient = (*StatusError)(nil)
@@ -204,4 +215,59 @@ type ResponseTooLargeError struct {
 // Error implements the error interface.
 func (e *ResponseTooLargeError) Error() string {
 	return fmt.Sprintf("plex API %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
+}
+
+var _ httpclient.Transient = (*ResponseTooLargeError)(nil)
+
+// IsTransient is false: a retry reads the same body under the same cap, so it
+// fails the same way. Only the caller changes that, by raising a [Client]'s
+// cap ([WithMaxBodyBytes], [WithMaxListBodyBytes]) and asking again;
+// [TV.SharedServers] reads under the fixed [DefaultMaxBodyBytes].
+func (*ResponseTooLargeError) IsTransient() bool {
+	return false
+}
+
+// InputError is returned when a call refuses its caller's argument before
+// sending anything: a base URL or CA pin [New] cannot use, a request path that
+// is empty, absolute or resolves to the server root, a malformed rating key,
+// an empty GUID, or a metadata type, bound or page a builder refuses. Its
+// message names the rule the argument broke and renders no address, key, GUID
+// or token: a refused path renders its route with the query stripped, and a
+// refused type, bound or page renders its numbers. It wraps the cause a refusal delegated:
+// [httpclient.ErrNoCertsInPEM] for a CA pin holding no certificate.
+type InputError struct {
+	err error
+}
+
+// refuse forwards format and args to fmt.Errorf, so a %w verb names the cause
+// the *InputError unwraps to.
+func refuse(format string, args ...any) error {
+	return &InputError{err: fmt.Errorf(format, args...)}
+}
+
+// Error implements the error interface.
+func (e *InputError) Error() string {
+	if e.err == nil {
+		return "plexapi: invalid input"
+	}
+	return e.err.Error()
+}
+
+// Unwrap returns the cause a refusal delegated, nil for one the package made.
+func (e *InputError) Unwrap() error {
+	return errors.Unwrap(e.err)
+}
+
+var _ httpclient.Transient = (*InputError)(nil)
+
+// IsTransient is false: a retry sends the same argument, which is refused the
+// same way.
+func (*InputError) IsTransient() bool {
+	return false
+}
+
+// IsInputError reports whether err is (or wraps) an *InputError.
+func IsInputError(err error) bool {
+	_, ok := errors.AsType[*InputError](err)
+	return ok
 }

@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cplieger/go/httpclient"
 	"github.com/cplieger/go/xmlx"
 )
 
@@ -352,7 +353,11 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			t.Errorf("message %q renders the GUID searched, a caller-supplied value", err)
 		}
 	})
-	for _, gp := range []string{"nope", "0", "007", "-7", "9223372036854775808"} {
+	const invalidGrandparentMessage = "plex GET /library/all: Plex answered 200 with a grandparentRatingKey " +
+		"that breaks the rating key rule (invalid rating key: a rating key must be a canonical decimal integer), " +
+		"so the answer names no show a read can use: a Plex server writes every rating key that way, while a " +
+		"wrong base URL, a non-Plex origin or a proxy answers whatever it holds"
+	for _, gp := range []string{"nope", "0", "007", "-7", "9223372036854775808", "Bearer abc123def"} {
 		t.Run("refused grandparent "+gp, func(t *testing.T) {
 			body := `{"MediaContainer":{"Metadata":[{"grandparentRatingKey":"` + gp + `"}]}}`
 			srv, _ := fixtureServer(t, map[string]string{"/library/all": body})
@@ -363,11 +368,23 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			if got != "" {
 				t.Errorf("show = %q with an error, want %q", got, "")
 			}
-			if !strings.Contains(err.Error(), "grandparentRatingKey") || !strings.Contains(err.Error(), gp) {
-				t.Errorf("err = %q, want it to name grandparentRatingKey and %q", err, gp)
+			// The exact text proves no part of the answer's key, nor the GUID
+			// searched, reaches the message, whatever the key held.
+			if got := fmt.Sprintf("%+v", err); got != invalidGrandparentMessage {
+				t.Errorf("err = %q, want %q", got, invalidGrandparentMessage)
 			}
-			if strings.Contains(err.Error(), "abc") {
-				t.Errorf("err = %q renders the GUID searched, a caller-supplied value", err)
+			ua, ok := errors.AsType[*UnknownAnswerError](err)
+			if !ok || ua.Method != http.MethodGet || ua.Path != "/library/all" || ua.Code != http.StatusOK {
+				t.Fatalf("err = %#v, want *UnknownAnswerError GET /library/all 200", err)
+			}
+			if errors.Unwrap(err) != nil {
+				t.Errorf("err wraps %v, want no cause that could render the key", errors.Unwrap(err))
+			}
+			if IsInputError(err) {
+				t.Errorf("err = %v is an *InputError, but the refused key is the server's, not the caller's", err)
+			}
+			if ua.IsTransient() || httpclient.IsTransient(err) {
+				t.Errorf("err = %v is transient, but the same origin answers the same key", err)
 			}
 		})
 	}
@@ -1441,19 +1458,22 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 		return fmt.Sprintf(`{"MediaContainer":{"totalSize":%d,"Metadata":[%s]}}`, total, updatedRowsJSON(rows))
 	}
 	r := func(key string, at int64) updatedRow { return updatedRow{key: key, updated: at} }
+	// answerKey is a rating key the server chose, which no message renders:
+	// an answer's string field can carry whatever a server or proxy wrote.
+	const answerKey = "abc123def"
 	tests := []struct {
 		name    string
 		answers []string
 		want    string
 		keys    string
 	}{
-		{name: "row below the bound", answers: []string{page(2, r("a", 999), r("b", 1001))}, want: "below"},
-		{name: "rows out of order", answers: []string{page(3, r("a", 1002), r("b", 1001))}, want: "order"},
+		{name: "row below the bound", answers: []string{page(2, r(answerKey, 999), r("b", 1001))}, want: "below"},
+		{name: "rows out of order", answers: []string{page(3, r("a", 1002), r(answerKey, 1001))}, want: "order"},
 		{name: "page larger than asked", answers: []string{page(4, r("a", 1000), r("b", 1001), r("c", 1002), r("d", 1003))}, want: "page size"},
 		{name: "totalSize missing", answers: []string{page(0, r("a", 1000), r("b", 1001), r("c", 1002))}, want: "totalSize"},
 		{name: "row without a ratingKey", answers: []string{page(2, r("a", 1000), r("", 1000))}, want: "no ratingKey"},
-		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: "ratingKey a twice"},
-		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: "ratingKey a twice"},
+		{name: "ratingKey repeated in a tie", answers: []string{page(3, r(answerKey, 1000), r(answerKey, 1000), r("b", 1000))}, want: "ratingKey twice"},
+		{name: "ratingKey repeated across seconds", answers: []string{page(3, r(answerKey, 1000), r("b", 1001), r(answerKey, 1002))}, want: "ratingKey twice"},
 		{name: "empty first page below totalSize", answers: []string{page(3)}, want: "empty page"},
 		{
 			name:    "empty later page below totalSize",
@@ -1481,6 +1501,9 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 			keys, errs := collectItems(newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
 			if got := strings.Join(keys, ","); got != tt.keys || len(errs) != 1 || !strings.Contains(errs[0].Error(), tt.want) {
 				t.Errorf("keys %q, errors %v, want keys %q and one error naming %q", got, errs, tt.keys, tt.want)
+			}
+			if len(errs) == 1 && strings.Contains(fmt.Sprintf("%+v", errs[0]), answerKey) {
+				t.Errorf("error %q renders the answer's ratingKey", errs[0])
 			}
 			if n := int(requests.Load()); n != len(tt.answers) {
 				t.Errorf("requests = %d, want %d", n, len(tt.answers))

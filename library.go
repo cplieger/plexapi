@@ -163,7 +163,7 @@ func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 // library holds no item for, which is the absence an unset field must not buy.
 func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
-		return nil, fmt.Errorf("plex %s %s: invalid GUID for a library search: an empty GUID names "+
+		return nil, refuse("plex %s %s: invalid GUID for a library search: an empty GUID names "+
 			"nothing to match", http.MethodGet, itemsByGUIDRoute)
 	}
 	return c.FetchMetadata[Item](ctx, Path{path: itemsByGUIDPath(guid), kind: callRoute})
@@ -180,14 +180,27 @@ func itemsByGUIDPath(guid string) string {
 	return itemsByGUIDRoute + "?" + url.Values{"guid": {guid}}.Encode()
 }
 
+// invalidKeyAnswer reports a 200 whose row names a show by a key that breaks
+// the rating key rule. The message names the rule and never the key: a server
+// or a proxy chose that text, so it can carry a credential into a consumer's
+// logs, and which row it was comes from a complete listing walk.
+func invalidKeyAnswer(method, route string) *UnknownAnswerError {
+	return &UnknownAnswerError{
+		Method: method,
+		Path:   route,
+		Code:   http.StatusOK,
+		flaw:   answerInvalidKey,
+	}
+}
+
 // ShowForEpisodeGUID resolves an episode GUID to the rating key of the show
 // currently containing it. Returns ("", nil) when no match named a show, the
 // GUID matching nothing or matching rows that are not episodes (a movie or
 // show row carries no grandparentRatingKey): a search result, not a verdict
 // that a show is gone. Matches that disagree answer ErrAmbiguousGUID, a
-// grandparentRatingKey that is no canonical rating key is refused, and an
-// empty GUID is refused as [Client.ItemsByGUID] refuses it. A non-nil error
-// means the lookup did not complete, and no outcome of it means a show is gone.
+// grandparentRatingKey that is no canonical rating key answers an
+// [UnknownAnswerError] that does not render it, an empty GUID is refused as
+// [Client.ItemsByGUID] refuses it, and any error means an incomplete lookup.
 func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (string, error) {
 	items, err := c.ItemsByGUID(ctx, episodeGUID)
 	if err != nil {
@@ -199,9 +212,8 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 		if gp == "" {
 			continue // a row that is not an episode names no show
 		}
-		if err := RatingKey(gp).Validate(); err != nil {
-			return "", fmt.Errorf("plex %s %s: answer's grandparentRatingKey %q: %w",
-				http.MethodGet, itemsByGUIDRoute, gp, err)
+		if !RatingKey(gp).canonical() {
+			return "", invalidKeyAnswer(http.MethodGet, itemsByGUIDRoute)
 		}
 		switch {
 		case show == "":

@@ -32,12 +32,15 @@
 // path named an object, an item, a section or, on a stream write, a media
 // part, and a call the library could not classify ([RawPath],
 // [RawListPath]), which is how the call kind's zero value fails closed.
-// Its 200 has two arms: a by-key read whose envelope does not hold the
-// asked rating key, and a read through the [MC] envelope whose answer
-// carries no MediaContainer at all and so carries no payload, which is
-// not an envelope carrying nothing. Every read with a typed target takes
-// that arm, [Client.Identity], [Client.Activities] and the statistics
-// reads included, and so does [Client.GetInto]; [Client.Get] decodes
+// Its 200 answers a body no read can use. A by-key read answers it when
+// the envelope does not hold the asked rating key. A GUID search answers
+// it when a match names its show by a key that is no rating key. A read
+// through the [MC] envelope answers it for a body carrying no
+// MediaContainer at all, which is not an envelope carrying nothing, for a
+// body with data after its JSON value, and for a body holding no JSON
+// value. Every read with a typed target makes those envelope checks,
+// [Client.Identity], [Client.Activities] and the statistics reads
+// included, and so does [Client.GetInto]; [Client.Get] decodes
 // into the caller's own result and judges no answer's shape, so there
 // the caller owns the check. Its IsTransient is true
 // only for a read's 404, judged by whether the method is a write, since a
@@ -51,7 +54,8 @@
 // of those [IsConfigError] reports. An [ErrAmbiguousGUID],
 // wrapped the same way, answers a GUID search whose matches sit under more
 // than one show, and a [ResponseTooLargeError] an answer over the read cap
-// its call decodes under.
+// its call decodes under. An [InputError] answers a call that refused its
+// caller's argument before sending anything; [IsInputError] matches it.
 //
 // No error reports absence, because no Plex answer marks it: a missing item, an
 // unserved route and a refresh of a missing key come back as the same 404 with
