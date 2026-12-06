@@ -100,7 +100,12 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, envelope,
 // short, left unidentified or answered an unnamed window, and a plain error
 // one whose answer, request or wait broke a rule docs/walks.md lists.
 func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
+	listing, err := SectionItemsPath(section)
+	if err != nil {
+		return func(yield func(Item, error) bool) { yield(Item{}, err) }
+	}
 	return walkPages(ctx, listWalk[Item]{
+		route:  listing.path,
 		page:   page,
 		rowCap: c.maxListRows,
 		// A listing row with no ratingKey names no library item, and a

@@ -72,8 +72,12 @@ func identities[T any](rows []listedRow[T]) []rowID {
 // capped), the two measured route facts its ends rest on, a wait called
 // before each request and the fetch that sends it.
 type listWalk[T any] struct {
-	wait   func(context.Context) error
-	fetch  func(ctx context.Context, page Page) (listedPage[T], error)
+	wait  func(context.Context) error
+	fetch func(ctx context.Context, page Page) (listedPage[T], error)
+	// route names the walk's requests in the one error no answer produced,
+	// the page this walk cannot ask for. Every answered stop reads the route
+	// off the answer instead (listedPage.route).
+	route  string
 	page   Page
 	rowCap int64
 	// idsNameRows is a route every row of which carries a field naming one
@@ -94,7 +98,7 @@ func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		if err := w.page.validate(); err != nil {
 			var zero T
-			yield(zero, err)
+			yield(zero, fmt.Errorf("plexapi: %w for %s", err, w.route))
 			return
 		}
 		p := pager{next: w.page, wait: w.wait, start: int64(w.page.Start), rowCap: w.rowCap, idsNameRows: w.idsNameRows}
@@ -634,14 +638,14 @@ func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 			return fmt.Errorf("plexapi: server sent an item updated at %d with no ratingKey", it.UpdatedAt)
 		}
 		if _, dup := keys[it.RatingKey]; dup {
-			return fmt.Errorf("plexapi: server sent ratingKey %s twice in one answer", it.RatingKey)
+			return fmt.Errorf("plexapi: server sent ratingKey %q twice in one answer", it.RatingKey)
 		}
 		keys[it.RatingKey] = struct{}{}
 		switch u := it.UpdatedAt; {
 		case i == 0 && u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt filter: item %s updated at %d is below %d", it.RatingKey, u, prev)
+			return fmt.Errorf("plexapi: server ignored the updatedAt filter: item %q updated at %d is below %d", it.RatingKey, u, prev)
 		case u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt sort: item %s updated at %d follows %d, out of order", it.RatingKey, u, prev)
+			return fmt.Errorf("plexapi: server ignored the updatedAt sort: item %q updated at %d follows %d, out of order", it.RatingKey, u, prev)
 		default:
 			prev = u
 		}

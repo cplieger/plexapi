@@ -1571,7 +1571,9 @@ func TestUpdatedSinceYieldsAtMostSizePerRequest(t *testing.T) {
 }
 
 // Each answer the walk cannot trust ends it with one error before any of
-// that answer's rows is yielded.
+// that answer's rows is yielded. Every message naming a server-chosen
+// ratingKey renders it quoted, so a key carrying a newline cannot write a
+// log line of the consumer's.
 func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 	page := func(total int, rows ...updatedRow) string {
 		return fmt.Sprintf(`{"MediaContainer":{"totalSize":%d,"Metadata":[%s]}}`, total, updatedRowsJSON(rows))
@@ -1591,8 +1593,23 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 		{name: "page larger than asked", answers: []string{page(4, r("a", 1000), r("b", 1001), r("c", 1002), r("d", 1003))}, want: "page size"},
 		{name: "totalSize missing", answers: []string{page(0, r("a", 1000), r("b", 1001), r("c", 1002))}, want: "totalSize"},
 		{name: "row without a ratingKey", answers: []string{page(2, r("a", 1000), r("", 1000))}, want: "no ratingKey"},
-		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: "ratingKey a twice"},
-		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: "ratingKey a twice"},
+		{name: "ratingKey repeated in a tie", answers: []string{page(3, r("a", 1000), r("a", 1000), r("b", 1000))}, want: `ratingKey "a" twice`},
+		{name: "ratingKey repeated across seconds", answers: []string{page(3, r("a", 1000), r("b", 1001), r("a", 1002))}, want: `ratingKey "a" twice`},
+		{
+			name:    "a repeated ratingKey carrying a newline",
+			answers: []string{page(3, r("a\nb", 1000), r("a\nb", 1000), r("c", 1000))},
+			want:    `ratingKey "a\nb" twice`,
+		},
+		{
+			name:    "a ratingKey carrying a newline below the bound",
+			answers: []string{page(2, r("a\nb", 999), r("c", 1001))},
+			want:    `item "a\nb" updated at 999 is below`,
+		},
+		{
+			name:    "a ratingKey carrying a newline out of order",
+			answers: []string{page(3, r("a", 1002), r("b\nc", 1001))},
+			want:    `item "b\nc" updated at 1001 follows`,
+		},
 		{name: "empty first page below totalSize", answers: []string{page(3)}, want: "empty page"},
 		{
 			name:    "empty later page below totalSize",

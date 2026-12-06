@@ -1286,30 +1286,41 @@ func TestWalkSectionItemsRejectsBadArgumentsWithoutRequest(t *testing.T) {
 		name    string
 		section RatingKey
 		page    Page
+		want    []string
 	}{
-		{name: "zero page size", section: "2", page: Page{Size: 0}},
-		{name: "negative start", section: "2", page: Page{Start: -1, Size: 3}},
-		{name: "invalid section", section: "../2", page: Page{Size: 3}},
+		{name: "zero page size", section: "2", page: Page{Size: 0}, want: []string{"plexapi: invalid page", "/library/sections/2/all"}},
+		{name: "negative start", section: "2", page: Page{Start: -1, Size: 3}, want: []string{"plexapi: invalid page", "/library/sections/2/all"}},
+		{name: "invalid section", section: "../2", page: Page{Size: 3}, want: []string{"invalid rating key"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			keys, errs := collectItems(c.WalkSectionItems(t.Context(), tc.section, 0, tc.page, nil))
 			if len(keys) != 0 || len(errs) != 1 {
-				t.Errorf("WalkSectionItems(%q, %+v) = %d keys, errors %v, want one error", tc.section, tc.page, len(keys), errs)
+				t.Fatalf("WalkSectionItems(%q, %+v) = %d keys, errors %v, want one error", tc.section, tc.page, len(keys), errs)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(errs[0].Error(), want) {
+					t.Errorf("WalkSectionItems(%q, %+v) error = %v, want it to name %q", tc.section, tc.page, errs[0], want)
+				}
 			}
 		})
 	}
 	for _, page := range []Page{{Size: 0}, {Start: -1, Size: 2}} {
 		t.Run(fmt.Sprintf("history start %d size %d", page.Start, page.Size), func(t *testing.T) {
-			n, errs := 0, 0
+			n, errs := 0, []error(nil)
 			for _, err := range c.WalkHistory(t.Context(), 0, page, nil) {
 				if err != nil {
-					errs++
+					errs = append(errs, err)
 					continue
 				}
 				n++
 			}
-			if n != 0 || errs != 1 {
-				t.Errorf("WalkHistory(%+v) = %d rows, %d errors, want 0 and 1", page, n, errs)
+			if n != 0 || len(errs) != 1 {
+				t.Fatalf("WalkHistory(%+v) = %d rows, errors %v, want no row and one error", page, n, errs)
+			}
+			for _, want := range []string{"plexapi: invalid page", "/status/sessions/history/all"} {
+				if !strings.Contains(errs[0].Error(), want) {
+					t.Errorf("WalkHistory(%+v) error = %v, want it to name %q", page, errs[0], want)
+				}
 			}
 		})
 	}
