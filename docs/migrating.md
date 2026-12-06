@@ -3,6 +3,13 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
+## v3.1.0-dev.3 to v3.1.0-dev.5
+
+`*StatusError` no longer carries the server's status line. A server or a proxy writes the reason phrase in that line, so it could hold a credential and carry it into every log that printed the error.
+
+- The `Status` field is deleted. Read `Code` for the status, and `http.StatusText(Code)` for its standard text.
+- `Error()` renders the code and its standard text, such as `403 Forbidden`, where it rendered the answer's own status line. A code with no standard text renders as the bare number. Code that matched the old text should match `Code` instead.
+
 ## v3.0.0 to v3.1.0
 
 Plex has no answer that means "this item is gone", so the library stopped claiming it had one. Match
