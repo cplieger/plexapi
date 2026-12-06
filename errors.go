@@ -160,14 +160,18 @@ type StatusError struct {
 	Method string
 	// Path is the request's route, with no query string, for the reason
 	// [UnknownAnswerError.Path] gives.
-	Path   string
-	Status string
-	Code   int
+	Path string
+	Code int
 }
 
-// Error implements the error interface.
+// Error renders Code and its standard text from [http.StatusText], never the
+// answer's reason phrase: the server or an intermediary writes that text, so a
+// credential echoed into it would reach every log that prints this error.
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("plex API %s %s: %s", e.Method, e.Path, e.Status)
+	if text := http.StatusText(e.Code); text != "" {
+		return fmt.Sprintf("plex API %s %s: %d %s", e.Method, e.Path, e.Code, text)
+	}
+	return fmt.Sprintf("plex API %s %s: %d", e.Method, e.Path, e.Code)
 }
 
 var _ httpclient.Transient = (*StatusError)(nil)

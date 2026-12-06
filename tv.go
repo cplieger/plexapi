@@ -111,10 +111,7 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 
 	if resp.StatusCode != http.StatusOK {
 		httpclient.DrainClose(resp.Body)
-		return nil, &StatusError{
-			Method: http.MethodGet, Path: sharedServersRoute,
-			Status: resp.Status, Code: resp.StatusCode,
-		}
+		return nil, &StatusError{Method: http.MethodGet, Path: sharedServersRoute, Code: resp.StatusCode}
 	}
 	body, err := httpclient.ReadLimitedBody(resp.Body, DefaultMaxBodyBytes)
 	if err != nil {

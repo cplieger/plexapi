@@ -1,6 +1,7 @@
 package plexapi
 
 import (
+	"bufio"
 	"context"
 	"encoding/pem"
 	"errors"
@@ -8,9 +9,11 @@ import (
 	"log"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -183,7 +186,7 @@ func TestAccessors(t *testing.T) {
 	if (&ResponseTooLargeError{Path: "/x", Limit: 5}).Error() == "" {
 		t.Error("empty ResponseTooLargeError message")
 	}
-	if (&StatusError{Method: "GET", Path: "/x", Status: "401 Unauthorized", Code: 401}).Error() == "" {
+	if (&StatusError{Method: "GET", Path: "/x", Code: 401}).Error() == "" {
 		t.Error("empty StatusError message")
 	}
 	// RedirectPolicy exposes the policy without handing out the live
@@ -788,6 +791,121 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 				t.Fatal("call returned a nil error, so nothing refused the target")
 			}
 			assertNoCredential(t, err)
+		})
+	}
+}
+
+// reasonPhrase is the server-chosen text after the status code. A proxy that
+// echoes a credential into it is the case these tests guard.
+const reasonPhrase = "Bearer abc123def"
+
+// rawStatusServer answers every request with code and reasonPhrase as its
+// status line, then headers and a short body. It writes the line itself
+// because httptest's WriteHeader always sends the standard reason phrase.
+func rawStatusServer(t *testing.T, code int) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+					return
+				}
+				const body = "denied"
+				_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n"+
+					"Connection: close\r\n\r\n%s", code, reasonPhrase, len(body), body)
+			}()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// errorChain returns err and every error it wraps, through both Unwrap forms.
+func errorChain(err error) []error {
+	if err == nil {
+		return nil
+	}
+	chain := []error{err}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		chain = append(chain, errorChain(u.Unwrap())...)
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			chain = append(chain, errorChain(e)...)
+		}
+	}
+	return chain
+}
+
+func TestReasonPhraseNeverReachesError(t *testing.T) {
+	client := func(t *testing.T, code, attempts int) *Client {
+		t.Helper()
+		c, err := New(rawStatusServer(t, code), "tok", WithMaxAttempts(attempts), WithBaseDelay(time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	tests := []struct {
+		name string
+		code int
+		call func(t *testing.T) error
+	}{
+		{name: "403", code: http.StatusForbidden, call: func(t *testing.T) error {
+			_, err := client(t, http.StatusForbidden, 1).Identity(t.Context())
+			return err
+		}},
+		{name: "404 Plex did not write", code: http.StatusNotFound, call: func(t *testing.T) error {
+			_, err := client(t, http.StatusNotFound, 1).Metadata(t.Context(), "1")
+			return err
+		}},
+		{name: "unregistered code", code: 499, call: func(t *testing.T) error {
+			_, err := client(t, 499, 1).Identity(t.Context())
+			return err
+		}},
+		{name: "503 after retries", code: http.StatusServiceUnavailable, call: func(t *testing.T) error {
+			_, err := client(t, http.StatusServiceUnavailable, 2).Identity(t.Context())
+			return err
+		}},
+		{name: "plex.tv 403", code: http.StatusForbidden, call: func(t *testing.T) error {
+			_, err := NewTV("tok", WithTVBaseURL(rawStatusServer(t, http.StatusForbidden))).SharedServers(t.Context(), "m")
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := captureLog(t)
+			err := tt.call(t)
+			se, ok := errors.AsType[*StatusError](err)
+			if !ok || se.Code != tt.code {
+				t.Fatalf("err = %v, want a *StatusError with code %d", err, tt.code)
+			}
+			if !strings.Contains(err.Error(), strconv.Itoa(tt.code)) {
+				t.Errorf("Error() = %q, want it to name code %d", err.Error(), tt.code)
+			}
+			var rendered []string
+			for _, e := range errorChain(err) {
+				rendered = append(rendered, e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e))
+			}
+			rec.mu.Lock()
+			rendered = append(rendered, rec.lines...)
+			rec.mu.Unlock()
+			for _, r := range rendered {
+				for _, word := range strings.Fields(reasonPhrase) {
+					if strings.Contains(r, word) {
+						t.Errorf("%q renders the reason phrase's %q", r, word)
+					}
+				}
+			}
 		})
 	}
 }

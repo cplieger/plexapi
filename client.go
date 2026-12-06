@@ -358,9 +358,9 @@ const (
 // header present with an empty value counts as absent, that is a config fault.
 // Only a stamped route call reports an unserved route: everything else falls to
 // the unknown answer rather than to the class a degradation arm swallows.
-func notFoundError(kind callKind, method, route, status string, h http.Header) error {
+func notFoundError(kind callKind, method, route string, h http.Header) error {
 	if h.Get(plexProtocolHeader) == "" {
-		return &StatusError{Method: method, Path: route, Status: status, Code: http.StatusNotFound}
+		return &StatusError{Method: method, Path: route, Code: http.StatusNotFound}
 	}
 	if kind == callRoute {
 		return fmt.Errorf("plex %s %s: %w", method, route, ErrRouteNotServed)
@@ -478,10 +478,10 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		httpclient.DrainClose(resp.Body)
-		return notFoundError(kind, method, route, resp.Status, resp.Header)
+		return notFoundError(kind, method, route, resp.Header)
 	case resp.StatusCode != http.StatusOK:
 		httpclient.DrainClose(resp.Body)
-		return &StatusError{Method: method, Path: route, Status: resp.Status, Code: resp.StatusCode}
+		return &StatusError{Method: method, Path: route, Code: resp.StatusCode}
 	}
 
 	if result == nil {
