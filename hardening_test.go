@@ -32,7 +32,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 )
 
 // warnRecorder captures slog warnings for assertion: msgs holds each message

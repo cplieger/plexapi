@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 )
 
 // DefaultMaxBodyBytes caps metadata, session, history, and server-info
