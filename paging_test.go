@@ -2031,15 +2031,33 @@ func TestStopRowLimitMessageSaysWhetherTheRowsArrived(t *testing.T) {
 
 // The unconfirmed window is the one stop that says nothing about the rows: a
 // read that got them all cannot place them, so the message says which answer
-// left the window unagreed and claims nothing about the listing.
+// left the window unagreed and claims nothing about the listing. A first
+// answer listing no row reaches the same stop with no row to place, so its
+// message reports that nothing came over instead.
 func TestStopWindowUnconfirmedMessageClaimsNothingAboutTheListing(t *testing.T) {
-	err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopWindowUnconfirmed, Total: 100, Read: 50}
-	msg := err.Error()
-	for _, want := range []string{"first answer", "did not name the offset it asked for", "never that the listing holds nothing more"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("Error() = %q, want it to say %q", msg, want)
+	t.Run("rows handed over", func(t *testing.T) {
+		err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopWindowUnconfirmed, Total: 100, Read: 50}
+		msg := err.Error()
+		for _, want := range []string{"first answer", "did not name the offset it asked for", "50 rows this read handed over", "never that the listing holds nothing more"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Error() = %q, want it to say %q", msg, want)
+			}
 		}
-	}
+	})
+	t.Run("no row handed over", func(t *testing.T) {
+		err := IncompleteReadError{Method: "GET", Path: "/status/sessions/history/all", Stop: StopWindowUnconfirmed}
+		msg := err.Error()
+		for _, want := range []string{"did not name the offset it asked for and listed no row", "no row came over", "no answer agreed which window the read was given", "never that the listing holds nothing more"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("Error() = %q, want it to say %q", msg, want)
+			}
+		}
+		for _, unwanted := range []string{"rows this read handed over", "advertised"} {
+			if strings.Contains(msg, unwanted) {
+				t.Errorf("Error() = %q, want no %q: this read handed no row over", msg, unwanted)
+			}
+		}
+	})
 }
 
 // An IncompleteReadError a consumer built itself carries no stop, and its

@@ -46,8 +46,8 @@ Seven stops end a walk with `*IncompleteReadError`, which `IsIncompleteRead` rep
 
 | `Stop` | The answer that ended the walk | What `Total` holds |
 | --- | --- | --- |
-| `StopNoTotal` | carried rows under no `totalSize` while the offsets had not reached a count the walk was given, so none of those rows can be placed in a listing: nothing says whether they are the whole of it | the highest count an earlier answer gave, 0 when none did |
-| `StopBelowTotal` | listed no row while a `totalSize` the walk had seen, that answer's own or an earlier one's, advertised more rows than the walk had yielded. A walk starting at or past that count is not this stop: it ends with no row, and complete where its first answer named that offset | that advertised number |
+| `StopNoTotal` | carried rows under no `totalSize` while the offsets had not reached a count the walk weighed, so none of those rows can be placed in a listing: nothing says whether they are the whole of it | the highest count an earlier answer gave, 0 when none did |
+| `StopBelowTotal` | listed no row while a `totalSize` the walk had weighed, that answer's own or an earlier one's, advertised more rows than the walk had yielded. A walk starting at or past that count is not this stop: it ends with no row, and complete where its first answer named that offset | that advertised number |
 | `StopRowLimit` | advertised, or kept delivering, more rows than the row cap in force (`WithMaxListRows`) lets the read go on accumulating, with a further request still to go out | the count the answers advertised, 0 when none did; `Limit` holds the cap |
 | `StopNoProgress` | repeated the rows the answer before it delivered, so the server is answering every offset with the same window and paging cannot reach the rest. That page's rows are yielded a second time before the stop, and `Read` counts them. Only a route whose rows name themselves reports it: where two rows can share an identity, a page comparing equal is evidence of no repeat, and a server stuck at one window ends that walk at the row cap | as above |
 | `StopUnidentified` | handed a row over twice on a route whose rows name themselves: either its offsets reached the count the answers advertised with fewer rows than that the walk could tell apart, or an identity it had already handed over arrived again where no answer counted rows. Every row is yielded before the stop | the advertised number, 0 where no answer carried one; `Read` holds the rows handed over |
@@ -84,7 +84,7 @@ A listing **no** answer of which carries a `totalSize` is a different case: five
 
 - The end itself: an answer listing no row, which no count of the read places, its first answer included, from offset 0 or an offset its first answer named. The walk hands over every row it was given, none at all where that first answer listed none, and ends on `StopEndUnconfirmed`, nothing saying whether the listing ran out or the server stopped.
 - The end of a read resumed at a nonzero `page.Start` whose first answer did not name that offset, `StopWindowUnconfirmed` instead. The rows it may have skipped are the doubt its caller acts on, so the window outranks the unconfirmed end, first answer or later. The three stops below are a read stopping for a named reason of its own, and each reports that reason.
-- An answer repeating the rows of the answer before it, `StopNoProgress`, which is a server ignoring the start offset.
+- An answer repeating the rows of the answer before it on a route whose rows name themselves, `StopNoProgress`, which is a server ignoring the start offset.
 - A row handed over twice on a route whose rows name themselves, `StopUnidentified`, which is a listing that changed under the read.
 - A listing that never ends, `StopRowLimit` at the row cap.
 

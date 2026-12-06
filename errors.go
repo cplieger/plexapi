@@ -218,14 +218,16 @@ func (e *ResponseTooLargeError) Error() string {
 type ReadStop int
 
 const (
-	// StopNoTotal is an answer carrying rows under no totalSize after an
-	// answer of the same read counted some: with the count gone, nothing
-	// places those rows in a listing. A listing no answer of which carries a
-	// totalSize ends on one of the unconfirmed stops below. Total is the
-	// highest count an earlier answer gave, 0 for a one-shot read.
+	// StopNoTotal is an answer carrying rows under no totalSize after a count
+	// this read weighed had counted some: with the count gone, nothing places
+	// those rows in a listing. A listing no answer of which carries a
+	// totalSize never reaches this stop: where its end is the unconfirmed
+	// thing it reports one of the unconfirmed stops below, and otherwise the
+	// stop that ended it (docs/walks.md). Total is the highest count an
+	// earlier answer gave, 0 for a one-shot read.
 	StopNoTotal ReadStop = iota + 1
 	// StopBelowTotal is an answer that listed no row while a totalSize the
-	// read had already seen, that answer's own or an earlier one's, advertised
+	// read had weighed, that answer's own or an earlier one's, advertised
 	// more rows than it had delivered: rows the server itself counted never
 	// arrived. A read starting at or past that count is not this stop: it ends
 	// with no row, complete where its first answer named that offset.
@@ -376,6 +378,13 @@ func (e *IncompleteReadError) Error() string {
 			"rows: that reports this read, never that the rows it did not reach are gone",
 			e.Method, e.Path, e.Read)
 	case StopWindowUnconfirmed:
+		if e.Read == 0 {
+			// Read 0 leaves no row to place, so the fact is that nothing came over.
+			return fmt.Sprintf("plex %s %s: Plex's first answer to this read did not name the offset it "+
+				"asked for and listed no row, so no row came over and no answer agreed which window the "+
+				"read was given: that reports this read, never that the listing holds nothing more",
+				e.Method, e.Path)
+		}
 		return fmt.Sprintf("plex %s %s: Plex's first answer to this read did not name the offset it asked "+
 			"for, so the %d rows this read handed over cannot be placed in the window it resumed at: that "+
 			"reports this read, never that the listing holds nothing more", e.Method, e.Path, e.Read)
