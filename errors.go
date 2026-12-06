@@ -231,15 +231,16 @@ func (e *ResponseTooLargeError) IsTransient() bool {
 // sending anything: a base URL or CA pin [New] cannot use, a request path that
 // is empty, absolute or resolves to the server root, a malformed rating key,
 // an empty GUID, or a metadata type, bound or page a builder refuses. Its
-// message names the rule the argument broke and renders no part of a caller's
-// address, path, key or token. It wraps the cause a refusal delegated:
+// message names the rule the argument broke and renders no address, key, GUID
+// or token: a refused path renders its route with the query stripped, and a
+// refused type, bound or page renders its numbers. It wraps the cause a refusal delegated:
 // [httpclient.ErrNoCertsInPEM] for a CA pin holding no certificate.
 type InputError struct {
 	err error
 }
 
-// refuse returns the *InputError whose message fmt.Errorf renders from format
-// and args, wrapping what a %w verb names.
+// refuse forwards format and args to fmt.Errorf, so a %w verb names the cause
+// the *InputError unwraps to.
 func refuse(format string, args ...any) error {
 	return &InputError{err: fmt.Errorf(format, args...)}
 }

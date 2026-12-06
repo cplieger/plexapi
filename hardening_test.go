@@ -3,17 +3,26 @@ package plexapi
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"math"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -795,14 +804,10 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 	}
 }
 
-// reasonPhrase is the server-chosen text after the status code. A proxy that
-// echoes a credential into it is the case these tests guard.
-const reasonPhrase = "Bearer abc123def"
-
-// rawStatusServer answers every request with code and reasonPhrase as its
-// status line, then headers and a short body. It writes the line itself
-// because httptest's WriteHeader always sends the standard reason phrase.
-func rawStatusServer(t *testing.T, code int) string {
+// rawServer answers every request with response, written byte for byte, so a
+// case controls the status line, the headers and the framing that httptest
+// always writes itself.
+func rawServer(t *testing.T, response string) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -820,64 +825,172 @@ func rawStatusServer(t *testing.T, code int) string {
 				if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
 					return
 				}
-				const body = "denied"
-				_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n"+
-					"Connection: close\r\n\r\n%s", code, reasonPhrase, len(body), body)
+				_, _ = io.WriteString(conn, response)
 			}()
 		}
 	}()
 	return "http://" + ln.Addr().String()
 }
 
-// errorChain returns err and every error it wraps, through both Unwrap forms.
-func errorChain(err error) []error {
-	if err == nil {
-		return nil
-	}
-	chain := []error{err}
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
-		chain = append(chain, errorChain(u.Unwrap())...)
-	case interface{ Unwrap() []error }:
-		for _, e := range u.Unwrap() {
-			chain = append(chain, errorChain(e)...)
-		}
-	}
-	return chain
+// answer200 is a complete 200 carrying body under contentType.
+func answer200(contentType, body string) string {
+	return fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		contentType, len(body), body)
 }
 
+// hostnameMismatchServer is a TLS server whose certificate names only a host
+// holding credentialToken, and that certificate's PEM, so a client pinning it
+// and dialling localhost fails hostname verification.
+func hostnameMismatchServer(t *testing.T) (base string, pemBytes []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: credentialToken + ".example"},
+		DNSNames:     []string{credentialToken + ".example"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return strings.Replace(srv.URL, "127.0.0.1", "localhost", 1), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// TestReasonPhraseNeverReachesError plants credentialToken in each place a
+// hostile server, a proxy or a man in the middle writes into an answer, and in
+// the DNS name and certificate a dial reads, then asserts that no rendering a
+// consumer logs carries it: the message, %+v and %#v of every error in the
+// chain, and every slog line the call wrote. The transport cases fail while
+// the pinned httpclient's LogSafeError passes net/http's parse text through.
 func TestReasonPhraseNeverReachesError(t *testing.T) {
-	client := func(t *testing.T, code, attempts int) *Client {
+	const tok = credentialToken
+	client := func(t *testing.T, base string, opts ...Option) *Client {
 		t.Helper()
-		c, err := New(rawStatusServer(t, code), "tok", WithMaxAttempts(attempts), WithBaseDelay(time.Millisecond))
+		c, err := New(base, "tok", append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return c
 	}
+	identity := func(response string) func(t *testing.T) error {
+		return func(t *testing.T) error {
+			_, err := client(t, rawServer(t, response)).Identity(t.Context())
+			return err
+		}
+	}
+	sharedServers := func(body string) func(t *testing.T) error {
+		return func(t *testing.T) error {
+			_, err := NewTV("tok", WithTVBaseURL(rawServer(t, answer200("application/xml", body)))).
+				SharedServers(t.Context(), "m")
+			return err
+		}
+	}
+	metadata := func(field string) func(t *testing.T) error {
+		return func(t *testing.T) error {
+			body := `{"MediaContainer":{"Metadata":[{"ratingKey":"1",` + field + `}]}}`
+			_, err := client(t, rawServer(t, answer200("application/json", body))).Metadata(t.Context(), "1")
+			return err
+		}
+	}
+	reason := func(code int) string {
+		return fmt.Sprintf("HTTP/1.1 %d Bearer %s\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n"+
+			"Connection: close\r\n\r\ndenied", code, tok)
+	}
 	tests := []struct {
 		name string
-		code int
 		call func(t *testing.T) error
+		// wantStatus is the whole message of the *StatusError a status case
+		// answers, empty for a case that answers another error.
+		wantStatus string
+		decodes    bool
 	}{
-		{name: "403", code: http.StatusForbidden, call: func(t *testing.T) error {
-			_, err := client(t, http.StatusForbidden, 1).Identity(t.Context())
+		{
+			name: "reason phrase 403", call: identity(reason(http.StatusForbidden)),
+			wantStatus: "plex API GET /: 403 Forbidden",
+		},
+		{name: "reason phrase 404 Plex did not write", call: func(t *testing.T) error {
+			_, err := client(t, rawServer(t, reason(http.StatusNotFound))).Metadata(t.Context(), "1")
+			return err
+		}, wantStatus: "plex API GET /library/metadata/1: 404 Not Found"},
+		{
+			name: "reason phrase unregistered code", call: identity(reason(499)),
+			wantStatus: "plex API GET /: 499",
+		},
+		{name: "reason phrase 503 after a retry", call: func(t *testing.T) error {
+			c := client(t, rawServer(t, reason(http.StatusServiceUnavailable)), WithMaxAttempts(2))
+			_, err := c.Identity(t.Context())
+			return err
+		}, wantStatus: "plex API GET /: 503 Service Unavailable"},
+		{name: "reason phrase plex.tv 403", call: func(t *testing.T) error {
+			_, err := NewTV("tok", WithTVBaseURL(rawServer(t, reason(http.StatusForbidden)))).SharedServers(t.Context(), "m")
+			return err
+		}, wantStatus: "plex API GET " + sharedServersRoute + ": 403 Forbidden"},
+
+		{
+			name: "transport malformed status code",
+			call: identity("HTTP/1.1 " + tok + " OK\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "transport malformed version",
+			call: identity(tok + " 200 OK\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "transport malformed header line",
+			call: identity("HTTP/1.1 200 OK\r\n" + tok + "\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "transport bad Content-Length",
+			call: identity("HTTP/1.1 200 OK\r\nContent-Length: " + tok + "\r\n\r\n"),
+		},
+		{
+			name: "transport bad chunked body",
+			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + tok + "\r\n"),
+		},
+		{
+			name: "transport bad trailer key",
+			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+				"2\r\n{}\r\n0\r\n" + tok + "\r\n\r\n"),
+		},
+		{name: "transport DNS host", call: func(t *testing.T) error {
+			_, err := client(t, "http://"+tok+".invalid").Identity(t.Context())
 			return err
 		}},
-		{name: "404 Plex did not write", code: http.StatusNotFound, call: func(t *testing.T) error {
-			_, err := client(t, http.StatusNotFound, 1).Metadata(t.Context(), "1")
+		{name: "transport x509 hostname", call: func(t *testing.T) error {
+			base, pemBytes := hostnameMismatchServer(t)
+			_, err := client(t, base, WithCACertPEM(pemBytes)).Identity(t.Context())
 			return err
 		}},
-		{name: "unregistered code", code: 499, call: func(t *testing.T) error {
-			_, err := client(t, 499, 1).Identity(t.Context())
-			return err
-		}},
-		{name: "503 after retries", code: http.StatusServiceUnavailable, call: func(t *testing.T) error {
-			_, err := client(t, http.StatusServiceUnavailable, 2).Identity(t.Context())
-			return err
-		}},
-		{name: "plex.tv 403", code: http.StatusForbidden, call: func(t *testing.T) error {
-			_, err := NewTV("tok", WithTVBaseURL(rawStatusServer(t, http.StatusForbidden))).SharedServers(t.Context(), "m")
+
+		{name: "XML element name", call: sharedServers("<MediaContainer><" + tok + "></MediaContainer>")},
+		{name: "XML entity", call: sharedServers(`<MediaContainer><SharedServer username="&` + tok + `;"/></MediaContainer>`)},
+		{name: "XML mismatched close", call: sharedServers("<MediaContainer><SharedServer></" + tok + "></MediaContainer>")},
+		// SharedServer holds no numeric attribute, so this answer decodes.
+		{
+			name: "XML non-numeric attribute", decodes: true,
+			call: sharedServers(`<MediaContainer><SharedServer userID="` + tok + `"/></MediaContainer>`),
+		},
+		{name: "XML wrong root", call: sharedServers("<" + tok + "/>")},
+
+		{name: "JSON FlexInt", call: metadata(`"viewCount":"` + tok + `"`)},
+		{name: "JSON FlexInt64", call: metadata(`"lastViewedAt":"` + tok + `"`)},
+		{name: "JSON integer map key", call: func(t *testing.T) error {
+			var out MC[map[int]any]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"`+tok+`":1}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if ute, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok || ute.Type != reflect.TypeFor[int]() {
+				t.Errorf("err = %v, want a *json.UnmarshalTypeError for type int", err)
+			}
 			return err
 		}},
 	}
@@ -885,25 +998,29 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := captureLog(t)
 			err := tt.call(t)
-			se, ok := errors.AsType[*StatusError](err)
-			if !ok || se.Code != tt.code {
-				t.Fatalf("err = %v, want a *StatusError with code %d", err, tt.code)
+			switch {
+			case tt.decodes && err != nil:
+				t.Fatalf("err = %v, want the answer decoded", err)
+			case tt.decodes:
+				return
+			case err == nil:
+				t.Fatal("nil error for a hostile answer")
 			}
-			if !strings.Contains(err.Error(), strconv.Itoa(tt.code)) {
-				t.Errorf("Error() = %q, want it to name code %d", err.Error(), tt.code)
+			if tt.wantStatus != "" {
+				if _, ok := errors.AsType[*StatusError](err); !ok || err.Error() != tt.wantStatus {
+					t.Errorf("err = %q, want the *StatusError %q", err, tt.wantStatus)
+				}
 			}
 			var rendered []string
-			for _, e := range errorChain(err) {
+			for _, e := range append([]error{err}, causeTree(err)...) {
 				rendered = append(rendered, e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e))
 			}
 			rec.mu.Lock()
 			rendered = append(rendered, rec.lines...)
 			rec.mu.Unlock()
 			for _, r := range rendered {
-				for word := range strings.FieldsSeq(reasonPhrase) {
-					if strings.Contains(r, word) {
-						t.Errorf("%q renders the reason phrase's %q", r, word)
-					}
+				if strings.Contains(strings.ToLower(r), strings.ToLower(tok)) {
+					t.Errorf("%q renders the planted token", r)
 				}
 			}
 		})

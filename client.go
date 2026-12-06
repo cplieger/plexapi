@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -571,7 +573,7 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// answer no read can use, and the same request can answer completely next
 	// time, so it stays a decode error unwrapping to its io sentinel.
 	case errors.Is(decErr, io.ErrUnexpectedEOF), isJSONError(decErr):
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(decErr, result))
 	default:
 		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(decErr))
 	}
@@ -583,6 +585,102 @@ func isJSONError(err error) bool {
 	_, isSyntax := errors.AsType[*json.SyntaxError](err)
 	_, isType := errors.AsType[*json.UnmarshalTypeError](err)
 	return isSyntax || isType
+}
+
+// answerSafe returns err with the answer's text taken out of a
+// *json.UnmarshalTypeError, decoded into target. encoding/json puts a failed
+// number's or quoted value's text in Value and a map key in Field, and the
+// server wrote both, so either can carry a credential into a consumer's logs.
+// Value keeps its kind word, Field keeps the struct fields and indexes it
+// names with each map key as {key}, and Err keeps only a strconv sentinel.
+// Any other error, a *json.SyntaxError quoting one character among them, is
+// returned as it is.
+func answerSafe(err error, target any) error {
+	ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+	if !ok {
+		return err
+	}
+	kind, _, _ := strings.Cut(ute.Value, " ")
+	safe := &json.UnmarshalTypeError{
+		Value:  kind,
+		Type:   ute.Type,
+		Offset: ute.Offset,
+		Struct: ute.Struct,
+		Field:  safeFieldPath(reflect.TypeOf(target), ute.Field),
+	}
+	if errors.Is(ute.Err, strconv.ErrSyntax) {
+		safe.Err = strconv.ErrSyntax
+	} else if errors.Is(ute.Err, strconv.ErrRange) {
+		safe.Err = strconv.ErrRange
+	}
+	return safe
+}
+
+// safeFieldPath walks field, the dotted path an UnmarshalTypeError names, down
+// t, keeping a segment the type itself names (a struct field's JSON name, an
+// array index) and writing {key} for a map key. Once a segment matches
+// nothing the type names, the rest is written as {key} too.
+func safeFieldPath(t reflect.Type, field string) string {
+	if field == "" {
+		return ""
+	}
+	segs := strings.Split(field, ".")
+	for i, seg := range segs {
+		var next reflect.Type
+		segs[i], next = fieldStep(t, seg)
+		if next == nil {
+			for j := i; j < len(segs); j++ {
+				segs[j] = "{key}"
+			}
+			break
+		}
+		t = next
+	}
+	return strings.Join(segs, ".")
+}
+
+// fieldStep is one segment of safeFieldPath: the segment as it may render,
+// and the type it leads to, nil when t names no such segment.
+func fieldStep(t reflect.Type, seg string) (string, reflect.Type) {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch {
+	case t == nil:
+		return seg, nil
+	case t.Kind() == reflect.Struct:
+		return seg, jsonFieldType(t, seg)
+	case t.Kind() == reflect.Map:
+		return "{key}", t.Elem()
+	case t.Kind() == reflect.Slice || t.Kind() == reflect.Array:
+		if strings.Trim(seg, "0123456789") == "" {
+			return seg, t.Elem()
+		}
+	}
+	return seg, nil
+}
+
+// jsonFieldType returns the type of t's field encoding/json decodes name
+// into, matched case-insensitively as encoding/json matches it, or nil.
+func jsonFieldType(t reflect.Type, name string) reflect.Type {
+	for _, f := range reflect.VisibleFields(t) {
+		if !f.IsExported() {
+			continue
+		}
+		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch {
+		case tag == "-":
+			continue
+		case tag == "" && f.Anonymous:
+			continue
+		case tag == "":
+			tag = f.Name
+		}
+		if strings.EqualFold(tag, name) {
+			return f.Type
+		}
+	}
+	return nil
 }
 
 // firstNonSpaceByte reports whether r holds a byte that is not JSON
@@ -778,14 +876,14 @@ func fetchByKey[T any](ctx context.Context, c *Client, key RatingKey) (*T, error
 			RatingKey string `json:"ratingKey"`
 		}
 		if err := json.Unmarshal(row, &probe); err != nil {
-			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, err)
+			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, answerSafe(err, &probe))
 		}
 		if probe.RatingKey != key.String() {
 			continue
 		}
 		var item T
 		if err := json.Unmarshal(row, &item); err != nil {
-			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, err)
+			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, answerSafe(err, &item))
 		}
 		return &item, nil
 	}

@@ -1,11 +1,15 @@
 package plexapi
 
 import (
+	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"iter"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -155,13 +159,112 @@ func TestSharedServersTransportError(t *testing.T) {
 }
 
 func TestSharedServersMalformedXML(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("<MediaContainer><SharedServer"))
-	}))
-	defer srv.Close()
-	if _, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m"); err == nil {
-		t.Error("nil error for malformed XML")
+	const route = "plex.tv GET " + sharedServersRoute + ": parsing XML: "
+	tests := []struct {
+		name, body, want string
+		cause            error
+	}{
+		{
+			name: "cut document", body: "<MediaContainer>\n<SharedServer",
+			want: route + "malformed document at line 2",
+		},
+		{
+			name: "wrong root", body: "<Other/>",
+			want:  route + "the document is not a shared_servers answer",
+			cause: xml.UnmarshalError("expected element type <MediaContainer> but have <Other>"),
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			_, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+			if err == nil || err.Error() != tt.want {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if tt.cause != nil && !errors.Is(err, tt.cause) {
+				t.Errorf("errors.Is(%v, %#v) = false, want the parse error reachable", err, tt.cause)
+			}
+			if errors.Unwrap(err) != nil {
+				t.Errorf("Unwrap(%v) hands the parse error's text to a caller", err)
+			}
+		})
+	}
+}
+
+// TestAnswerDecodeErrorsKeepTheirMatch pins what a decode error keeps once its
+// answer text is gone: the *json.UnmarshalTypeError with its kind word, type,
+// struct and field path, and the strconv sentinel a failed parse carried.
+func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
+	tests := []struct {
+		name, body   string
+		target       func() any
+		wantType     reflect.Type
+		wantValue    string
+		wantField    string
+		wantSentinel error
+	}{
+		{
+			name: "FlexInt string", body: `{"viewCount":"x1"}`, target: func() any { return new(Item) },
+			wantType: reflect.TypeFor[FlexInt](), wantValue: "string", wantSentinel: strconv.ErrSyntax,
+		},
+		{
+			name: "FlexInt float", body: `{"viewCount":1.5}`, target: func() any { return new(Item) },
+			wantType: reflect.TypeFor[FlexInt](), wantValue: "number", wantSentinel: strconv.ErrSyntax,
+		},
+		{
+			name: "FlexInt64 overflow", body: `{"lastViewedAt":"9223372036854775808"}`,
+			target:   func() any { return new(Item) },
+			wantType: reflect.TypeFor[FlexInt64](), wantValue: "string", wantSentinel: strconv.ErrRange,
+		},
+		{
+			name: "FlexInt object", body: `{"viewCount":{}}`, target: func() any { return new(Item) },
+			wantType: reflect.TypeFor[FlexInt](), wantValue: "object",
+		},
+		{
+			name: "integer map key", body: `{"x1":1}`, target: func() any { return new(map[int]int) },
+			wantType: reflect.TypeFor[int](), wantValue: "number", wantField: "{key}",
+		},
+		{
+			name: "map key under a struct field", body: `{"m":{"x1":{"n":"x2"}}}`,
+			target: func() any {
+				return new(struct {
+					M map[string]struct {
+						N int `json:"n"`
+					} `json:"m"`
+				})
+			},
+			wantType: reflect.TypeFor[int](), wantValue: "string", wantField: "m.{key}.n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := tt.target()
+			err := answerSafe(json.Unmarshal([]byte(tt.body), target), target)
+			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+			}
+			if ute.Type != tt.wantType || ute.Value != tt.wantValue || ute.Field != tt.wantField {
+				t.Errorf("got Type %v Value %q Field %q, want %v %q %q",
+					ute.Type, ute.Value, ute.Field, tt.wantType, tt.wantValue, tt.wantField)
+			}
+			if tt.wantSentinel != nil && !errors.Is(err, tt.wantSentinel) {
+				t.Errorf("errors.Is(%v, %v) = false", err, tt.wantSentinel)
+			}
+			if strings.Contains(err.Error(), "x1") || strings.Contains(err.Error(), "x2") {
+				t.Errorf("Error() = %q renders the answer's text", err)
+			}
+		})
+	}
+	t.Run("syntax error passes through", func(t *testing.T) {
+		raw := json.Unmarshal([]byte(`{"a":x}`), new(Item))
+		if got := answerSafe(raw, new(Item)); got != raw {
+			t.Errorf("answerSafe(%v) = %v, want it unchanged", raw, got)
+		}
+	})
 }
 
 func TestSharedServersOversizedBody(t *testing.T) {
@@ -178,15 +281,12 @@ func TestSharedServersOversizedBody(t *testing.T) {
 	}
 }
 
-// inputRefusal is one call the package refuses on its caller's argument, with
-// the message it renders, pinned verbatim.
 type inputRefusal struct {
 	name string
 	want string
 	call func() error
 }
 
-// firstErr returns the first error a walk yields.
 func firstErr[T any](seq iter.Seq2[T, error]) error {
 	for _, err := range seq {
 		if err != nil {

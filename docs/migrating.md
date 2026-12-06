@@ -15,6 +15,12 @@ A GUID search no longer quotes a server-written key back into its error.
 - `ShowForEpisodeGUID` answers `*UnknownAnswerError` with code 200 for a match whose `grandparentRatingKey` is not a canonical rating key, where it returned an untyped error. `IsUnknownAnswer` now matches it, and `IsTransient` answers false. Its message names the rating key rule and no longer quotes the key.
 - An updated-since walk that refuses a page no longer names the row's rating key when the server repeats a row or ignores the `updatedAt` filter or sort. The message names the rule and the `updatedAt` values it compared.
 
+Decode errors no longer quote what the answer wrote. A server or a proxy chooses those bytes, so any of them could hold a credential.
+
+- A `FlexInt` or `FlexInt64` field that holds no integer returns a `*json.UnmarshalTypeError` whose `Type` is `FlexInt` or `FlexInt64` and whose `Value` is the JSON kind alone, such as `string`. It used to return `flexint: parse "<value>"` wrapping a `*strconv.NumError`, which rendered the value twice. `errors.Is` still matches `strconv.ErrSyntax` or `strconv.ErrRange`. The error now arrives under `decoding response` where it arrived under `reading body`, and `IsTransient` still answers false.
+- Every `*json.UnmarshalTypeError` a `Get`, `GetInto` or `FetchMetadataByKey` decode returns keeps its `Type`, `Offset` and `Struct`, and `errors.As` still reaches it. Its `Value` holds the JSON kind alone, such as `number`, where it could hold the number's or the quoted value's text. A map key in its `Field` reads `{key}`, because the answer chose it. Code that read the value from the error should read the field from the answer instead.
+- A `SharedServers` answer that `encoding/xml` refuses renders the route and either `malformed document at line <n>` or `the document is not a shared_servers answer`. It used to render the parser's text, which quotes element names, entities and attribute values. `errors.Is` still reaches the parser's error, and `errors.Unwrap` no longer returns it.
+
 ## v3.0.0 to v3.1.0
 
 Plex has no answer that means "this item is gone", so the library stopped claiming it had one. Match
@@ -269,8 +275,7 @@ Steps:
 - `invalid rating key` no longer quotes the key. It names the rule instead: a rating key must be a
   canonical decimal integer. Beyond the route of a path you build yourself, which the `Path` bullet
   above covers, the two lists below are every value any error or log line in this package still
-  renders with its own text, and only the `FlexInt` string named last can hold a credential.
-  Caller-supplied, and all of them numbers:
+  renders with its own text. Caller-supplied, and all of them numbers:
 
   - the metadata type and the updated-since bound an updated-since listing refuses
     (`UpdatedSincePath`)
@@ -286,14 +291,18 @@ Steps:
     `pager.advance`, `updatedWalk.check`, `updatedWalk.advance`)
   - the status code and the byte limit the typed errors name (`*StatusError`,
     `*ResponseTooLargeError`)
-  - the value a `FlexInt` or `FlexInt64` field could not parse, quoted when the answer sent a string
-    and rendered bare when it sent a JSON number (`FlexInt.UnmarshalJSON`,
-    `FlexInt64.UnmarshalJSON`). The quoted string is whatever the server wrote in that field.
+  - the line a malformed `SharedServers` document broke on
 
-  A wrapped standard-library error keeps its own text, and some of it is the server's: `net/http`
-  quotes a malformed status line, header line or `Content-Length`, `encoding/xml` names the element
-  or entity a `SharedServers` answer broke on, and `encoding/json` names the field path, which
-  holds a map key the answer chose when your own decode target has a map.
+  A decode error names the JSON kind, the Go type and the field path of a value it could not use.
+  A `*json.SyntaxError` quotes the one character it stopped at, which cannot hold a credential.
+
+  A transport error keeps the text of the standard library beneath it, and some of that text is the
+  server's or the network's. Until the HTTP client this library uses ships its reduction of that
+  text, these can hold a credential: `net/http` quotes a malformed status code, version, header
+  line, `Content-Length` or trailer key, a failed DNS lookup names the host it looked up, and a
+  certificate that fails verification can name the hosts it was issued for. A proxy that echoes
+  the token it was sent into one of those places, or a token pasted as the base URL's host, puts it
+  in the error.
 
   One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
   a constant this package owns.
