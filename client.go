@@ -515,6 +515,11 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	cr := &countingReader{r: io.LimitReader(body, limit)}
 	dec := json.NewDecoder(cr)
 	decErr := dec.Decode(result)
+	// The read error standing when the decode stopped, taken before the drain
+	// below reads on and replaces it. It is how a transfer that failed is told
+	// from an answer whose value a field refused, without asking what either
+	// error turns out to be.
+	readErr := cr.err
 
 	overCap := func() error {
 		c.logger.Warn("plexapi: response exceeded read cap",
@@ -572,15 +577,56 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// io.ErrUnexpectedEOF is an unfinished transfer rather than a complete
 	// answer no read can use, and the same request can answer completely next
 	// time, so it stays a decode error unwrapping to its io sentinel.
-	case errors.Is(decErr, io.ErrUnexpectedEOF), isJSONError(decErr):
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(decErr, result))
-	default:
+	case errors.Is(decErr, io.ErrUnexpectedEOF):
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
+	// The reader's own error is the transfer failing rather than anything the
+	// answer's value says, and reducing its text is the HTTP client's job.
+	case readErr != nil && errors.Is(decErr, readErr):
 		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(decErr))
+	default:
+		return decodeFailure(method, route, decErr, result)
 	}
 }
 
-// isJSONError reports whether err is a JSON parse/shape error (as opposed
-// to a transport read error surfaced through the decoder).
+// decodeFailure reports a JSON answer the decoder refused, decoded into
+// target. It renders the cause's text only where that rendering is bounded: a
+// *json.SyntaxError's single quoted character, or a *json.UnmarshalTypeError
+// answerSafe has reduced to its kinds and our own names. Any other decode
+// failure comes from a field type's own unmarshaler, the caller's T among
+// them, whose text can quote any part of the answer, so it answers as the
+// category it is.
+func decodeFailure(method, route string, err error, target any) error {
+	if !isJSONError(err) {
+		return &answerDecodeError{method: method, route: route, cause: err}
+	}
+	return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(err, target))
+}
+
+// answerDecodeError reports an answer a field's own unmarshaler refused. It
+// renders the route and the failure and no part of the cause: that text
+// belongs to the field's type rather than to this package, and a server or a
+// proxy chooses the bytes it quotes, which can carry a credential into a
+// consumer's logs. Unwrap keeps the cause, so a caller who owns the type
+// reads its detail deliberately instead of through every line logged.
+type answerDecodeError struct {
+	cause  error
+	method string
+	route  string
+}
+
+func (e *answerDecodeError) Error() string {
+	return fmt.Sprintf("plex %s %s: decoding response: a field's type refused the answer's value",
+		e.method, e.route)
+}
+
+// GoString keeps %#v to the message, which would otherwise print the cause.
+func (e *answerDecodeError) GoString() string { return e.Error() }
+
+func (e *answerDecodeError) Unwrap() error { return e.cause }
+
+// isJSONError reports whether err is one of the two decode errors whose
+// rendering this package can bound: a *json.SyntaxError, which quotes one
+// character, or a *json.UnmarshalTypeError, which answerSafe reduces.
 func isJSONError(err error) bool {
 	_, isSyntax := errors.AsType[*json.SyntaxError](err)
 	_, isType := errors.AsType[*json.UnmarshalTypeError](err)
@@ -707,16 +753,21 @@ func isJSONSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-// countingReader counts the bytes read through it, so decodeBody can
-// detect an over-cap body after a streaming decode.
+// countingReader counts the bytes read through it and keeps its last read
+// error, so decodeBody can detect an over-cap body after a streaming decode
+// and tell a failed transfer from a refused value.
 type countingReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	err error
+	n   int64
 }
 
 func (cr *countingReader) Read(p []byte) (int, error) {
 	n, err := cr.r.Read(p)
 	cr.n += int64(n)
+	if err != nil {
+		cr.err = err
+	}
 	return n, err
 }
 
@@ -876,14 +927,14 @@ func fetchByKey[T any](ctx context.Context, c *Client, key RatingKey) (*T, error
 			RatingKey string `json:"ratingKey"`
 		}
 		if err := json.Unmarshal(row, &probe); err != nil {
-			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, answerSafe(err, &probe))
+			return nil, decodeFailure(http.MethodGet, route, err, &probe)
 		}
 		if probe.RatingKey != key.String() {
 			continue
 		}
 		var item T
 		if err := json.Unmarshal(row, &item); err != nil {
-			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, answerSafe(err, &item))
+			return nil, decodeFailure(http.MethodGet, route, err, &item)
 		}
 		return &item, nil
 	}

@@ -19,6 +19,7 @@ Decode errors no longer quote what the answer wrote. A server or a proxy chooses
 
 - A `FlexInt` or `FlexInt64` field that holds no integer returns a `*json.UnmarshalTypeError` whose `Type` is `FlexInt` or `FlexInt64` and whose `Value` is the JSON kind alone, such as `string`. It used to return `flexint: parse "<value>"` wrapping a `*strconv.NumError`, which rendered the value twice. `errors.Is` still matches `strconv.ErrSyntax` or `strconv.ErrRange`. The error now arrives under `decoding response` where it arrived under `reading body`, and `IsTransient` still answers false.
 - Every `*json.UnmarshalTypeError` a `Get`, `GetInto` or `FetchMetadataByKey` decode returns keeps its `Type`, `Offset` and `Struct`, and `errors.As` still reaches it. Its `Value` holds the JSON kind alone, such as `number`, where it could hold the number's or the quoted value's text. A map key in its `Field` reads `{key}`, because the answer chose it. Code that read the value from the error should read the field from the answer instead.
+- Every other decode failure those three reads answer renders the route and `a field's type refused the answer's value`, and no part of the error beneath it. That error comes from the field type's own unmarshaler, `time.Time`, `netip.Addr` and a type of your own among them, and it quotes whatever the answer sent, which a server or a proxy chose. It used to arrive under `reading body` with that text rendered in full. `errors.As` and `errors.Is` still reach the cause, so a caller who owns the type reads its detail deliberately; `IsTransient` answers false, as it did before.
 - A `SharedServers` answer that `encoding/xml` refuses renders the route and either `malformed document at line <n>` or `the document is not a shared_servers answer`. It used to render the parser's text, which quotes element names, entities and attribute values. `errors.Is` still reaches the parser's error, and `errors.Unwrap` no longer returns it.
 
 ## v3.0.0 to v3.1.0
@@ -295,6 +296,8 @@ Steps:
 
   A decode error names the JSON kind, the Go type and the field path of a value it could not use.
   A `*json.SyntaxError` quotes the one character it stopped at, which cannot hold a credential.
+  Any other decode failure, a field type's own unmarshaler among them, renders that category alone
+  and no part of the error beneath it, which `errors.As` still reaches.
 
   A transport error keeps the text of the standard library beneath it, and some of that text is the
   server's or the network's. Until the HTTP client this library uses ships its reduction of that

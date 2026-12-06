@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"strings"
@@ -914,6 +915,12 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 		// answers, empty for a case that answers another error.
 		wantStatus string
 		decodes    bool
+		// causeUnbounded marks a case whose Unwrap deliberately exposes a
+		// cause this package cannot bound, a field type's own unmarshaler
+		// among them. The check then covers the renderings a consumer logs,
+		// the message, %+v, %#v and the slog lines, and not the cause a
+		// caller reaches for on purpose.
+		causeUnbounded bool
 	}{
 		{
 			name: "reason phrase 403", call: identity(reason(http.StatusForbidden)),
@@ -937,40 +944,14 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			return err
 		}, wantStatus: "plex API GET " + sharedServersRoute + ": 403 Forbidden"},
 
-		{
-			name: "transport malformed status code",
-			call: identity("HTTP/1.1 " + tok + " OK\r\nContent-Length: 0\r\n\r\n"),
-		},
-		{
-			name: "transport malformed version",
-			call: identity(tok + " 200 OK\r\nContent-Length: 0\r\n\r\n"),
-		},
-		{
-			name: "transport malformed header line",
-			call: identity("HTTP/1.1 200 OK\r\n" + tok + "\r\nContent-Length: 0\r\n\r\n"),
-		},
-		{
-			name: "transport bad Content-Length",
-			call: identity("HTTP/1.1 200 OK\r\nContent-Length: " + tok + "\r\n\r\n"),
-		},
+		// net/http names no byte of the body in a chunk-length parse error, so
+		// this shape has nothing to reduce. The transport shapes that do
+		// render the answer's bytes are
+		// TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2's.
 		{
 			name: "transport bad chunked body",
 			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + tok + "\r\n"),
 		},
-		{
-			name: "transport bad trailer key",
-			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
-				"2\r\n{}\r\n0\r\n" + tok + "\r\n\r\n"),
-		},
-		{name: "transport DNS host", call: func(t *testing.T) error {
-			_, err := client(t, "http://"+tok+".invalid").Identity(t.Context())
-			return err
-		}},
-		{name: "transport x509 hostname", call: func(t *testing.T) error {
-			base, pemBytes := hostnameMismatchServer(t)
-			_, err := client(t, base, WithCACertPEM(pemBytes)).Identity(t.Context())
-			return err
-		}},
 
 		{name: "XML element name", call: sharedServers("<MediaContainer><" + tok + "></MediaContainer>")},
 		{name: "XML entity", call: sharedServers(`<MediaContainer><SharedServer username="&` + tok + `;"/></MediaContainer>`)},
@@ -993,6 +974,36 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			}
 			return err
 		}},
+		{name: "JSON time.Time field", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				When time.Time `json:"when"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"when":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if _, ok := errors.AsType[*time.ParseError](err); !ok {
+				t.Errorf("err = %v, want the field type's own *time.ParseError in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON netip.Addr field", causeUnbounded: true, call: func(t *testing.T) error {
+			body := `{"MediaContainer":{"Metadata":[{"ratingKey":"1","addr":"` + tok + `"}]}}`
+			c := client(t, rawServer(t, answer200("application/json", body)))
+			_, err := c.FetchMetadataByKey[struct {
+				Addr netip.Addr `json:"addr"`
+			}](t.Context(), "1")
+			return err
+		}},
+		{name: "JSON caller type quoting its input", causeUnbounded: true, call: func(t *testing.T) error {
+			var out MC[struct {
+				Field quotingField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if !errors.Is(err, errQuotingField) {
+				t.Errorf("err = %v, want the caller type's own error in the chain", err)
+			}
+			return err
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1011,8 +1022,12 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 					t.Errorf("err = %q, want the *StatusError %q", err, tt.wantStatus)
 				}
 			}
+			chain := []error{err}
+			if !tt.causeUnbounded {
+				chain = append(chain, causeTree(err)...)
+			}
 			var rendered []string
-			for _, e := range append([]error{err}, causeTree(err)...) {
+			for _, e := range chain {
 				rendered = append(rendered, e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e))
 			}
 			rec.mu.Lock()
@@ -1022,6 +1037,99 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 				if strings.Contains(strings.ToLower(r), strings.ToLower(tok)) {
 					t.Errorf("%q renders the planted token", r)
 				}
+			}
+		})
+	}
+}
+
+// errQuotingField and quotingField are a caller-owned field type whose
+// unmarshaler quotes the bytes it refused, which a caller's own type is free
+// to do and which is why no part of such an error reaches what this package
+// renders.
+var errQuotingField = errors.New("the field refused its value")
+
+type quotingField struct{}
+
+func (*quotingField) UnmarshalJSON(b []byte) error {
+	return fmt.Errorf("%w: %s", errQuotingField, b)
+}
+
+// TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2 asserts a leak
+// this package has not closed, so that closing it is an event rather than a
+// silence. net/http quotes the bytes it refused in a protocol parse error, in
+// the DNS name it looked up and in the hosts a certificate names, and
+// github.com/cplieger/go/httpclient v1.2.0, the pinned version, returns an
+// error carrying no *url.Error unchanged, so those bytes reach the error
+// plexapi returns. The reduction exists in httpclient's untagged v2
+// (operandClass, stdlibOperandClass, plainOperandClass), so plexapi adopts it
+// at the tag rather than keeping a second enumeration of net/http's internals.
+//
+// This test goes red two ways, and both are the point. It fails if plexapi
+// ever reduces these errors itself, which is the other repo's job. It fails
+// the moment the httpclient bump lands, and the response then is to invert
+// each assertion and rename the test, never to adjust it until it passes. A
+// failed DNS lookup is the one case the untagged v2 does not cover either,
+// since net.DNSError appears only in its deadline paths, so that row waits on
+// a fix in httpclient rather than on the bump.
+func TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2(t *testing.T) {
+	const tok = credentialToken
+	client := func(t *testing.T, base string, opts ...Option) *Client {
+		t.Helper()
+		c, err := New(base, "tok", append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	identity := func(response string) func(t *testing.T) error {
+		return func(t *testing.T) error {
+			_, err := client(t, rawServer(t, response)).Identity(t.Context())
+			return err
+		}
+	}
+	tests := []struct {
+		name string
+		call func(t *testing.T) error
+	}{
+		{
+			name: "malformed status code",
+			call: identity("HTTP/1.1 " + tok + " OK\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "malformed version",
+			call: identity(tok + " 200 OK\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "malformed header line",
+			call: identity("HTTP/1.1 200 OK\r\n" + tok + "\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "bad Content-Length",
+			call: identity("HTTP/1.1 200 OK\r\nContent-Length: " + tok + "\r\n\r\n"),
+		},
+		{
+			name: "bad trailer key",
+			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+				"2\r\n{}\r\n0\r\n" + tok + "\r\n\r\n"),
+		},
+		{name: "DNS host", call: func(t *testing.T) error {
+			_, err := client(t, "http://"+tok+".invalid").Identity(t.Context())
+			return err
+		}},
+		{name: "x509 hostname", call: func(t *testing.T) error {
+			base, pemBytes := hostnameMismatchServer(t)
+			_, err := client(t, base, WithCACertPEM(pemBytes)).Identity(t.Context())
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.call(t)
+			if err == nil {
+				t.Fatal("nil error for a hostile answer")
+			}
+			if !strings.Contains(err.Error(), tok) {
+				t.Errorf("err = %q no longer renders the planted token: invert this assertion and rename the test", err)
 			}
 		})
 	}
