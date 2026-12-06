@@ -223,7 +223,7 @@ var _ httpclient.Transient = (*ResponseTooLargeError)(nil)
 // fails the same way. Only the caller changes that, by raising a [Client]'s
 // cap ([WithMaxBodyBytes], [WithMaxListBodyBytes]) and asking again;
 // [TV.SharedServers] reads under the fixed [DefaultMaxBodyBytes].
-func (e *ResponseTooLargeError) IsTransient() bool {
+func (*ResponseTooLargeError) IsTransient() bool {
 	return false
 }
 
@@ -262,7 +262,7 @@ var _ httpclient.Transient = (*InputError)(nil)
 
 // IsTransient is false: a retry sends the same argument, which is refused the
 // same way.
-func (e *InputError) IsTransient() bool {
+func (*InputError) IsTransient() bool {
 	return false
 }
 

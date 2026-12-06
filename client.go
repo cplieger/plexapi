@@ -641,7 +641,7 @@ var _ httpclient.Transient = (*answerDecodeError)(nil)
 // and decodeFailure's Permanent mark answers httpclient's predicate, which
 // reads a cause's shape and an AttemptTimeout mark a field type returned
 // before it reads this method.
-func (e *answerDecodeError) IsTransient() bool { return false }
+func (*answerDecodeError) IsTransient() bool { return false }
 
 // answerSafe returns ute carrying only the strings and the type this package
 // can establish as its own, decoded into target. encoding/json puts a failed
