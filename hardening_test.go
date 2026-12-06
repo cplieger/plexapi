@@ -991,6 +991,31 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			_, err := c.FetchMetadataByKey[struct {
 				Addr netip.Addr `json:"addr"`
 			}](t.Context(), "1")
+			if !causeQuotes(err, tok) {
+				t.Errorf("err = %v, want the field type's own error in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON field type wrapping a syntax error", causeUnbounded: true, call: func(t *testing.T) error {
+			var out MC[struct {
+				Field embeddingField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+` not json"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+				t.Errorf("err = %v, want the wrapped *json.SyntaxError in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON field type wrapping an unexpected EOF", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field embeddingField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"{\"a\":\"`+tok+`\""}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("err = %v, want the wrapped io.ErrUnexpectedEOF in the chain", err)
+			}
 			return err
 		}},
 		{name: "JSON caller type quoting its input", causeUnbounded: true, call: func(t *testing.T) error {
@@ -1052,6 +1077,37 @@ type quotingField struct{}
 
 func (*quotingField) UnmarshalJSON(b []byte) error {
 	return fmt.Errorf("%w: %s", errQuotingField, b)
+}
+
+// embeddingField is a caller-owned field type whose unmarshaler parses an
+// embedded payload out of its string value and quotes that payload when the
+// parse fails, the commonest shape of a hand-written UnmarshalJSON. It wraps
+// encoding/json's own error, which is how a *json.SyntaxError or an
+// io.ErrUnexpectedEOF reaches this package's decode path carrying text this
+// package did not write.
+type embeddingField struct{}
+
+func (*embeddingField) UnmarshalJSON(b []byte) error {
+	var payload string
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return err
+	}
+	var out any
+	if err := json.NewDecoder(strings.NewReader(payload)).Decode(&out); err != nil {
+		return fmt.Errorf("decoding embedded payload %q: %w", payload, err)
+	}
+	return nil
+}
+
+// causeQuotes reports whether an error beneath err renders tok, which is the
+// reachability a field type that exports no error type leaves to assert on.
+func causeQuotes(err error, tok string) bool {
+	for _, e := range causeTree(err) {
+		if strings.Contains(e.Error(), tok) {
+			return true
+		}
+	}
+	return false
 }
 
 // TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2 asserts a leak

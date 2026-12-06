@@ -302,10 +302,11 @@ Steps:
   A transport error keeps the text of the standard library beneath it, and some of that text is the
   server's or the network's. Until the HTTP client this library uses ships its reduction of that
   text, these can hold a credential: `net/http` quotes a malformed status code, version, header
-  line, `Content-Length` or trailer key, a failed DNS lookup names the host it looked up, and a
-  certificate that fails verification can name the hosts it was issued for. A proxy that echoes
-  the token it was sent into one of those places, or a token pasted as the base URL's host, puts it
-  in the error.
+  line, `Content-Length` or trailer key, and a certificate that fails verification can name the
+  hosts it was issued for. A failed DNS lookup names the host it looked up, which that reduction
+  does not cover either, so that one waits on a fix in the HTTP client rather than on its release.
+  A proxy that echoes the token it was sent into one of those places, or a token pasted as the base
+  URL's host, puts it in the error.
 
   One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
   a constant this package owns.

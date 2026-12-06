@@ -242,7 +242,12 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			target := tt.target()
-			err := answerSafe(json.Unmarshal([]byte(tt.body), target), target)
+			raw := json.Unmarshal([]byte(tt.body), target)
+			decoded, ok := raw.(*json.UnmarshalTypeError)
+			if !ok {
+				t.Fatalf("json.Unmarshal returned %T, want a *json.UnmarshalTypeError", raw)
+			}
+			err := answerSafe(decoded, target)
 			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
 			if !ok {
 				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
@@ -259,10 +264,25 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 			}
 		})
 	}
-	t.Run("syntax error passes through", func(t *testing.T) {
+	t.Run("syntax error renders", func(t *testing.T) {
 		raw := json.Unmarshal([]byte(`{"a":x}`), new(Item))
-		if got := answerSafe(raw, new(Item)); got != raw {
-			t.Errorf("answerSafe(%v) = %v, want it unchanged", raw, got)
+		err := decodeFailure(http.MethodGet, "/x", raw, new(Item))
+		if !strings.Contains(err.Error(), raw.Error()) {
+			t.Errorf("err = %q, want it to render the *json.SyntaxError %q", err, raw)
+		}
+	})
+	t.Run("an error wrapping a bounded type answers the category", func(t *testing.T) {
+		for _, raw := range []error{
+			json.Unmarshal([]byte(`{"a":x}`), new(Item)),
+			json.Unmarshal([]byte(`{"viewCount":"x1"}`), new(Item)),
+		} {
+			err := decodeFailure(http.MethodGet, "/x", fmt.Errorf("embedded payload %q: %w", "x1", raw), new(Item))
+			if strings.Contains(err.Error(), "x1") {
+				t.Errorf("err = %q renders the wrapper's text", err)
+			}
+			if !errors.Is(err, raw) {
+				t.Errorf("errors.Is no longer reaches %v under %v", raw, err)
+			}
 		}
 	})
 }

@@ -567,17 +567,17 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	switch {
 	case cr.n > maxBytes:
 		return overCap()
-	case errors.Is(decErr, io.EOF) && cr.n == 0:
+	case decErr == io.EOF && cr.n == 0:
 		return nil // empty body
 	// io.EOF on a non-empty body is a complete answer that starts no JSON
 	// value, a body of whitespace alone, so it answers as the other unusable
-	// 200s do.
-	case errors.Is(decErr, io.EOF):
+	// 200s do. It is compared, not matched down the chain, for the reason below.
+	case decErr == io.EOF:
 		return valuelessAnswer(method, route)
 	// io.ErrUnexpectedEOF is an unfinished transfer rather than a complete
-	// answer no read can use, and the same request can answer completely next
-	// time, so it stays a decode error unwrapping to its io sentinel.
-	case errors.Is(decErr, io.ErrUnexpectedEOF):
+	// answer no read can use, so it stays a decode error unwrapping to its io
+	// sentinel; a field type wrapping either sentinel is the failure below.
+	case decErr == io.ErrUnexpectedEOF:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
 	// The reader's own error is the transfer failing rather than anything the
 	// answer's value says, and reducing its text is the HTTP client's job.
@@ -589,17 +589,20 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 }
 
 // decodeFailure reports a JSON answer the decoder refused, decoded into
-// target. It renders the cause's text only where that rendering is bounded: a
-// *json.SyntaxError's single quoted character, or a *json.UnmarshalTypeError
-// answerSafe has reduced to its kinds and our own names. Any other decode
-// failure comes from a field type's own unmarshaler, the caller's T among
-// them, whose text can quote any part of the answer, so it answers as the
-// category it is.
+// target. It renders the cause's text only where that rendering is bounded,
+// and matches those two shapes on err's own type rather than down its chain:
+// a field type's unmarshaler, the caller's T among them, is free to wrap
+// either of them with the bytes it refused, and the bound covers what the
+// decoder wrote, not what another package wrote around it.
 func decodeFailure(method, route string, err error, target any) error {
-	if !isJSONError(err) {
+	switch e := err.(type) {
+	case *json.SyntaxError:
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
+	case *json.UnmarshalTypeError:
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(e, target))
+	default:
 		return &answerDecodeError{method: method, route: route, cause: err}
 	}
-	return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(err, target))
 }
 
 // answerDecodeError reports an answer a field's own unmarshaler refused. It
@@ -624,28 +627,13 @@ func (e *answerDecodeError) GoString() string { return e.Error() }
 
 func (e *answerDecodeError) Unwrap() error { return e.cause }
 
-// isJSONError reports whether err is one of the two decode errors whose
-// rendering this package can bound: a *json.SyntaxError, which quotes one
-// character, or a *json.UnmarshalTypeError, which answerSafe reduces.
-func isJSONError(err error) bool {
-	_, isSyntax := errors.AsType[*json.SyntaxError](err)
-	_, isType := errors.AsType[*json.UnmarshalTypeError](err)
-	return isSyntax || isType
-}
-
-// answerSafe returns err with the answer's text taken out of a
-// *json.UnmarshalTypeError, decoded into target. encoding/json puts a failed
-// number's or quoted value's text in Value and a map key in Field, and the
-// server wrote both, so either can carry a credential into a consumer's logs.
-// Value keeps its kind word, Field keeps the struct fields and indexes it
-// names with each map key as {key}, and Err keeps only a strconv sentinel.
-// Any other error, a *json.SyntaxError quoting one character among them, is
-// returned as it is.
-func answerSafe(err error, target any) error {
-	ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
-	if !ok {
-		return err
-	}
+// answerSafe returns ute with the answer's text taken out, decoded into
+// target. encoding/json puts a failed number's or quoted value's text in Value
+// and a map key in Field, and the server wrote both, so either can carry a
+// credential into a consumer's logs. Value keeps its kind word, Field keeps
+// the struct fields and indexes it names with each map key as {key}, and Err
+// keeps only a strconv sentinel.
+func answerSafe(ute *json.UnmarshalTypeError, target any) error {
 	kind, _, _ := strings.Cut(ute.Value, " ")
 	safe := &json.UnmarshalTypeError{
 		Value:  kind,
