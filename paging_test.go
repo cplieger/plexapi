@@ -301,9 +301,11 @@ func TestWalkSectionItemsStartAtOrPastTheTotal(t *testing.T) {
 	})
 }
 
-// TestWalkSectionItemsRowsPastTheTotalIsAWireFault pins the verdict both
-// walks give one answer: a totalSize below the rows delivered, a negative one
-// included, is the server contradicting itself, so no row of it is yielded.
+// TestWalkSectionItemsRowsPastTheTotalIsAWireFault pins the verdict the
+// section listing walk gives one answer: a totalSize below the rows it
+// delivered, a negative one included, is the server contradicting itself, so
+// no row of it is yielded. The history route weighs no count, so it refuses
+// none of these and reads on, its own rowless verdict pinned separately.
 func TestWalkSectionItemsRowsPastTheTotalIsAWireFault(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1154,9 +1156,10 @@ func TestWalkHistoryEmptyPageUnderATotalEndsTheWalk(t *testing.T) {
 }
 
 // A walk whose first answer lists no row read a listing holding nothing only
-// where that answer carried a totalSize: the field is what measures the
-// emptiness, and the history route weighs no count yet still tells a counted
-// answer from one carrying none.
+// where that answer carried a totalSize counting zero rows or more: the field
+// is what measures the emptiness, a count no row can be placed against
+// measures none of it, and the history route weighs no count yet still tells
+// a counted answer from one carrying none.
 func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 	t.Run("a counted answer reads a window holding nothing out", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 0} })
@@ -1180,11 +1183,25 @@ func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 			t.Errorf("requests = %d, want 1", n)
 		}
 	})
+
+	t.Run("a count below zero leaves it unmeasured as well", func(t *testing.T) {
+		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: -1} })
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+		if len(keys) != 0 {
+			t.Fatalf("WalkHistory = %d rows, want none", len(keys))
+		}
+		wantHistoryEnd(t, errs, 0)
+		if n := len(ps.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1", n)
+		}
+	})
 }
 
 // The history route's rows carry no identity the walk reads, so a read
 // resumed at a nonzero start rests on the envelope's offset alone: an answer
 // listing no row from an offset it does not name leaves the window unagreed.
+// That doubt outranks an unmeasured end, being the one a resuming caller acts
+// on, so an answer carrying no count either still reports the window.
 func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 	t.Run("the offset echoed reads the resumed window out", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 6} })
@@ -1199,6 +1216,21 @@ func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 
 	t.Run("no offset named leaves the window unconfirmed", func(t *testing.T) {
 		c, _ := newPageServer(t, func(Page) pageReply { return pageReply{total: 6, noOffset: true} })
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
+		if len(keys) != 0 || len(errs) != 1 {
+			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want no row and one error", len(keys), errs)
+		}
+		inc, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if inc.Stop != StopWindowUnconfirmed || inc.Total != 0 || inc.Read != 0 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", inc.Stop, inc.Total, inc.Read, StopWindowUnconfirmed)
+		}
+	})
+
+	t.Run("no offset named under no count reports the window still", func(t *testing.T) {
+		c, _ := newPageServer(t, func(Page) pageReply { return pageReply{noTotal: true, noOffset: true} })
 		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
 		if len(keys) != 0 || len(errs) != 1 {
 			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want no row and one error", len(keys), errs)
@@ -1739,24 +1771,15 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 		unconfirmed(t, errs, 50)
 	})
 
-	t.Run("a totalless listing resumed at a nonzero start reports the end instead", func(t *testing.T) {
+	t.Run("a totalless listing resumed at a nonzero start is unconfirmed too", func(t *testing.T) {
 		c, _ := newPageServer(t, firstWindow(pageReply{noTotal: true, noOffset: true}))
 		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
 		if len(keys) != 0 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, want none", len(keys))
 		}
-		// No count of the read placed a row, so the window agreement that
-		// stop reports is not what the read is missing.
-		if len(errs) != 1 {
-			t.Fatalf("errors = %v, want one", errs)
-		}
-		inc, ok := errors.AsType[*IncompleteReadError](errs[0])
-		if !ok {
-			t.Fatalf("error = %v, want *IncompleteReadError", errs[0])
-		}
-		if inc.Stop != StopEndUnconfirmed || inc.Read != 0 {
-			t.Errorf("Stop, Read = %v, %d, want %v and 0", inc.Stop, inc.Read, StopEndUnconfirmed)
-		}
+		// The window outranks the end here: rows possibly skipped is what a
+		// resuming caller acts on, and the count's absence is the weaker gap.
+		unconfirmed(t, errs, 0)
 	})
 
 	t.Run("the offset asked for is read on from and ends complete", func(t *testing.T) {

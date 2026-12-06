@@ -117,7 +117,7 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 		countedEnds: true,
 		wait:        wait,
 		fetch: func(ctx context.Context, p Page) (listedPage[Item], error) {
-			path := sectionItemsPagePath(section, metadataType, p) // the key is validated above, the page by walkPages
+			path := sectionItemsPagePath(section, metadataType, p) // the key is validated above, the origin page by walkPages; later starts only rise, bounded in advance
 			items, env, err := c.listPage(ctx, path)
 			if err != nil {
 				return listedPage[Item]{}, err

@@ -202,11 +202,11 @@ type pager struct {
 	// completeness without it: every row of its first answer is new, so no
 	// identity contradicts a server that answered the listing's head instead.
 	windowNamed bool
-	// counted is set where the read's first answer carried a totalSize field,
-	// whatever it counted and whether or not this route weighs it. Neither
-	// lastTotal nor countedEnds stands in for it: one holds the number a
-	// weighed count gave and the other what the route allows, and a rowless
-	// answer's emptiness rests on the field having arrived at all.
+	// counted is set where an answer carried a totalSize counting zero rows
+	// or more, whether or not this route weighs the number. rowless reads it
+	// on the read's first answer, the only one that can precede that read.
+	// Neither lastTotal nor countedEnds stands in for it: those hold the
+	// number a weighed count gave and what the route allows.
 	counted bool
 }
 
@@ -220,13 +220,13 @@ func (p *pager) noteWindow(offset *int64) {
 	}
 }
 
-// noteCount records that the read's first answer carried a totalSize field,
-// which is a different fact from the number it held and from whether this
-// route weighs it (countedRows): rowless reads the field's arrival, nothing
-// else does. A later answer cannot establish it, rowless judging the first
-// answer's shape alone.
+// noteCount records that an answer carried a totalSize counting zero rows or
+// more, a different fact from the number it held and from whether this route
+// weighs it (countedRows): rowless reads the field's arrival, nothing else
+// does, and it reads it on the first answer alone. A count below zero places
+// no row, so it measures no emptiness either.
 func (p *pager) noteCount(total *int64) {
-	if p.pages == 0 && total != nil {
+	if total != nil && *total >= 0 {
 		p.counted = true
 	}
 }
@@ -248,14 +248,21 @@ func (p *pager) ended() error {
 // walk places. A first answer of that shape read a listing holding nothing
 // only where its envelope carried a totalSize: the field is what says the
 // server counted the window it answered, so an envelope carrying none leaves
-// the emptiness unmeasured whether or not this route weighs the number. A
-// later answer reaches here only on a read no answer of which was weighed,
-// one carrying a weighed count ending the read in advanceCounted.
+// the emptiness unmeasured. The window is judged first, a resumed read's
+// doubt about rows skipped being the one its caller acts on. A later answer
+// reaches here only on a read no answer of which was weighed, one carrying a
+// weighed count ending the read in advanceCounted.
 func (p *pager) rowless() error {
-	if p.pages > 0 || !p.counted {
+	if p.pages > 0 {
 		return p.incomplete(StopEndUnconfirmed, p.read)
 	}
-	return p.ended()
+	if err := p.ended(); err != nil {
+		return err
+	}
+	if !p.counted {
+		return p.incomplete(StopEndUnconfirmed, p.read)
+	}
+	return nil
 }
 
 // checkAnswer refuses an answer whose own numbers contradict the listing it

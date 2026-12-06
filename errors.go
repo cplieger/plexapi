@@ -252,15 +252,14 @@ const (
 	// StopWindowUnconfirmed is a read resumed at a nonzero Page.Start whose
 	// first answer named another offset, or none: its rows are all yielded,
 	// and what no answer gave is the agreement that they came from the window
-	// asked for. A read from offset 0 never reports it. A first answer that
-	// lists no row under no totalSize reports StopEndUnconfirmed instead, the
-	// count's absence being the stronger gap.
+	// asked for. A read from offset 0 never reports it.
 	StopWindowUnconfirmed
 	// StopEndUnconfirmed is an answer listing no row that no count places: a
-	// later one of a read no count of which was weighed, or a first one whose
-	// envelope carried no totalSize at all, whatever offset it named. A
-	// finished listing and a server that stopped answer alike, Total being 0.
-	// A first answer counting its own rowless window reads nothing out instead.
+	// later one of a read no count of which was weighed, or a first one, from
+	// offset 0 or an offset it named, whose envelope carried no totalSize at
+	// all or one below zero. A finished listing and a server that stopped
+	// answer alike, Total being 0. A first answer counting its own rowless
+	// window reads nothing out instead.
 	StopEndUnconfirmed
 )
 
@@ -288,13 +287,13 @@ func (s ReadStop) String() string {
 }
 
 // IncompleteReadError is returned when a listing read did not deliver the
-// rows it accounted for. A walk ending with no error handed over every row
-// at or past page.Start its answers advertised, each exactly once, as far as
-// the listing held still (docs/walks.md); any error ends it incomplete.
-// [Client.WalkHistory] weighs no count, so it ends with no error only where
-// its first answer listed no row under a totalSize of its own, from offset 0
-// or an offset that answer named. No end here is a verdict on an item:
-// absence stays the caller's conclusion (docs/walks.md).
+// rows it accounted for. A walk ending with no error handed over each row
+// at or past page.Start its answers advertised, exactly once, while the
+// listing held still; any error ends it incomplete. [Client.WalkHistory]
+// weighs no count and ends with no error only where its first answer listed
+// no row under a totalSize of its own, 0 or more, from offset 0 or one it
+// named. No end is a verdict on an item: absence stays the caller's
+// conclusion from a complete walk plus a pinned server ([Client.Identity]).
 type IncompleteReadError struct {
 	// Method is the request method.
 	Method string
@@ -366,9 +365,9 @@ func (e *IncompleteReadError) Error() string {
 	case StopEndUnconfirmed:
 		if e.Read == 0 {
 			// Read 0 is the first answer: a later rowless one needs rows before it.
-			return fmt.Sprintf("plex %s %s: Plex answered no row under no totalSize, so nothing measured "+
-				"whether that listing holds nothing: that reports this read, never that the listing is "+
-				"empty", e.Method, e.Path)
+			return fmt.Sprintf("plex %s %s: Plex answered no row under no totalSize that could place a "+
+				"row, so nothing measured whether that listing holds nothing: that reports this read, "+
+				"never that the listing is empty", e.Method, e.Path)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered no row where this read had already handed rows over, "+
 			"and no count this read weighed placed those rows in a listing, so the read stopped after %d "+

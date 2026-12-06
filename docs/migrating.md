@@ -14,7 +14,7 @@ advertised at or past `page.Start`**. That holds as far as the listing's rows di
 the read, and any error ends the walk incomplete. Match the new error, and keep reading none of
 them as absence. `WalkHistory` weighs no count, nothing measuring what its route's `totalSize`
 counts under a filter. From offset 0 it ends with no error only where its first answer listed no
-row under a `totalSize` of its own.
+row under a `totalSize` of its own counting zero rows or more.
 
 A walk resumed at a nonzero `page.Start` needs one thing more, and `docs/walks.md` states it. Its
 first answer has to name that offset in its envelope, or the walk hands its rows over and ends on
@@ -28,7 +28,7 @@ What changed in the answers you get:
 | a page listing no row while a `totalSize` the walk has seen, that page's own or an earlier one's, advertises more rows than the walk has yielded | `*IncompleteReadError` with `Stop` `StopBelowTotal`, `Total` that number and `Read` the rows yielded, `IsIncompleteRead` true | rows the server itself counted never arrived, so the walk stopped short of the listing instead of ending as if it were out |
 | an answer carrying rows under no `totalSize` while the offsets have not reached a count the read was given | `*IncompleteReadError` with `Stop` `StopNoTotal`, `Total` the highest count an earlier answer gave and `Read` the rows yielded | nothing places those rows in a listing, so they are not a page of one |
 | an answer carrying rows under no `totalSize` whose rows reach a count an earlier answer of the read gave | no error: the rows | every row the read was told to expect came over, so the missing count leaves nothing outstanding |
-| the first answer of a walk resumed at a nonzero `page.Start`, naming another `offset` or naming none | `*IncompleteReadError` with `Stop` `StopWindowUnconfirmed`, every row it offered yielded first | nothing places those rows in the window the walk resumed at, and the echo of a nonzero start is measured for the header form of the request and not for the query form this library sends, so the walk reports the window unconfirmed rather than refusing the answer or claiming the read. An answer listing no row under no `totalSize` reports `StopEndUnconfirmed` instead |
+| the first answer of a walk resumed at a nonzero `page.Start`, naming another `offset` or naming none | `*IncompleteReadError` with `Stop` `StopWindowUnconfirmed`, every row it offered yielded first | nothing places those rows in the window the walk resumed at, and the echo of a nonzero start is measured for the header form of the request and not for the query form this library sends, so the walk reports the window unconfirmed rather than refusing the answer or claiming the read |
 | a section page whose rows run from a nonzero `Page.Start` past its own `totalSize`, read through `SectionItemsPage` | a plain error naming the offset and the count, and none of its rows | the server ignored `X-Plex-Container-Start`, so its rows are not the window asked for; the walks refuse it on the same route |
 | a listing no answer of which carries a `totalSize` | `*IncompleteReadError` with `Stop` `StopEndUnconfirmed`, `Total` 0, every row it gave handed over first | it is paged out row by row, an answer shorter than the window being a capped page rather than the end; the answer listing no row is the end, and no count of that read ever placed a row, so nothing says whether the listing ran out or the server stopped |
 | any section listing answering every offset with the same rows, counted or not, where the read can tell those rows apart (every row of the page named, no identity on two of them) | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever. A page the read cannot tell apart is evidence of no repeat, so the read goes on instead, and the history route, whose rows can share an identity, reports this stop on no answer |
@@ -50,11 +50,11 @@ What changed in the answers you get:
 Steps:
 
 - A read resumed at a nonzero `page.Start` ends on `StopWindowUnconfirmed` unless its first answer
-  names that offset, and on `StopEndUnconfirmed` where that answer lists no row under no
-  `totalSize`. Plex is measured to carry the field and to echo a nonzero start as a header, while
-  the query form this library sends is measured only at start 0. So a resumed read against a server
-  reporting a base offset gets that stop with every row handed over. Read from offset 0, or treat
-  the stop as the weaker signal it is: the rows arrived, their window is unagreed.
+  names that offset in its envelope. Plex is measured to carry the field and to echo a nonzero start
+  sent as a header, while the query form this library sends is measured only at start 0. So a
+  resumed read against a server that reports a base offset gets that stop with every row handed
+  over. Read from offset 0, or treat the stop as the weaker signal it is: the rows arrived, the
+  window they came from is unagreed.
 - Match `*IncompleteReadError`, or `IsIncompleteRead`, wherever a walk's error is handled, and read
   the `Stop` field rather than the numbers to say which stop happened. `Total`, `Read` and `Limit`
   are plain `int64`s, so a log line or a metric label needs no nil check.
@@ -62,15 +62,20 @@ Steps:
   cases. A nil end still means that, and an error now means the walk did not finish. Code that
   counted rows itself to catch the early end can drop that check.
 - **A paged read against a server that advertises no `totalSize` at all now ends on
-  `StopEndUnconfirmed`**, where it used to end with a nil error. `WalkSectionItems`,
-  `SectionItems`, `WalkHistory` and `UpdatedSince` hand over every row such a server gave and
-  report that no count of the read placed them. That stop is the end of this dialect rather than a
-  failure: keep the rows and record what you built from them as unconfirmed.
+  `StopEndUnconfirmed`**, where it used to end with a nil error. `WalkSectionItems`, `SectionItems`
+  and `WalkHistory` hand over every row such a server gave and report that no count of the read
+  placed them. `UpdatedSince` reaches that stop on a first answer listing no row alone, every other
+  answer under no count ending it with a plain error that hands no row over. That stop is the end of
+  this dialect rather than a failure: keep the rows and record what you built from them as
+  unconfirmed.
 - **An answer listing no row counts as that end too, the read's first answer included.** An
   envelope carrying no `totalSize` beside no rows leaves the listing's emptiness unmeasured. So
   `{"MediaContainer":{"size":0}}` now reports `StopEndUnconfirmed` on all four reads instead of a
   complete walk of nothing. A consumer that published "empty" off a nil end would have published
   it for a library holding thousands; a rowless answer counting 0 still ends such a read complete.
+- A `totalSize` below 0 places no row, so it measures no emptiness either. A history walk's first
+  answer listing no row under one reports `StopEndUnconfirmed` rather than ending complete, and a
+  section listing read refuses that answer as the wire fault the table above lists.
 - Plex counts a paged read: every capture that sent `X-Plex-Container-Start` carries a `totalSize`
   beside its rows (`testdata/README.md`), and every listing read here pages. So the stop above
   guards an intermediary that strips the field, not an answer this Plex writes.
@@ -157,9 +162,7 @@ Steps:
   own envelope carried no `totalSize` at all. Its other end is the row cap, `StopRowLimit`.
 - A history walk resumed at a nonzero `page.Start`, which a caller polling on from the offset it
   stopped at sends, has a third end. That is `StopWindowUnconfirmed`, where its first answer lists
-  no row under a `totalSize` of its own without naming that offset. An answer carrying no
-  `totalSize` at all reports `StopEndUnconfirmed` instead, the count's absence being the stronger
-  gap. A server stuck at one window ends the walk at the row cap
+  no row without naming that offset. A server stuck at one window ends the walk at the row cap
   rather than on a repeated page, that route carrying no identity a repeat could be recognised by.
 - **Keep the rows a history read handed over**. A `WalkHistory` read the server stops delivering to
   ends on `*IncompleteReadError` with `Stop` `StopEndUnconfirmed`. That stop is the read's normal
@@ -171,10 +174,10 @@ Steps:
   reports, and a history walk now costs one request more than the rows need, the one answering none.
 - No answer of the history route is refused on its count either, so a server counting the window it
   answered rather than the whole history is read rather than reported as a wire fault.
-- What that leaves a caller: a history walk ends with no error only where its first answer listed
-  no row under a `totalSize` of its own. That is a history window counted and holding nothing, from
-  offset 0 or at an offset that answer named. `StopEndUnconfirmed` says the rows came over but the
-  end could not be confirmed.
+- What that leaves a caller: a history walk ends with no error only where its first answer listed no
+  row under a `totalSize` of its own counting zero rows or more. That is a history window counted
+  and holding nothing, from offset 0 or at an offset that answer named. `StopEndUnconfirmed` says
+  the rows came over but the end could not be confirmed.
 - Where a stronger end is needed, narrow `sinceUnix` until one answer covers the window, and
   reconcile the rows by `HistoryKey`. Both captures that would close it, the route's count under a
   filter and whether its rows carry a `historyKey`, are recorded as owed in `testdata/README.md`.
