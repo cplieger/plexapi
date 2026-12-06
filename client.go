@@ -593,7 +593,9 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 // may return any of these types carrying the bytes it refused, so answerSafe
 // checks each string it keeps. A *json.SyntaxError quotes one byte of the
 // answer, which cannot carry a credential, and *json.InvalidUnmarshalError
-// holds a reflect.Type and names the caller's own mistake.
+// renders only where its type is the value handed to the decoder, which is
+// the caller's own mistake it reports; a field type returning that type with
+// any other reflect.Type chose that type itself.
 func decodeFailure(method, route string, err error, target any) error {
 	switch e := err.(type) {
 	case *json.SyntaxError:
@@ -601,10 +603,11 @@ func decodeFailure(method, route string, err error, target any) error {
 	case *json.UnmarshalTypeError:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(e, target))
 	case *json.InvalidUnmarshalError:
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
-	default:
-		return &answerDecodeError{method: method, route: route, cause: err}
+		if e.Type == reflect.TypeOf(target) {
+			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
+		}
 	}
+	return &answerDecodeError{method: method, route: route, cause: err}
 }
 
 // answerDecodeError reports an answer a field's own unmarshaler refused. It
@@ -629,18 +632,26 @@ func (e *answerDecodeError) GoString() string { return e.Error() }
 
 func (e *answerDecodeError) Unwrap() error { return e.cause }
 
-// answerSafe returns ute carrying only the strings this package can establish
-// as its own, decoded into target. encoding/json puts a failed value's text in
-// Value and a map key in Field, and a field type returning this type builds
-// every one of its strings itself, so each is kept only where its provenance
-// holds: Value as a kind word encoding/json writes, Struct as the name of the
-// root type decoded into, Field through safeFieldPath, and Err as a strconv
-// sentinel.
+var _ httpclient.Transient = (*answerDecodeError)(nil)
+
+// IsTransient is false: the answer that was refused is the one the server
+// holds, so a retry decodes the same bytes. The method answers for the whole
+// error, so no cause's shape, a field type wrapping a reset or an EOF among
+// them, makes httpclient's predicate read a permanent failure as retryable.
+func (e *answerDecodeError) IsTransient() bool { return false }
+
+// answerSafe returns ute carrying only the strings and the type this package
+// can establish as its own, decoded into target. encoding/json puts a failed
+// value's text in Value and a map key in Field, and a field type returning
+// this type builds every one of its fields itself, so each is kept only where
+// its provenance holds: Value as a kind word encoding/json writes, Struct as
+// the name of the root type decoded into, Field through safeFieldPath, Type
+// through answerType, and Err as a strconv sentinel.
 func answerSafe(ute *json.UnmarshalTypeError, target any) error {
 	t := reflect.TypeOf(target)
 	safe := &json.UnmarshalTypeError{
 		Value:  jsonKindWord(ute.Value),
-		Type:   ute.Type,
+		Type:   answerType(t, ute.Type),
 		Offset: ute.Offset,
 		Struct: rootTypeName(t, ute.Struct),
 		Field:  safeFieldPath(t, ute.Field),
@@ -651,6 +662,50 @@ func answerSafe(ute *json.UnmarshalTypeError, target any) error {
 		safe.Err = strconv.ErrRange
 	}
 	return safe
+}
+
+// answerType returns want when it is identical to a type the target reaches,
+// and the type decoded into otherwise. reflect.Type is an interface, so a
+// field type can satisfy it with a String of the answer's own bytes, or build
+// a real type with reflect.StructOf out of an identifier taken from them, and
+// only identity with a declared type establishes that the name rendered is
+// not the answer's. The replacement is never nil, because UnmarshalTypeError's
+// own Error dereferences Type.
+func answerType(t, want reflect.Type) reflect.Type {
+	if want != nil && reaches(t, want, map[reflect.Type]bool{}) {
+		return want
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
+}
+
+// reaches reports whether want is t or a type the decoder walks into from t:
+// a pointer, slice or array element, a map key or element, or an exported
+// field, which are the types encoding/json can name in an error of its own.
+// seen bounds a type that holds itself.
+func reaches(t, want reflect.Type, seen map[reflect.Type]bool) bool {
+	if t == want {
+		return true
+	}
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		return reaches(t.Elem(), want, seen)
+	case reflect.Map:
+		return reaches(t.Key(), want, seen) || reaches(t.Elem(), want, seen)
+	case reflect.Struct:
+		for _, f := range reflect.VisibleFields(t) {
+			if f.IsExported() && reaches(f.Type, want, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // jsonKindWord returns the leading word of an UnmarshalTypeError's Value when
@@ -680,9 +735,10 @@ func rootTypeName(t reflect.Type, name string) string {
 
 // safeFieldPath walks field, the dotted path an UnmarshalTypeError names, down
 // t, the type decoded into, keeping a segment the type itself names (a struct
-// field's JSON name, an array index) and writing {key} for a map key. Once a
-// segment matches nothing the type names, the rest is written as {key} too.
-// Every caller decodes into a pointer, so no step of the walk sees a nil type.
+// field's JSON name) and writing {key} for a map key and {index} for a slice
+// or array index. Once a segment matches nothing the type names, the rest is
+// written as {key} too. Every caller decodes into a pointer, so no step of the
+// walk sees a nil type.
 func safeFieldPath(t reflect.Type, field string) string {
 	if field == "" {
 		return ""
@@ -703,7 +759,10 @@ func safeFieldPath(t reflect.Type, field string) string {
 }
 
 // fieldStep is one segment of safeFieldPath: the segment as it may render,
-// and the type it leads to, nil when t names no such segment.
+// and the type it leads to, nil when t names no such segment. An index is
+// written as a placeholder like a map key, because encoding/json's own
+// indexes are digits and so is a value a field type puts there, which no
+// test on the segment's own characters can tell apart.
 func fieldStep(t reflect.Type, seg string) (string, reflect.Type) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -714,9 +773,7 @@ func fieldStep(t reflect.Type, seg string) (string, reflect.Type) {
 	case t.Kind() == reflect.Map:
 		return "{key}", t.Elem()
 	case t.Kind() == reflect.Slice || t.Kind() == reflect.Array:
-		if strings.Trim(seg, "0123456789") == "" {
-			return seg, t.Elem()
-		}
+		return "{index}", t.Elem()
 	}
 	return seg, nil
 }

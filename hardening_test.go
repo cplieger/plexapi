@@ -27,8 +27,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+	"unicode"
+
+	"github.com/cplieger/go/httpclient"
 )
 
 // warnRecorder captures slog warnings for assertion: msgs holds each message
@@ -1041,6 +1045,97 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			}
 			return err
 		}},
+		{name: "JSON field type naming a type of its own", call: func(t *testing.T) error {
+			var out MC[struct {
+				Field overrideTypeField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+			}
+			if _, built := ute.Type.(answerNamedType); built {
+				t.Errorf("got Type %v, want one this package can establish as its own", ute.Type)
+			}
+			return err
+		}},
+		{name: "JSON field type building a type from the answer", call: func(t *testing.T) error {
+			var out MC[struct {
+				Field structOfTypeField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if err == nil {
+				t.Fatal("nil error for a hostile answer")
+			}
+			ident := goIdentifier(tok)
+			for _, r := range renderings(err) {
+				if strings.Contains(r, ident) {
+					t.Errorf("%q renders the identifier the answer built", r)
+				}
+			}
+			return err
+		}},
+		{name: "JSON field type leaving its type nil", call: func(t *testing.T) error {
+			var out MC[struct {
+				Field nilTypeField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+			}
+			if ute.Type == nil {
+				t.Error("the error a caller reaches holds a nil Type, which its own Error dereferences")
+			}
+			return err
+		}},
+		{name: "JSON field type returning the decoder's own target error", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field invalidTargetField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if _, ok := errors.AsType[*json.InvalidUnmarshalError](err); !ok {
+				t.Errorf("err = %v, want the field type's own error in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON slice element naming an index of its own", call: func(t *testing.T) error {
+			const digits = "40000000112233"
+			var out []digitFieldElem
+			c := client(t, rawServer(t, answer200("application/json", `["`+digits+`"]`)))
+			err := c.Get(t.Context(), "/x", &out)
+			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+			}
+			if ute.Field != "{index}" {
+				t.Errorf("got Field %q, want %q", ute.Field, "{index}")
+			}
+			for _, r := range renderings(err) {
+				if strings.Contains(r, digits) {
+					t.Errorf("%q renders the digits the answer sent", r)
+				}
+			}
+			return err
+		}},
+		{name: "JSON field type wrapping a connection reset", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field resetWrappingField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("err = %v, want the field type's wrapped reset in the chain", err)
+			}
+			if httpclient.IsTransient(err) {
+				t.Errorf("err = %v reports a value a field refused as worth another attempt", err)
+			}
+			return err
+		}},
 		{name: "JSON field type wrapping the body's EOF", causeUnbounded: true, call: func(t *testing.T) error {
 			var out struct {
 				Field eofQuotingField `json:"field"`
@@ -1154,6 +1249,131 @@ func (*embeddingField) UnmarshalJSON(b []byte) error {
 		return fmt.Errorf("decoding embedded payload %q: %w", payload, err)
 	}
 	return nil
+}
+
+// overrideTypeField is a caller-owned field type whose unmarshaler returns a
+// *json.UnmarshalTypeError whose Type is a reflect.Type of its own, built by
+// embedding one and overriding String with the bytes it refused: reflect.Type
+// is an interface, so a type name is no more this package's than any other
+// string in that error.
+type overrideTypeField struct{}
+
+func (*overrideTypeField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{
+		Value: jsonKindString,
+		Type:  answerNamedType{Type: reflect.TypeFor[overrideTypeField](), name: value},
+	}
+}
+
+// answerNamedType is a reflect.Type whose String is the answer's own bytes.
+type answerNamedType struct {
+	reflect.Type
+	name string
+}
+
+func (t answerNamedType) String() string { return t.name }
+
+// structOfTypeField is a caller-owned field type whose unmarshaler returns a
+// *json.UnmarshalTypeError whose Type is a genuine runtime type, built with
+// reflect.StructOf out of an identifier taken from the bytes it refused, so
+// no test of the value's authenticity tells it from a declared type.
+type structOfTypeField struct{}
+
+func (*structOfTypeField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{
+		Value: jsonKindString,
+		Type: reflect.StructOf([]reflect.StructField{{
+			Name: goIdentifier(value),
+			Type: reflect.TypeFor[string](),
+		}}),
+	}
+}
+
+// goIdentifier returns value as the exported Go identifier structOfTypeField
+// builds its type from: the letters and digits of the value after a leading
+// capital, which is every byte reflect.StructOf accepts in a field name.
+func goIdentifier(value string) string {
+	var b strings.Builder
+	b.WriteString("X")
+	for _, r := range value {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// nilTypeField is a caller-owned field type whose unmarshaler returns a
+// *json.UnmarshalTypeError with no Type at all, which encoding/json's own
+// Error dereferences, so keeping that nil would panic the caller who reads
+// the error this package hands back.
+type nilTypeField struct{}
+
+func (*nilTypeField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{Value: value, Field: value}
+}
+
+// digitFieldElem is a caller-owned element type whose unmarshaler puts the
+// digits it refused in Field, where encoding/json writes a slice index, so a
+// path keeping a segment because it is all digits renders a value the answer
+// chose.
+type digitFieldElem struct{}
+
+func (*digitFieldElem) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{Value: value, Type: reflect.TypeFor[digitFieldElem](), Field: value}
+}
+
+// invalidTargetField is a caller-owned field type whose unmarshaler returns
+// encoding/json's own *json.InvalidUnmarshalError, the type that reports the
+// caller handing the decoder a target it cannot write to, with a type of its
+// own in it: that error renders only where its type is the value this package
+// handed to Decode.
+type invalidTargetField struct{}
+
+func (*invalidTargetField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.InvalidUnmarshalError{Type: answerNamedType{Type: reflect.TypeFor[invalidTargetField](), name: value}}
+}
+
+// resetWrappingField is a caller-owned field type whose unmarshaler wraps a
+// connection reset, one of the causes httpclient.CauseOf reads as worth
+// another attempt, so a decode error that let the predicate reach its cause
+// would have a consumer re-send a request whose answer cannot change.
+type resetWrappingField struct{}
+
+func (*resetWrappingField) UnmarshalJSON(b []byte) error {
+	return fmt.Errorf("refusing %s: %w", b, syscall.ECONNRESET)
+}
+
+// renderings returns the strings a consumer logs for err: its message, the
+// %+v and %#v forms a structured logger reaches for, and the same three for
+// every cause in its chain, the sanitised error an errors.As lands on among
+// them.
+func renderings(err error) []string {
+	out := []string{err.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%#v", err)}
+	for _, e := range causeTree(err) {
+		out = append(out, e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e))
+	}
+	return out
 }
 
 // causeQuotes reports whether an error beneath err renders tok, which is the
