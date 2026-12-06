@@ -2,7 +2,6 @@ package plexapi
 
 import (
 	"context"
-	"fmt"
 	"iter"
 )
 
@@ -47,7 +46,7 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 			rows := resp.MediaContainer.Metadata
 			entries := make([]listedRow[HistoryEntry], len(rows))
 			for i, r := range rows {
-				entries[i] = listedRow[HistoryEntry]{row: r.entry(), id: historyRowID(r)}
+				entries[i] = listedRow[HistoryEntry]{row: r.entry()}
 			}
 			return listedPage[HistoryEntry]{
 				route: requestRoute(path.path),
@@ -61,22 +60,6 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wa
 // maxHistoryKeyBytes bounds HistoryEntry.HistoryKey. A longer key is
 // dropped rather than cut, because a cut key could collide with another.
 const maxHistoryKeyBytes = 512
-
-// historyRowID identifies one history row of the wire answer. It reads
-// historyKey as received and falls back to the view a row names, whether its
-// rows hold a historyKey being unmeasured (testdata/README.md). The fallback
-// is shared by two plays of one item by one account inside one viewedAt
-// second, so no end of this route is read from an identity (docs/walks.md)
-// until that capture settles which field names a row.
-func historyRowID(r historyRow) rowID {
-	if r.HistoryKey != "" {
-		return rowDigest(r.HistoryKey)
-	}
-	if r.RatingKey == "" {
-		return rowID{}
-	}
-	return rowDigest(fmt.Sprintf("%s/%d/%d", r.RatingKey, int64(r.ViewedAt), int64(r.AccountID)))
-}
 
 type historyRow struct {
 	RatingKey  string    `json:"ratingKey"`

@@ -1920,12 +1920,11 @@ func TestReadStopStringNamesEveryStop(t *testing.T) {
 	}
 }
 
-// Two plays of one item by one account inside one viewedAt second carry the
-// same identity, so a page whose own rows are covered by such a run is
-// evidence of nothing: the walk reads past it to the answer that lists no
-// row, rather than calling it a server stuck at one window and dropping the
-// rest. It claims no count there either, this route's totalSize judging none
-// of its ends.
+// The history route names no row, so a page of it is evidence of no repeat
+// whatever its rows hold: the walk reads past a run of rows no reader could
+// tell apart, to the answer that lists no row, rather than calling it a
+// server stuck at one window and dropping the rest. It claims no count
+// there either, this route's totalSize judging none of its ends.
 func TestHistoryWalkReadsPastRowsCollidingInOnePage(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
@@ -1946,40 +1945,6 @@ func TestHistoryWalkReadsPastRowsCollidingInOnePage(t *testing.T) {
 		t.Fatalf("WalkHistory = %d entries, errors %v, want all 5 rows", len(keys), errs)
 	}
 	wantHistoryEnd(t, errs, 5)
-}
-
-// A historyKey past the length HistoryEntry carries still identifies its row,
-// the bound being on what the walk hands the caller rather than on what names
-// a row, so such a page is read out instead of refused.
-func TestHistoryWalkIdentifiesAnOverLongHistoryKey(t *testing.T) {
-	long := func(n int) string {
-		return "/status/sessions/history/" + strings.Repeat("9", 513) + strconv.Itoa(n)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("X-Plex-Container-Start") != "0" {
-			fmt.Fprint(w, `{"MediaContainer":{"totalSize":2,"size":0,"Metadata":[]}}`)
-			return
-		}
-		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":2,"size":2,"Metadata":[{"historyKey":"%s","viewedAt":1700000000},{"historyKey":"%s","viewedAt":1700000001}]}}`, long(1), long(2))
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1))
-	var entries []HistoryEntry
-	var errs []error
-	for e, err := range c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil) {
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		entries = append(entries, e)
-	}
-	if len(entries) != 2 {
-		t.Fatalf("WalkHistory = %d entries, errors %v, want 2 rows", len(entries), errs)
-	}
-	wantHistoryEnd(t, errs, 2)
-	if entries[0].HistoryKey != "" || entries[1].HistoryKey != "" {
-		t.Errorf("HistoryKey = %q and %q, want both dropped at %d bytes", entries[0].HistoryKey, entries[1].HistoryKey, maxHistoryKeyBytes)
-	}
 }
 
 // A listing that reshuffles between two requests can hand one row over twice
@@ -2010,6 +1975,29 @@ func TestWalkReachingTheCountWithARowTwiceIsIncomplete(t *testing.T) {
 	}
 	if iw.Stop != StopUnidentified || iw.Total != 6 || iw.Read != 6 {
 		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 6", iw.Stop, iw.Total, iw.Read, StopUnidentified)
+	}
+}
+
+// A page repeating the one before it is evidence of a stuck server only where
+// the read can tell that page's own rows apart. A server answering every
+// window with two rows of one item repeats nothing it could prove, so the
+// read reports the row it saw twice instead of a repeat it cannot stand on.
+func TestWalkRepeatingAPageItCannotTellApartReportsUnidentified(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"MediaContainer":{"totalSize":4,"size":2,"Metadata":[{"ratingKey":"7"},{"ratingKey":"7"}]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv, WithMaxAttempts(1))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}, nil))
+	if got, want := strings.Join(keys, ","), "7,7,7,7"; got != want || len(errs) != 1 {
+		t.Fatalf("WalkSectionItems = %s, errors %v, want %s and one error", got, errs, want)
+	}
+	iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+	if !ok {
+		t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+	}
+	if iw.Stop != StopUnidentified || iw.Total != 4 || iw.Read != 4 {
+		t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 4 and 4", iw.Stop, iw.Total, iw.Read, StopUnidentified)
 	}
 }
 

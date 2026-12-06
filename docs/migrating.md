@@ -31,12 +31,12 @@ What changed in the answers you get:
 | a section page whose rows run from a nonzero `Page.Start` past its own `totalSize`, read through `SectionItemsPage` | a plain error naming the offset and the count, and none of its rows | the server ignored `X-Plex-Container-Start`, so its rows are not the window asked for; the walks refuse it on the same route |
 | a listing no answer of which carries a `totalSize` | no error: the rows, read page by page until an answer comes back with no row | nothing counts rows there, so the end has to be the server's own; an answer shorter than the window is a capped page, not the end, and it is read on from |
 | any section listing answering every offset with the same rows, counted or not, where the read can tell those rows apart (every row of the page named, no identity on two of them) | `*IncompleteReadError` with `Stop` `StopNoProgress` | the server is ignoring `X-Plex-Container-Start`, so paging cannot reach the rest of it; the read says so instead of asking for ever. A page the read cannot tell apart is evidence of no repeat, so the read goes on instead, and the history route, whose rows can share an identity, reports this stop on no answer |
-| any section listing, counted or not, handing one row over twice | `*IncompleteReadError` with `Stop` `StopUnidentified`, every row yielded first | a `ratingKey` names one item, so the same row in two windows is a listing that changed under the read and one row it holds was never handed over. The history route's rows share their fallback identity, so no such stop is read from them |
+| any section listing, counted or not, handing one row over twice | `*IncompleteReadError` with `Stop` `StopUnidentified`, every row yielded first | a `ratingKey` names one item, so the same row in two windows is a listing that changed under the read and one row it holds was never handed over. The history route's rows carry no identity the walk reads, so no such stop is read from them |
 | any listing whose answers advertise, or keep delivering, more rows than `WithMaxListRows` allows, with a further request still to go out | `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap | the read stops at the cap instead of reading an origin's count out, so an origin advertising millions of rows does not decide how much one read holds; the bound it holds is the cap plus one answer's rows, because a read still under the cap asks for the next window |
 | a listing one answer delivers whole, counting more rows than `WithMaxListRows` allows | no error: every row it advertised | the cap bounds what a read may go on accumulating, and an answer that reached its listing's count has nothing left to add, so what bounds it is the read cap its path carries |
 | an answer whose `totalSize` is below the rows it delivered, a negative one included | a plain error naming the wrong `totalSize`, and none of its rows | the server contradicted itself: a wire fault, not an incomplete read, and every listing read now gives that answer the same verdict, `SectionItemsPage` and `CountSectionItems` included |
 | a section listing page holding a row with no `ratingKey` | a plain error naming the offset of that row, and none of that page's rows | such a row names no library item, so the answer is a wire fault rather than a window of the listing |
-| a history row carrying neither a `historyKey` nor a `ratingKey` | the page's rows, and the walk reads on | the row identifies nothing, so no page it sits in is evidence of a repeat; that route reports its ends on progress and the row cap instead |
+| any history answer, whatever its rows carry | the page's rows, and the walk reads on | that route's rows carry no identity the walk reads, so no page of it is evidence of a repeat; it reports its ends on `StopEndUnconfirmed` and the row cap instead |
 | an answer carrying rows under no `totalSize`, read through `SectionItemsPage` or `CountSectionItems` | the same `StopNoTotal` error with `Read` 0 | a page that cannot be placed in a listing is not a page of it, and it is not a count of 0 |
 | an envelope carrying no `totalSize` at all, read through `SectionItemsPage` | the same `StopNoTotal` error with `Read` 0, where a page and a total of 0 came back before | the count is half of what that call hands back, so an answer carrying none places no row and counts none |
 | an answer listing no row on the history route, after an earlier answer of the same walk delivered rows | `*IncompleteReadError` with `Stop` `StopEndUnconfirmed`, `Total` 0 and `Read` the rows yielded | the walk asked for more rows and the server handed over none, which a finished listing and a server that stopped do alike on a route whose count cannot be weighed; a first answer listing no row is still a walk of nothing |
@@ -141,14 +141,13 @@ Steps:
   one answer covers the window, and reconcile the rows by `HistoryKey`. Both captures that would close it, the
   route's count under a filter and whether its rows carry a `historyKey`, are recorded as owed in
   `testdata/README.md`.
-- `WalkHistory` recognises a repeated page by each row's `historyKey`, and by the view a row names
-  (`ratingKey`, `viewedAt` and `accountID` together) where the route sends none: whether its rows
-  carry a `historyKey` is unmeasured, and the captured server's history rows carry no `ratingKey`
-  at all, which leaves such a row with no identity to compare.
-- Two plays of one item by one account inside one second share that fallback, so a page holding both
-  is one the walk cannot tell apart: it reads on rather than being cut short by a repeat that never
-  happened. A row carrying neither identity is handed over the same way, and a `historyKey` past the
-  512 bytes `HistoryEntry.HistoryKey` carries still identifies its row.
+- `WalkHistory` reads no row identity at all, no capture having settled which field names a row
+  there: whether its rows carry a `historyKey` is unmeasured, the captured server's history rows
+  carry no `ratingKey` at all, and the view a row names (`ratingKey`, `viewedAt` and `accountID`
+  together) is shared by two plays of one item by one account inside one second.
+- So no page of that route is evidence of a repeat, and the walk reads on rather than being cut
+  short by one that never happened. A `historyKey` past the 512 bytes `HistoryEntry.HistoryKey`
+  carries is dropped rather than cut, that bound being on what the field hands you.
 - `UpdatedSince` reports one stop, `StopRowLimit` at the row cap, and ends every other read short
   of the listing with a plain error; what else changed for it is the
   `includeGuids=1` above and one error arm. It is still the one listing read that refuses a server

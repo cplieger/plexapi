@@ -11,10 +11,11 @@ import (
 	"slices"
 )
 
-// rowID identifies one row of a walk. It is a digest, so a row is identified
-// by fields of any length at a fixed cost and a field this package declines
-// to hand the caller still names its row. The zero value is a row the answer
-// left unnamed, which no comparison and no count can stand on.
+// rowID identifies one row of a walk, as a digest, so a row costs the same to
+// identify whatever the length of the field naming it. The zero value is a row
+// no identity was built for: on a route whose rows name themselves that is an
+// answer checkAnswer refuses, and on one whose rows do not it is every row of
+// every page, read by nothing.
 type rowID [sha256.Size]byte
 
 // rowDigest is the identity of a row named by s, and the zero rowID for a row
@@ -26,10 +27,10 @@ func rowDigest(s string) rowID {
 	return sha256.Sum256([]byte(s))
 }
 
-// listedRow is one row of an answered page beside the identity that names
-// it, so a page's rows and its identities cannot fall out of step and the two
+// listedRow is one row of an answered page beside the identity that names it,
+// so a page's rows and its identities cannot fall out of step and the two
 // counts a page is judged by are one. The fetch pairs them, being the only
-// side that sees the wire row the library trims.
+// side that knows whether its route names a row at all.
 type listedRow[T any] struct {
 	row T
 	id  rowID
@@ -56,7 +57,9 @@ type listedPage[T any] struct {
 }
 
 // identities names a page's rows in the page's own order, which is what the
-// pager compares and folds: it keeps no row of a page it has handed over.
+// pager compares and folds on a route whose rows name themselves: it keeps no
+// row of a page it has handed over. On any other route every name is the zero
+// rowID and no end is read from one.
 func identities[T any](rows []listedRow[T]) []rowID {
 	ids := make([]rowID, len(rows))
 	for i := range rows {
@@ -147,18 +150,15 @@ func (w listWalk[T]) countedRows(env envelope) *int64 {
 }
 
 // distinct reports whether a page can stand as evidence that the server
-// answered one window twice: it holds a row, every row of it is named, and no
-// identity appears on two of its rows. A page whose rows the walk cannot tell
-// apart is evidence of nothing.
+// answered one window twice: it holds a row and no identity appears on two of
+// its rows. A page whose rows the walk cannot tell apart is evidence of
+// nothing.
 func distinct(ids []rowID) bool {
 	if len(ids) == 0 {
 		return false
 	}
 	seen := make(map[rowID]struct{}, len(ids))
 	for _, id := range ids {
-		if id == (rowID{}) {
-			return false
-		}
 		if _, dup := seen[id]; dup {
 			return false
 		}
@@ -316,8 +316,8 @@ func (p *pager) advance(total *int64, ids []rowID) (bool, error) {
 	}
 	// A whole page repeated is a server stuck at one window, which is its own
 	// stop whatever its envelope counted. Only a route whose rows name
-	// themselves can tell one window from the next: two history rows can
-	// carry one identity, so a page of them repeats nothing (docs/walks.md).
+	// themselves can tell one window from the next: elsewhere a page carries
+	// no identity at all, so no page of it repeats another (docs/walks.md).
 	if p.idsNameRows && distinct(ids) && slices.Equal(ids, p.prevIDs) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
@@ -336,8 +336,7 @@ func (p *pager) advance(total *int64, ids []rowID) (bool, error) {
 // already handed over, in the page itself or on an earlier one, which a
 // listing holding still cannot do. It reads seen before fold absorbs the
 // page, and only a route whose identities name one row apiece can stand on
-// it: the history route's fallback identity is shared by two plays of one
-// item inside a second.
+// it: elsewhere a page's rows carry no identity at all.
 func (p *pager) handedOverTwice(ids []rowID) bool {
 	page := make(map[rowID]struct{}, len(ids))
 	for _, id := range ids {

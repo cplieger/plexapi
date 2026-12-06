@@ -147,7 +147,7 @@ A walk is the strongest absence evidence the API offers, and it is still not pro
 
 What a walk does tell you is whether it read the window it asked for out: an end with no error handed over every row at or past its `page.Start` that its answers advertised, each exactly once, as far as the listing's rows did not change under the read. Any error, `*IncompleteReadError` included, ends it incomplete. `WalkHistory` weighs no count and so claims less: from offset 0 it ends with no error only where its first answer listed no row.
 
-A section read that reached the advertised count while one row came twice ends on `StopUnidentified`, and one resumed at a nonzero offset whose first answer did not name that offset ends on `StopWindowUnconfirmed`. The history route has neither a measured row identity nor a measured count under its filter, so that walk reports its ends on `StopEndUnconfirmed`, progress and the row cap, with `Total` 0 whatever its answers advertised ([Walking a large listing](walks.md#did-the-walk-read-everything)).
+A section read that reached the advertised count while one row came twice ends on `StopUnidentified`, and one resumed at a nonzero offset whose first answer did not name that offset ends on `StopWindowUnconfirmed`. The history route has neither a measured row identity nor a measured count under its filter, so that walk reports its ends on `StopEndUnconfirmed` and the row cap, with `Total` 0 whatever its answers advertised ([Walking a large listing](walks.md#did-the-walk-read-everything)).
 
 Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before, as a fault to investigate rather than as items that went away.
 
