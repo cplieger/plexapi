@@ -118,7 +118,7 @@ Redirect refusal and TLS verification belong to the built-in transport. A client
 - Any other end is an error: `*IncompleteReadError`, whose `Stop` field names which of seven stops happened, or a plain error for an answer, request or wait that broke a rule `docs/walks.md` lists.
 - The seven stops are:
   - `StopNoTotal`, rows under no `totalSize`;
-  - `StopBelowTotal`, no row below a count the read had seen;
+  - `StopBelowTotal`, no row below a count the read had weighed;
   - `StopRowLimit`, more rows than `WithMaxListRows` lets a read accumulate;
   - `StopNoProgress`, every offset answered with the same rows, on a route whose rows name themselves;
   - `StopUnidentified`, a row handed over twice on a route whose rows name themselves;

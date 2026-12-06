@@ -402,7 +402,7 @@ func (p *pager) fold(ids []rowID) {
 // the server capping the window and not its end. A row handed over twice
 // (twice) ends it as it ends a counted read, the evidence being the same.
 func (p *pager) advanceUncounted(n int, twice bool) (bool, error) {
-	// An answer carrying no count whose rows reach a count the read was given
+	// An answer carrying no count whose rows reach a count this read weighed
 	// is the counted end it is, complete weighing the identities it handed
 	// over: nothing is left for the missing count to place.
 	if p.lastTotal > 0 && int64(p.next.Start+n) >= p.lastTotal {
@@ -432,7 +432,7 @@ func (p *pager) advanceUncounted(n int, twice bool) (bool, error) {
 
 // advanceCounted ends the walk after an answer whose count this read weighs,
 // which advance has folded into lastTotal, against the highest count the walk
-// has seen and the growth bound the first counted answer set over the read's
+// has weighed and the growth bound the first counted answer set over the read's
 // own window, the advertised count less start. A route whose count is not
 // weighed never reaches it. An answer that reached that count has nothing
 // left to accumulate, so the row cap does not judge it; capped holds every
