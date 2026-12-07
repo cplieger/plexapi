@@ -3,7 +3,7 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
-## v3.1.0-dev.3 to v3.1.0-dev.4
+## v3.1.0-dev.4 to v3.1.0-dev.5
 
 A walk used to be able to end early and silently: a page of zero rows ended it with a nil error even
 when that same answer's `totalSize` said the listing held more. This release makes a walk report
@@ -236,6 +236,8 @@ Steps:
   - whether an answer naming no `offset` can be told from one that honoured the start it was asked
     for. That waits on the `offset` the query form of a nonzero start answers with, the form this
     library sends.
+
+## v3.1.0-dev.3 to v3.1.0-dev.4
 
 `*StatusError` no longer carries the server's status line. A server or a proxy writes the reason phrase in that line, so it could hold a credential and carry it into every log that printed the error.
 
