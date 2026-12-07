@@ -23,6 +23,24 @@ import (
 	"github.com/cplieger/go/xmlx"
 )
 
+// pastTheEnd is what the measured server answers a paged request whose start
+// sits past the rows its route holds: the start echoed, no row, and the count
+// of the listing (testdata/README.md, "A nonzero start's offset echo"). body
+// is the window the same server answered at start 0.
+func pastTheEnd(t *testing.T, body, start string) []byte {
+	t.Helper()
+	var env struct {
+		MediaContainer struct {
+			Metadata []json.RawMessage `json:"Metadata"`
+		} `json:"MediaContainer"`
+	}
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		t.Errorf("fixture body: %v", err)
+	}
+	return []byte(fmt.Sprintf(`{"MediaContainer":{"offset":%s,"size":0,"totalSize":%d,"Metadata":[]}}`,
+		start, len(env.MediaContainer.Metadata)))
+}
+
 // fixtureServer serves canned JSON per path prefix and records requests. It
 // sets X-Plex-Protocol on every answer, the 404 included, because the rule
 // that reads it must be exercised against an answer a Plex server wrote.
@@ -42,6 +60,10 @@ func fixtureServer(t *testing.T, routes map[string]string) (*httptest.Server, *[
 		}
 		if best == "" {
 			http.NotFound(w, r)
+			return
+		}
+		if start := r.URL.Query().Get("X-Plex-Container-Start"); start != "" && start != "0" {
+			_, _ = w.Write(pastTheEnd(t, routes[best], start))
 			return
 		}
 		_, _ = w.Write([]byte(routes[best]))
@@ -78,12 +100,43 @@ func TestSectionItems(t *testing.T) {
 	if len(got) != 1 || got[0].RatingKey != "100" || len(got[0].GUIDs) != 2 {
 		t.Errorf("SectionItems = %+v", got)
 	}
-	if (*seen)[0] != "GET /library/sections/2/all" {
+	if (*seen)[0] != "GET /library/sections/2/all?X-Plex-Container-Size=1000&X-Plex-Container-Start=0&includeGuids=1" {
 		t.Errorf("request = %q", (*seen)[0])
 	}
 	// Invalid section key must be rejected before any request.
 	if _, err := newTestClient(t, srv).SectionItems(t.Context(), "2; DROP"); err == nil {
 		t.Error("non-numeric section key accepted")
+	}
+
+	t.Run("the recorded row's external GUIDs decode", func(t *testing.T) {
+		items, err := newTestClient(t, recordedServer(t, "movie-two-sidecars.json")).SectionItems(t.Context(), "2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 {
+			t.Fatalf("items = %d, want the one recorded row", len(items))
+		}
+		var ids []string
+		for _, g := range items[0].GUIDs {
+			ids = append(ids, g.ID)
+		}
+		if want := []string{"imdb://tt0062622", "tmdb://62", "tvdb://242"}; !slices.Equal(ids, want) {
+			t.Errorf("GUIDs = %q, want %q", ids, want)
+		}
+	})
+}
+
+// No capture covers includeGuids=1 on a section page, since the recorded
+// listings predate the query, so the request is pinned against a fake server
+// and the row shape it asks for against the by-key recording above.
+func TestSectionItemsPageAsksForGuids(t *testing.T) {
+	c, ps := newPageServer(t, listing(6))
+	if _, _, err := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Start: 4, Size: 2}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"X-Plex-Container-Size=2&X-Plex-Container-Start=4&includeGuids=1&type=4"}
+	if got := ps.recorded(); !slices.Equal(got, want) {
+		t.Errorf("RawQuery = %q, want %q", got, want)
 	}
 }
 
@@ -414,6 +467,77 @@ func TestShowForEpisodeGUID(t *testing.T) {
 	})
 }
 
+// An answer listing rows under no totalSize places them in no listing, so the
+// page read refuses it instead of reporting a total of 0.
+func TestSectionItemsPageMissingTotal(t *testing.T) {
+	srv, _ := fixtureServer(t, map[string]string{
+		"/library/sections/2/all": `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7","title":"Movie"}]}}`,
+	})
+	items, total, err := newTestClient(t, srv).SectionItemsPage(t.Context(), "2", 0, Page{Size: 1})
+	iw, ok := errors.AsType[*IncompleteReadError](err)
+	if !ok {
+		t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
+	}
+	if iw.Stop != StopNoTotal || iw.Total != 0 {
+		t.Errorf("Stop, Total = %v, %d, want %v and 0: the answer advertised none", iw.Stop, iw.Total, StopNoTotal)
+	}
+	if len(items) != 0 || total != 0 {
+		t.Errorf("SectionItemsPage = %d items, total %d with an error, want no row and 0", len(items), total)
+	}
+}
+
+// A count below the rows the answer listed, which every negative count is,
+// contradicts the envelope's own numbers: the one-shot reads refuse it as the
+// walks refuse it, rather than handing back a count no answer supports.
+func TestOneShotReadsRefuseACountBelowTheirRows(t *testing.T) {
+	const negative = `{"MediaContainer":{"totalSize":-1}}`
+
+	t.Run("a page under a negative count", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{"/library/sections/2/all": negative})
+		items, total, err := newTestClient(t, srv).SectionItemsPage(t.Context(), "2", 0, Page{Size: 1})
+		if err == nil || !strings.Contains(err.Error(), "server sent 0 rows of a listing of -1 (totalSize wrong)") {
+			t.Fatalf("err = %v, want the wire fault naming 0 rows of -1", err)
+		}
+		if len(items) != 0 || total != 0 {
+			t.Errorf("SectionItemsPage = %d items, total %d with an error, want no row and 0", len(items), total)
+		}
+	})
+	t.Run("a page counting fewer rows than it listed", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{
+			"/library/sections/2/all": `{"MediaContainer":{"totalSize":1,"size":2,"Metadata":[{"ratingKey":"7"},{"ratingKey":"8"}]}}`,
+		})
+		items, total, err := newTestClient(t, srv).SectionItemsPage(t.Context(), "2", 0, Page{Size: 2})
+		if err == nil || !strings.Contains(err.Error(), "server sent 2 rows of a listing of 1 (totalSize wrong)") {
+			t.Fatalf("err = %v, want the wire fault naming 2 rows of 1", err)
+		}
+		if len(items) != 0 || total != 0 {
+			t.Errorf("SectionItemsPage = %d items, total %d with an error, want no row and 0", len(items), total)
+		}
+	})
+	t.Run("a count under a negative count", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{"/library/sections/4/all": negative})
+		got, err := newTestClient(t, srv).CountSectionItems(t.Context(), "4", 4)
+		if err == nil || !strings.Contains(err.Error(), "server sent 0 rows of a listing of -1 (totalSize wrong)") {
+			t.Fatalf("err = %v, want the wire fault naming 0 rows of -1", err)
+		}
+		if got != 0 {
+			t.Errorf("count = %d with an error, want 0", got)
+		}
+	})
+	t.Run("a count below the row it listed", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{
+			"/library/sections/4/all": `{"MediaContainer":{"totalSize":0,"size":1,"Metadata":[{"ratingKey":"7"}]}}`,
+		})
+		got, err := newTestClient(t, srv).CountSectionItems(t.Context(), "4", 4)
+		if err == nil || !strings.Contains(err.Error(), "server sent 1 rows of a listing of 0 (totalSize wrong)") {
+			t.Fatalf("err = %v, want the wire fault naming 1 row of 0", err)
+		}
+		if got != 0 {
+			t.Errorf("count = %d with an error, want 0", got)
+		}
+	})
+}
+
 func TestCountSectionItems(t *testing.T) {
 	srv, seen := fixtureServer(t, map[string]string{
 		"/library/sections/2/all": `{"MediaContainer":{"totalSize":4360}}`,
@@ -445,6 +569,18 @@ func TestCountSectionItems(t *testing.T) {
 		}
 		if strings.Contains((*seen2)[0], "type=") {
 			t.Errorf("unfiltered request %q must not carry a type param", (*seen2)[0])
+		}
+	})
+	t.Run("a row under no totalSize counts nothing", func(t *testing.T) {
+		srv3, _ := fixtureServer(t, map[string]string{
+			"/library/sections/4/all": `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7"}]}}`,
+		})
+		got, err := newTestClient(t, srv3).CountSectionItems(t.Context(), "4", 4)
+		if !IsIncompleteRead(err) {
+			t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
+		}
+		if got != 0 {
+			t.Errorf("count = %d with an error, want 0", got)
 		}
 	})
 	t.Run("invalid section key rejected before any request", func(t *testing.T) {
@@ -1082,7 +1218,7 @@ func (s *updatedServer) recorded() []string {
 	return slices.Clone(s.queries)
 }
 
-func newUpdatedServer(t *testing.T, s *updatedServer) *Client {
+func newUpdatedServer(t *testing.T, s *updatedServer, opts ...Option) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -1118,7 +1254,7 @@ func newUpdatedServer(t *testing.T, s *updatedServer) *Client {
 		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, len(kept), len(page), updatedRowsJSON(page))
 	}))
 	t.Cleanup(srv.Close)
-	return newTestClient(t, srv, WithMaxAttempts(1))
+	return newTestClient(t, srv, append([]Option{WithMaxAttempts(1)}, opts...)...)
 }
 
 func updatedRowsJSON(rows []updatedRow) string {
@@ -1180,9 +1316,9 @@ func TestUpdatedSincePages(t *testing.T) {
 			t.Errorf("keys = %s, want %s", got, want)
 		}
 		wantQueries := []string{
-			"type=4&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-			"type=4&sort=updatedAt:asc&updatedAt>=1002&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
-			"type=4&sort=updatedAt:asc&updatedAt>=1005&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+			"type=4&sort=updatedAt:asc&updatedAt>=1002&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
+			"type=4&sort=updatedAt:asc&updatedAt>=1005&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=4",
 		}
 		if got := s.recorded(); !slices.Equal(got, wantQueries) {
 			t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1305,9 +1441,9 @@ func TestUpdatedSinceTiesSpanPages(t *testing.T) {
 		t.Errorf("keys %s, errors %v, want %s and none", got, errs, want)
 	}
 	wantQueries := []string{
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
-		"type=1&sort=updatedAt:asc&updatedAt>=1000&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=3",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=6",
+		"type=1&sort=updatedAt:asc&updatedAt>=1000&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=9",
 	}
 	if got := s.recorded(); !slices.Equal(got, wantQueries) {
 		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1452,10 +1588,15 @@ func TestUpdatedSinceYieldsAtMostSizePerRequest(t *testing.T) {
 }
 
 // Each answer the walk cannot trust ends it with one error before any of
-// that answer's rows is yielded.
+// that answer's rows is yielded. Every message naming a server-chosen
+// ratingKey renders it quoted, so a key carrying a newline cannot write a
+// log line of the consumer's.
 func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 	page := func(total int, rows ...updatedRow) string {
 		return fmt.Sprintf(`{"MediaContainer":{"totalSize":%d,"Metadata":[%s]}}`, total, updatedRowsJSON(rows))
+	}
+	countless := func(rows ...updatedRow) string {
+		return fmt.Sprintf(`{"MediaContainer":{"Metadata":[%s]}}`, updatedRowsJSON(rows))
 	}
 	r := func(key string, at int64) updatedRow { return updatedRow{key: key, updated: at} }
 	// answerKey is a rating key the server chose, which no message renders:
@@ -1479,6 +1620,12 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 			name:    "empty later page below totalSize",
 			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), page(4)},
 			want:    "empty page", keys: "a,b,c",
+		},
+		{name: "rows under no totalSize", answers: []string{countless(r("a", 1000))}, want: "under no totalSize"},
+		{
+			name:    "no row and no totalSize after an answer that counted rows",
+			answers: []string{page(6, r("a", 1000), r("b", 1001), r("c", 1002)), countless()},
+			want:    "under no totalSize", keys: "a,b,c",
 		},
 		{
 			name:    "no row past the rows already read",
@@ -1514,6 +1661,32 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 
 // A listing Plex keeps updating ahead of the walk ends it with an error
 // once it has read the first totalSize plus size rows.
+// A size this walk cannot ask for is refused before any request, and the
+// error names the call it refused, as every stop of this walk does: it is the
+// one error here that no answer produced.
+func TestUpdatedSinceRefusesASizeAndNamesTheCall(t *testing.T) {
+	srv, seen := fixtureServer(t, map[string]string{
+		"/library/sections/2/all": `{"MediaContainer":{"size":0,"totalSize":0,"Metadata":[]}}`,
+	})
+	var errs []error
+	for _, err := range newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1700000000, 0, nil) {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) != 1 {
+		t.Fatalf("errors = %v, want one", errs)
+	}
+	for _, want := range []string{"plexapi: invalid page size 0", "/library/sections/2/all"} {
+		if !strings.Contains(errs[0].Error(), want) {
+			t.Errorf("error = %v, want it to name %q", errs[0], want)
+		}
+	}
+	if n := len(*seen); n != 0 {
+		t.Errorf("requests = %d, want none", n)
+	}
+}
+
 func TestUpdatedSinceGrowthBound(t *testing.T) {
 	next := int64(2000)
 	s := &updatedServer{rows: distinctRows(6), change: func(n int, rows []updatedRow) []updatedRow {
@@ -1533,4 +1706,130 @@ func TestUpdatedSinceGrowthBound(t *testing.T) {
 	if n := len(s.recorded()); n != 3 {
 		t.Errorf("requests = %d, want 3", n)
 	}
+}
+
+// The caller's row cap binds the incremental read as it binds the paged ones:
+// no count the answering server chose decides how many rows one read holds.
+func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
+	t.Run("a count above the cap", func(t *testing.T) {
+		s := &updatedServer{rows: distinctRows(8)}
+		c := newUpdatedServer(t, s, WithMaxListRows(4))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		if got, want := strings.Join(keys, ","), "0,1,2"; got != want || len(errs) != 1 {
+			t.Fatalf("UpdatedSince = %s, errors %v, want %s and one error", got, errs, want)
+		}
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if iw.Stop != StopRowLimit || iw.Total != 8 || iw.Read != 3 || iw.Limit != 4 {
+			t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 8, 3 and 4",
+				iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
+		}
+		if got, want := iw.Path, "/library/sections/2/all"; got != want {
+			t.Errorf("Path = %q, want %q", got, want)
+		}
+		if n := len(s.recorded()); n != 1 {
+			t.Errorf("requests = %d, want 1 (the rows past the cap are never asked for)", n)
+		}
+	})
+
+	t.Run("rows read past the cap under a count inside it", func(t *testing.T) {
+		s := &updatedServer{rows: distinctRows(5), change: func(n int, rows []updatedRow) []updatedRow {
+			if n == 1 {
+				return append(rows, updatedRow{key: "a", updated: 1005}, updatedRow{key: "b", updated: 1006})
+			}
+			return rows
+		}}
+		c := newUpdatedServer(t, s, WithMaxListRows(5))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		if got, want := strings.Join(keys, ","), "0,1,2,3,4,a"; got != want || len(errs) != 1 {
+			t.Fatalf("UpdatedSince = %s, errors %v, want %s and one error", got, errs, want)
+		}
+		iw, ok := errors.AsType[*IncompleteReadError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
+		}
+		if iw.Stop != StopRowLimit || iw.Total != 5 || iw.Read != 6 || iw.Limit != 5 {
+			t.Errorf("Stop, Total, Read, Limit = %v, %d, %d, %d, want %v, 5, 6 and 5",
+				iw.Stop, iw.Total, iw.Read, iw.Limit, StopRowLimit)
+		}
+	})
+}
+
+// The rows already read at the bound ride in every further request of an
+// UpdatedSince walk, so an answer over the list body cap there has two
+// remedies and the walk names both: a smaller size, which still moves the
+// bound where size is the larger term, and a larger cap where those rows
+// alone outgrow it.
+func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
+	wide := strings.Repeat("7", 300)
+	wedged := func(rows int, at int64) string {
+		return fmt.Sprintf("plexapi: the %d rows updated at %d already read ride in every further request of "+
+			"this walk, so no size shrinks its window below them: ask for a smaller size, or raise "+
+			"WithMaxListBodyBytes where those rows alone outgrow it: ", rows, at)
+	}
+
+	t.Run("a bound the rows already read cannot move", func(t *testing.T) {
+		s := &updatedServer{rows: tiedRows(1000, wide+"1", wide+"2", wide+"3")}
+		c := newUpdatedServer(t, s, WithMaxListBodyBytes(420))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		if len(keys) != 1 || len(errs) != 1 {
+			t.Fatalf("UpdatedSince = %d keys, errors %v, want 1 key and one error", len(keys), errs)
+		}
+		if got := errs[0].Error(); !strings.HasPrefix(got, wedged(1, 1000)) {
+			t.Errorf("error = %q, want it to begin %q", got, wedged(1, 1000))
+		}
+		tle, ok := errors.AsType[*ResponseTooLargeError](errs[0])
+		if !ok {
+			t.Fatalf("error = %v (%T), want the read cap's own error wrapped", errs[0], errs[0])
+		}
+		if tle.Limit != 420 {
+			t.Errorf("Limit = %d, want 420", tle.Limit)
+		}
+	})
+
+	t.Run("a first answer over the cap is the cap's own error", func(t *testing.T) {
+		s := &updatedServer{rows: tiedRows(1000, wide+wide)}
+		c := newUpdatedServer(t, s, WithMaxListBodyBytes(420))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		if len(keys) != 0 || len(errs) != 1 {
+			t.Fatalf("UpdatedSince = %d keys, errors %v, want no key and one error", len(keys), errs)
+		}
+		if _, ok := errors.AsType[*ResponseTooLargeError](errs[0]); !ok {
+			t.Fatalf("error = %v (%T), want *ResponseTooLargeError", errs[0], errs[0])
+		}
+		if got := errs[0].Error(); strings.Contains(got, "already read ride in every further request") {
+			t.Errorf("error = %q, want the cap's plain error: no row of this second has been read, so a smaller size does help", got)
+		}
+	})
+
+	// A bound holding one row under a size of three asks for four rows, so
+	// size is the larger term and the rows it pulls in past the bound are
+	// what overruns the cap. The same server read at size one walks out.
+	t.Run("a size above the rows read is a window the caller can shrink", func(t *testing.T) {
+		staircase := func() []updatedRow {
+			return []updatedRow{
+				{key: "a", updated: 1000},
+				{key: "b", updated: 1000},
+				{key: wide + "c", updated: 1001},
+				{key: wide + "d", updated: 1002},
+				{key: wide + "e", updated: 1003},
+			}
+		}
+		c := newUpdatedServer(t, &updatedServer{rows: staircase()}, WithMaxListBodyBytes(800))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		if len(keys) != 3 || len(errs) != 1 {
+			t.Fatalf("UpdatedSince(size 3) = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
+		}
+		if got := errs[0].Error(); !strings.HasPrefix(got, wedged(1, 1001)) {
+			t.Errorf("error = %q, want it to begin %q", got, wedged(1, 1001))
+		}
+
+		small := newUpdatedServer(t, &updatedServer{rows: staircase()}, WithMaxListBodyBytes(800))
+		keys, errs = collectItems(small.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		if len(keys) != 5 || len(errs) != 0 {
+			t.Errorf("UpdatedSince(size 1) = %d keys, errors %v, want all 5 keys and no error: a smaller size moved the bound", len(keys), errs)
+		}
+	})
 }

@@ -74,7 +74,9 @@ func SessionsPath() Path { return Path{path: "/status/sessions", kind: callRoute
 func SectionsPath() Path { return Path{path: "/library/sections", kind: callRoute} }
 
 // HistoryPath returns the watch-history endpoint path filtered server-side
-// to entries viewed at or after sinceUnix, newest first. It is
+// to entries viewed at or after sinceUnix, newest first. One sort key, because
+// this route answers 400 to a comma-bearing sort, measured, so history cannot
+// order or page inside a tied viewedAt second (testdata/README.md). It is
 // deliberately a general-cap Path, not a ListPath: an over-cap error here
 // is the tripwire for the malformed-operator failure mode (Plex answering
 // with the FULL unfiltered history).
@@ -91,19 +93,27 @@ func SectionItemsPath(section RatingKey) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
 	}
-	return ListPath{path: "/library/sections/" + section.String() + "/all", kind: callByObject}, nil
+	return sectionItemsPath(section), nil
+}
+
+func sectionItemsPath(section RatingKey) ListPath {
+	return ListPath{path: "/library/sections/" + section.String() + "/all", kind: callByObject}
 }
 
 // RecentlyAddedPath returns a section's listing path filtered server-side
-// to items of metadataType added at or after sinceUnix, newest first. A
-// recently-added window is a section listing (ListPath): a generous window
-// on a large section outgrows the general cap.
+// to items of metadataType added at or after sinceUnix, newest first, asking
+// for each row's external GUIDs. A recently-added window is a section listing
+// (ListPath): a generous window on a large section outgrows the general cap.
+// One sort key, the one the capture was taken with: nothing measures whether
+// this route takes a second or whether its offsets compose, and it answers 500
+// to a sort field it does not know, so [Client.RecentlyAdded] reads one answer
+// rather than paging an unmeasured order (testdata/README.md).
 func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err
 	}
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc&addedAt>=%d",
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=addedAt:desc&addedAt>=%d&includeGuids=1",
 			section.String(), metadataType, sinceUnix),
 		kind: callByObject,
 	}, nil
@@ -111,7 +121,8 @@ func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (Li
 
 // UpdatedSincePath returns a section's listing path filtered server-side to
 // items of metadataType (MetadataTypeMovie or MetadataTypeEpisode) whose
-// updatedAt is at or after sinceUnix, oldest update first. It refuses an
+// updatedAt is at or after sinceUnix, oldest update first, asking for each
+// row's external GUIDs as every section listing read does. It refuses an
 // invalid section key, any other metadata type and a negative bound.
 func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
@@ -128,7 +139,7 @@ func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (Lis
 
 func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
 	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d",
+		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d&includeGuids=1",
 			section.String(), metadataType, sinceUnix),
 		kind: callByObject,
 	}
@@ -191,29 +202,39 @@ func (p Page) validate() error {
 
 // SectionItemsPagePath returns one page of a section listing; metadataType
 // > 0 adds a ?type= filter (0 is unfiltered). It validates the section key
-// and the page.
+// and the page. It asks for each row's external GUIDs, which a section
+// listing otherwise omits. It sends no sort, so the order is the server's
+// default: nothing measures what that order is on the section kinds these
+// pages are read for, and a sort field this route does not know answers 500
+// (testdata/README.md).
 func SectionItemsPagePath(section RatingKey, metadataType int, page Page) (ListPath, error) {
-	path, err := SectionItemsPath(section)
-	if err != nil {
+	if err := section.Validate(); err != nil {
 		return ListPath{}, err
 	}
 	if err := page.validate(); err != nil {
 		return ListPath{}, err
 	}
+	return sectionItemsPagePath(section, metadataType, page), nil
+}
+
+func sectionItemsPagePath(section RatingKey, metadataType int, page Page) ListPath {
+	path := sectionItemsPath(section)
 	q := url.Values{}
 	if metadataType > 0 {
 		q.Set("type", strconv.Itoa(metadataType))
 	}
+	q.Set("includeGuids", "1")
 	q.Set("X-Plex-Container-Start", strconv.Itoa(page.Start))
 	q.Set("X-Plex-Container-Size", strconv.Itoa(page.Size))
 	path.path += "?" + q.Encode()
-	return path, nil
+	return path
 }
 
 // HistoryPagePath returns one page of watch history viewed at or after
 // sinceUnix, oldest first, so plays recorded during a walk land after the
 // read position instead of shifting earlier pages. It validates the page.
-// A general-cap Path for the reason given on HistoryPath.
+// A general-cap Path, and a single sort key, for the reasons HistoryPath
+// gives.
 func HistoryPagePath(sinceUnix int64, page Page) (Path, error) {
 	if err := page.validate(); err != nil {
 		return Path{}, err

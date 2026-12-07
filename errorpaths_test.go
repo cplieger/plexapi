@@ -407,6 +407,31 @@ func TestSharedServersOversizedBody(t *testing.T) {
 	}
 }
 
+// The two error types a listing read builds take their Path from the one
+// chokepoint every other error here uses, so no request's query can ride into
+// a consumer's log store. What the route drops, which window the read stopped
+// at, Read and Total carry instead. TestErrorPathsRenderNoCredential covers
+// what a rendered error may hold.
+func TestListingReadErrorsCarryTheRouteOnly(t *testing.T) {
+	c, _ := newPageServer(t, func(Page) pageReply { return pageReply{keys: []int{1}, noTotal: true} })
+	_, _, pageErr := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2})
+	_, countErr := c.CountSectionItems(t.Context(), "2", MetadataTypeEpisode)
+	_, walkErrs := collectItems(c.WalkSectionItems(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2}, nil))
+	if len(walkErrs) != 1 {
+		t.Fatalf("WalkSectionItems errors = %v, want exactly one", walkErrs)
+	}
+	for _, err := range []error{pageErr, countErr, walkErrs[0]} {
+		ir, ok := errors.AsType[*IncompleteReadError](err)
+		if !ok {
+			t.Errorf("err = %v (%T), want *IncompleteReadError", err, err)
+			continue
+		}
+		if ir.Path != "/library/sections/2/all" {
+			t.Errorf("Path = %q, want the route with no query on it", ir.Path)
+		}
+	}
+}
+
 type inputRefusal struct {
 	name string
 	want string
@@ -448,10 +473,10 @@ func inputRefusals(t *testing.T) []inputRefusal {
 		{"ShowForEpisodeGUID empty", "plex GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ShowForEpisodeGUID(ctx, ""); return err }},
 		{"UpdatedSincePath type", "invalid metadata type 2 for an updated-since listing", func() error { _, err := UpdatedSincePath("1", 2, 0); return err }},
 		{"UpdatedSincePath bound", "invalid updated-since bound -1", func() error { _, err := UpdatedSincePath("1", MetadataTypeMovie, -1); return err }},
-		{"UpdatedSince size", "invalid page size 0", func() error { return firstErr(c.UpdatedSince(ctx, "1", MetadataTypeMovie, 0, 0, nil)) }},
+		{"UpdatedSince size", "plexapi: invalid page size 0 for /library/sections/1/all", func() error { return firstErr(c.UpdatedSince(ctx, "1", MetadataTypeMovie, 0, 0, nil)) }},
 		{"SectionItemsPagePath page", "invalid page: start -1, size 10", func() error { _, err := SectionItemsPagePath("1", 0, Page{Start: -1, Size: 10}); return err }},
 		{"HistoryPagePath page", "invalid page: start 0, size 0", func() error { _, err := HistoryPagePath(0, Page{}); return err }},
-		{"WalkSectionItems page", "invalid page: start 0, size 0", func() error { return firstErr(c.WalkSectionItems(ctx, "1", 0, Page{}, nil)) }},
+		{"WalkSectionItems page", "plexapi: invalid page: start 0, size 0 for /library/sections/1/all", func() error { return firstErr(c.WalkSectionItems(ctx, "1", 0, Page{}, nil)) }},
 	}
 }
 

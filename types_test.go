@@ -15,7 +15,11 @@ func recordedServer(t *testing.T, name string) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if start := r.URL.Query().Get("X-Plex-Container-Start"); start != "" && start != "0" {
+			_, _ = w.Write(pastTheEnd(t, string(body), start))
+			return
+		}
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)

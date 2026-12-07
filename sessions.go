@@ -12,32 +12,49 @@ func (c *Client) Sessions(ctx context.Context) ([]Item, error) {
 	return c.FetchMetadata[Item](ctx, SessionsPath())
 }
 
-// History returns watch-history entries viewed at or after sinceUnix,
-// newest first, filtered server-side (see HistoryPath for the
-// literal-operator wire contract).
+// History returns watch-history entries viewed at or after sinceUnix, newest
+// first, filtered server-side (see HistoryPath for the literal-operator wire
+// contract). It reads one capped answer and reports no completeness: read
+// history with [Client.WalkHistory] where a short answer must be told apart.
 func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 	return c.FetchMetadata[Item](ctx, HistoryPath(sinceUnix))
 }
 
 // WalkHistory pages through watch history viewed at or after sinceUnix,
 // oldest first (see HistoryPagePath), from page.Start, page.Size rows per
-// request, under the general read cap. It stops, fails and calls a non-nil
-// wait as WalkSectionItems does.
+// request, under the general read cap. It fails and calls a non-nil wait as
+// WalkSectionItems does. Two limits are this route's (docs/walks.md):
+// nothing measures what its totalSize counts under the filter, so it weighs
+// no count and ends with no error only where its first answer listed no row
+// under a totalSize of its own, 0 or more; and it takes no second sort key,
+// so a tied viewedAt second can hand a row over twice unnoticed.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page, wait func(context.Context) error) iter.Seq2[HistoryEntry, error] {
-	return walkPages(ctx, page, wait, func(ctx context.Context, p Page) ([]HistoryEntry, int64, error) {
-		var resp MC[struct {
-			Metadata  []historyRow `json:"Metadata"`
-			TotalSize int64        `json:"totalSize"`
-		}]
-		path := historyPagePath(sinceUnix, p) // walkPages validated the page
-		if err := fetchPath(ctx, c, path, &resp); err != nil {
-			return nil, 0, err
-		}
-		entries := make([]HistoryEntry, 0, len(resp.MediaContainer.Metadata))
-		for _, r := range resp.MediaContainer.Metadata {
-			entries = append(entries, r.entry())
-		}
-		return entries, resp.MediaContainer.TotalSize, nil
+	return walkPages(ctx, listWalk[HistoryEntry]{
+		route:  requestRoute(historyPagePath(sinceUnix, page).path),
+		page:   page,
+		rowCap: c.maxListRows,
+		wait:   wait,
+		fetch: func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
+			var resp MC[struct {
+				TotalSize *int64       `json:"totalSize"`
+				Offset    *int64       `json:"offset"`
+				Metadata  []historyRow `json:"Metadata"`
+			}]
+			path := historyPagePath(sinceUnix, p) // walkPages validated the page
+			if err := fetchPath(ctx, c, path, &resp); err != nil {
+				return listedPage[HistoryEntry]{}, err
+			}
+			rows := resp.MediaContainer.Metadata
+			entries := make([]listedRow[HistoryEntry], len(rows))
+			for i, r := range rows {
+				entries[i] = listedRow[HistoryEntry]{row: r.entry()}
+			}
+			return listedPage[HistoryEntry]{
+				route: requestRoute(path.path),
+				env:   envelope{total: resp.MediaContainer.TotalSize, offset: resp.MediaContainer.Offset},
+				rows:  entries,
+			}, nil
+		},
 	})
 }
 

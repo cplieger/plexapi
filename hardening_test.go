@@ -417,7 +417,11 @@ func TestMaxBodyBytesAtInt64Max(t *testing.T) {
 
 func TestBodyCapOptions(t *testing.T) {
 	payload := `{"MediaContainer":{"Metadata":[{"ratingKey":"1","title":"` + strings.Repeat("x", 200) + `"}]}}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if start := r.URL.Query().Get("X-Plex-Container-Start"); start != "" && start != "0" {
+			_, _ = w.Write(pastTheEnd(t, payload, start))
+			return
+		}
 		_, _ = w.Write([]byte(payload))
 	}))
 	defer srv.Close()
@@ -447,12 +451,16 @@ func TestBodyCapOptions(t *testing.T) {
 		}
 	})
 	t.Run("non-positive values ignored", func(t *testing.T) {
-		c, err := New(srv.URL, "tok", WithMaxBodyBytes(0), WithMaxListBodyBytes(-5))
+		c, err := New(srv.URL, "tok", WithMaxBodyBytes(0), WithMaxListBodyBytes(-5),
+			WithMaxListRows(-5))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if c.maxBody != DefaultMaxBodyBytes || c.maxListBody != DefaultMaxListBodyBytes {
 			t.Errorf("caps = (%d,%d), want defaults", c.maxBody, c.maxListBody)
+		}
+		if c.maxListRows != DefaultMaxListRows {
+			t.Errorf("row cap = %d, want the default %d", c.maxListRows, DefaultMaxListRows)
 		}
 	})
 	t.Run("ForToken inherits caps and logger", func(t *testing.T) {
@@ -612,7 +620,9 @@ func TestPlaintextWarningRendersNoAddress(t *testing.T) {
 // built from a path carrying the credential as a query parameter, and the one
 // log line a request writes. Each error names its route and never the query:
 // Path holds whatever the request target held, and a consumer ships it to its
-// log store.
+// log store. The last two entries are the errors a listing read builds, whose
+// requests this package writes itself, so what they prove is that joining this
+// surface put them on the same route rule.
 func TestErrorPathsRenderNoCredential(t *testing.T) {
 	const query = "?X-Plex-Token=" + credentialToken
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -638,6 +648,9 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 			w.Header().Set(plexProtocolHeader, "1.0")
 			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[` +
 				`{"grandparentRatingKey":"9"},{"grandparentRatingKey":"8"}]}}`))
+		case "/library/sections/2/all": // rows under no totalSize: a read that cannot place them
+			w.Header().Set(plexProtocolHeader, "1.0")
+			_, _ = w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"1"}]}}`))
 		default:
 			w.Header().Set(plexProtocolHeader, "1.0")
 			_, _ = w.Write([]byte(`{"MediaContainer":{}}`))
@@ -700,6 +713,10 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 		}},
 		{name: "rating key refused", route: "", call: func(t *testing.T) error {
 			_, err := c.Metadata(t.Context(), RatingKey(credentialToken))
+			return err
+		}},
+		{name: "listing read stopped short", route: "/library/sections/2/all", call: func(t *testing.T) error {
+			_, _, err := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2})
 			return err
 		}},
 	}

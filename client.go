@@ -26,10 +26,19 @@ const DefaultMaxBodyBytes = 10 << 20
 // DefaultMaxListBodyBytes caps full section listings (40 MB).
 const DefaultMaxListBodyBytes = 40 << 20
 
+// DefaultMaxListRows caps the rows one paged listing read may go on
+// accumulating with a further request still to go out: such a read ends on
+// *IncompleteReadError rather than reading an origin's count out. An answer
+// that delivered its listing whole is handed over instead, and what one
+// answer may hold is the read cap its own path carries, [WithMaxListBodyBytes]
+// bounding an answer rather than a row. The cap is 45 times the largest
+// captured section (4461 items, a row measuring 2.7 KB on average;
+// testdata/README.md). [WithMaxListRows] raises it.
+const DefaultMaxListRows = 200_000
+
 // Transport/retry defaults. Attempt counts are total (3 = first try + 2
-// retries). The per-attempt response-header timeout lives on the
-// transport, not as an http.Client.Timeout, which would cap the whole
-// retry sequence instead of just one attempt.
+// retries). The response-header timeout is per attempt and lives on the
+// transport, so a whole retry sequence is not capped by it.
 const (
 	defaultMaxAttempts      = 3
 	defaultBaseDelay        = 200 * time.Millisecond
@@ -48,6 +57,7 @@ type Client struct {
 	timeout       time.Duration
 	maxBody       int64
 	maxListBody   int64
+	maxListRows   int64
 }
 
 // Option configures New.
@@ -63,6 +73,7 @@ type options struct {
 	baseDelay   time.Duration
 	maxBody     int64
 	maxListBody int64
+	maxListRows int64
 	caSet       bool
 }
 
@@ -137,6 +148,21 @@ func WithMaxListBodyBytes(n int64) Option {
 	}
 }
 
+// WithMaxListRows sets the row cap one paged listing read may hold with a
+// further request still to go out: such a read ends on *IncompleteReadError
+// (default DefaultMaxListRows). An answer that delivered its listing whole is
+// handed over under the body cap [WithMaxListBodyBytes] sets instead. Every
+// paged listing read is held to it, [Client.SectionItems],
+// [Client.WalkSectionItems], [Client.WalkHistory] and [Client.UpdatedSince].
+// Non-positive values are ignored.
+func WithMaxListRows(n int64) Option {
+	return func(o *options) {
+		if n > 0 {
+			o.maxListRows = n
+		}
+	}
+}
+
 // Token is a Plex authentication token, the credential sent as X-Plex-Token.
 //
 // It is a distinct type so it cannot be transposed with the server URL on
@@ -147,11 +173,10 @@ type Token string
 // New parses and validates baseURL (http/https scheme, non-empty host) and
 // returns a Client. Unless WithHTTPClient overrides it, the transport is:
 // OS trust store or the pinned CA from WithCACertPEM, a per-attempt
-// response-header timeout, an httpclient retry round-tripper (the statuses
-// [httpclient.IsRetryableStatus] accepts and transient transport errors,
-// honoring Retry-After), and a refuse-all
-// redirect policy. Construction warns via slog when baseURL is plain http
-// to a non-local host.
+// response-header timeout, an httpclient retry round-tripper (retryable
+// statuses and transient transport errors, honoring Retry-After), and a
+// refuse-all redirect policy. Construction warns via slog when baseURL is
+// plain http to a non-local host.
 func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -171,6 +196,7 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 		baseDelay:   defaultBaseDelay,
 		maxBody:     DefaultMaxBodyBytes,
 		maxListBody: DefaultMaxListBodyBytes,
+		maxListRows: DefaultMaxListRows,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -194,6 +220,7 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 		timeout:       o.timeout,
 		maxBody:       o.maxBody,
 		maxListBody:   o.maxListBody,
+		maxListRows:   o.maxListRows,
 	}, nil
 }
 
@@ -264,10 +291,8 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	}
 	base.ResponseHeaderTimeout = perAttemptHeaderTimeout
 
-	// httpclient's TransportConfig.MaxAttempts: 0 means "unset, take the
-	// default"; WithMaxAttempts's contract is "minimum 1 — 1 disables
-	// retries", so n < 1 maps to -1 (try once) rather than 0, which would
-	// silently restore the default 3.
+	// 0 reaches the round-tripper as "unset, take the default 3", so
+	// WithMaxAttempts's "1 disables retries" has to map to -1, not to 0.
 	attempts := o.attempts
 	if attempts < 1 {
 		attempts = -1
@@ -506,8 +531,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 // stays a decode error.
 func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64, result any) error {
 	// The probe reads one byte past the cap to detect an over-cap body. At the
-	// int64 maximum there is no next byte to ask for, and maxBytes+1 would wrap
-	// negative, which io.LimitReader reads as "no bytes at all".
+	// int64 maximum maxBytes+1 would wrap negative, which reads as no bytes.
 	limit := maxBytes
 	if limit < math.MaxInt64 {
 		limit++
@@ -526,9 +550,8 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 			"method", method, "route", route, "cap_bytes", maxBytes)
 		return &ResponseTooLargeError{Method: method, Path: route, Limit: maxBytes}
 	}
-	// drain consumes the capped remainder without buffering, restoring the
-	// pre-streaming ordering (over-cap wins over any decode error) while
-	// keeping the streaming memory profile.
+	// drain consumes the capped remainder without buffering, so an over-cap
+	// body outranks any decode error without the body being held.
 	drain := func() { _, _ = io.Copy(io.Discard, cr) }
 
 	if decErr == nil {
@@ -544,16 +567,13 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 			return overCap()
 		}
 		switch {
-		// A byte is there, so the body carries data after the value,
-		// whether or not those bytes form a value of their own.
+		// A byte after the value is data, whether or not it parses as one.
 		case extra:
 			return trailingDataAnswer(method, route)
 		case errors.Is(probeErr, io.EOF):
 			return nil // the value is the whole body
-		// Nothing but whitespace followed the value and the body then
-		// stopped short of the length the transfer promised, so this is an
-		// unfinished transfer like a body cut mid-value, not a complete
-		// answer with data appended.
+		// Whitespace alone followed the value and the body then stopped short
+		// of its promised length, so the transfer is unfinished.
 		case errors.Is(probeErr, io.ErrUnexpectedEOF):
 			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, probeErr)
 		default:
@@ -938,6 +958,20 @@ func valuelessAnswer(method, route string) *UnknownAnswerError {
 		Path:   route,
 		Code:   http.StatusOK,
 		flaw:   answerValueless,
+	}
+}
+
+// countlessAnswer reports a 200 whose envelope carried no totalSize where a
+// count is what the read asks for. The field is what the count is read from,
+// so its absence counts nothing: reading it as 0 would hand a consumer the
+// number it alerts on, and an intermediary that strips the field answers
+// exactly like a section whose items went away.
+func countlessAnswer(method, route string) *UnknownAnswerError {
+	return &UnknownAnswerError{
+		Method: method,
+		Path:   route,
+		Code:   http.StatusOK,
+		flaw:   answerCountless,
 	}
 }
 
