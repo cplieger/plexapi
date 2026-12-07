@@ -224,7 +224,7 @@ func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 // the absence an unset field must not buy.
 func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
-		return nil, fmt.Errorf("plex %s %s: invalid GUID for a library search: an empty GUID names "+
+		return nil, refuse("plex %s %s: invalid GUID for a library search: an empty GUID names "+
 			"nothing to match", http.MethodGet, itemsByGUIDRoute)
 	}
 	return c.FetchMetadata[Item](ctx, Path{path: itemsByGUIDPath(guid), kind: callRoute})
@@ -241,12 +241,26 @@ func itemsByGUIDPath(guid string) string {
 	return itemsByGUIDRoute + "?" + url.Values{"guid": {guid}}.Encode()
 }
 
+// invalidKeyAnswer reports a 200 whose row names a show by a key that breaks
+// the rating key rule. The message names the rule and never the key: a server
+// or a proxy chose that text, so it can carry a credential into a consumer's
+// logs, and which row it was comes from a complete listing walk.
+func invalidKeyAnswer(method, route string) *UnknownAnswerError {
+	return &UnknownAnswerError{
+		Method: method,
+		Path:   route,
+		Code:   http.StatusOK,
+		flaw:   answerInvalidKey,
+	}
+}
+
 // ShowForEpisodeGUID resolves an episode GUID to the rating key of the show
 // currently containing it. It returns ("", nil) when no match named a show,
 // which a GUID matching nothing or matching non-episode rows both produce: a
 // search result, not a verdict. Matches that disagree answer ErrAmbiguousGUID,
-// a grandparentRatingKey that is no canonical rating key is refused, and an
-// empty GUID as [Client.ItemsByGUID] refuses it.
+// a grandparentRatingKey that is no canonical rating key answers an
+// [UnknownAnswerError] that does not render it, and an empty GUID as
+// [Client.ItemsByGUID] refuses it.
 func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (string, error) {
 	items, err := c.ItemsByGUID(ctx, episodeGUID)
 	if err != nil {
@@ -258,9 +272,8 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 		if gp == "" {
 			continue // a row that is not an episode names no show
 		}
-		if err := RatingKey(gp).Validate(); err != nil {
-			return "", fmt.Errorf("plex %s %s: answer's grandparentRatingKey %q: %w",
-				http.MethodGet, itemsByGUIDRoute, gp, err)
+		if !RatingKey(gp).canonical() {
+			return "", invalidKeyAnswer(http.MethodGet, itemsByGUIDRoute)
 		}
 		switch {
 		case show == "":

@@ -542,7 +542,7 @@ type updatedRead struct {
 func walkUpdated(ctx context.Context, r updatedRead) iter.Seq2[Item, error] {
 	return func(yield func(Item, error) bool) {
 		if r.size <= 0 {
-			yield(Item{}, fmt.Errorf("plexapi: invalid page size %d for %s", r.size, r.route))
+			yield(Item{}, refuse("plexapi: invalid page size %d for %s", r.size, r.route))
 			return
 		}
 		w := updatedWalk{req: r, bound: r.bound, seen: map[string]struct{}{}}
@@ -657,6 +657,8 @@ func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 		return err
 	}
 	n := len(rows)
+	// No message names a ratingKey: it is a string the server or a proxy
+	// wrote, so it can carry a credential into a consumer's logs.
 	keys := make(map[string]struct{}, n)
 	prev := w.bound
 	for i := range rows {
@@ -665,14 +667,14 @@ func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 			return fmt.Errorf("plexapi: server sent an item updated at %d with no ratingKey", it.UpdatedAt)
 		}
 		if _, dup := keys[it.RatingKey]; dup {
-			return fmt.Errorf("plexapi: server sent ratingKey %q twice in one answer", it.RatingKey)
+			return errors.New("plexapi: server sent one ratingKey twice in one answer")
 		}
 		keys[it.RatingKey] = struct{}{}
 		switch u := it.UpdatedAt; {
 		case i == 0 && u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt filter: item %q updated at %d is below %d", it.RatingKey, u, prev)
+			return fmt.Errorf("plexapi: server ignored the updatedAt filter: an item updated at %d is below %d", u, prev)
 		case u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt sort: item %q updated at %d follows %d, out of order", it.RatingKey, u, prev)
+			return fmt.Errorf("plexapi: server ignored the updatedAt sort: an item updated at %d follows %d, out of order", u, prev)
 		default:
 			prev = u
 		}

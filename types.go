@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"reflect"
 	"strconv"
 )
 
@@ -30,7 +30,7 @@ type FlexInt int
 
 // UnmarshalJSON accepts a JSON number, a quoted numeric string, null, or an
 // empty string. Anything else (non-numeric text, floats, objects) is a
-// parse error.
+// *json.UnmarshalTypeError naming the JSON kind and none of the value.
 func (f *FlexInt) UnmarshalJSON(data []byte) error {
 	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
 		*f = 0
@@ -39,7 +39,7 @@ func (f *FlexInt) UnmarshalJSON(data []byte) error {
 	if data[0] == '"' {
 		var s string
 		if err := json.Unmarshal(data, &s); err != nil {
-			return fmt.Errorf("flexint: decode string: %w", err)
+			return flexTypeError(data, flexIntType, nil)
 		}
 		if s == "" {
 			*f = 0
@@ -47,18 +47,18 @@ func (f *FlexInt) UnmarshalJSON(data []byte) error {
 		}
 		n, err := strconv.Atoi(s)
 		if err != nil {
-			return fmt.Errorf("flexint: parse %q: %w", s, err)
+			return flexTypeError(data, flexIntType, err)
 		}
 		*f = FlexInt(n)
 		return nil
 	}
 	var num json.Number
 	if err := json.Unmarshal(data, &num); err != nil {
-		return fmt.Errorf("flexint: decode number: %w", err)
+		return flexTypeError(data, flexIntType, nil)
 	}
 	n, err := strconv.Atoi(num.String())
 	if err != nil {
-		return fmt.Errorf("flexint: parse %s: %w", num.String(), err)
+		return flexTypeError(data, flexIntType, err)
 	}
 	*f = FlexInt(n)
 	return nil
@@ -72,7 +72,7 @@ type FlexInt64 int64
 var _ json.Unmarshaler = (*FlexInt64)(nil)
 
 // UnmarshalJSON accepts a JSON number, a quoted numeric string, null, or an
-// empty string. Anything else is a parse error.
+// empty string. Anything else is a *json.UnmarshalTypeError, as for FlexInt.
 func (f *FlexInt64) UnmarshalJSON(data []byte) error {
 	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
 		*f = 0
@@ -81,7 +81,7 @@ func (f *FlexInt64) UnmarshalJSON(data []byte) error {
 	if data[0] == '"' {
 		var s string
 		if err := json.Unmarshal(data, &s); err != nil {
-			return fmt.Errorf("flexint64: decode string: %w", err)
+			return flexTypeError(data, flexInt64Type, nil)
 		}
 		if s == "" {
 			*f = 0
@@ -89,21 +89,71 @@ func (f *FlexInt64) UnmarshalJSON(data []byte) error {
 		}
 		n, err := strconv.ParseInt(s, 10, 64)
 		if err != nil {
-			return fmt.Errorf("flexint64: parse %q: %w", s, err)
+			return flexTypeError(data, flexInt64Type, err)
 		}
 		*f = FlexInt64(n)
 		return nil
 	}
 	var num json.Number
 	if err := json.Unmarshal(data, &num); err != nil {
-		return fmt.Errorf("flexint64: decode number: %w", err)
+		return flexTypeError(data, flexInt64Type, nil)
 	}
 	n, err := strconv.ParseInt(num.String(), 10, 64)
 	if err != nil {
-		return fmt.Errorf("flexint64: parse %s: %w", num.String(), err)
+		return flexTypeError(data, flexInt64Type, err)
 	}
 	*f = FlexInt64(n)
 	return nil
+}
+
+var (
+	flexIntType   = reflect.TypeFor[FlexInt]()
+	flexInt64Type = reflect.TypeFor[FlexInt64]()
+)
+
+// flexTypeError reports a value a FlexInt or FlexInt64 cannot hold as an
+// *json.UnmarshalTypeError whose Value names only the JSON kind, and keeps the
+// parse failure as its strconv sentinel: the server wrote the value's text,
+// which can carry a credential into a consumer's logs, and a *strconv.NumError
+// renders that text.
+func flexTypeError(data []byte, t reflect.Type, parseErr error) error {
+	ute := &json.UnmarshalTypeError{Value: jsonKind(data), Type: t}
+	if ne, ok := errors.AsType[*strconv.NumError](parseErr); ok {
+		ute.Err = ne.Err
+	}
+	return ute
+}
+
+// The six words encoding/json writes first in an UnmarshalTypeError's Value,
+// each naming the kind of JSON value it refused.
+const (
+	jsonKindArray  = "array"
+	jsonKindBool   = "bool"
+	jsonKindNull   = "null"
+	jsonKindNumber = "number"
+	jsonKindObject = "object"
+	jsonKindString = "string"
+)
+
+// jsonKind names the kind of the JSON value data starts, the word
+// encoding/json puts first in an UnmarshalTypeError's Value.
+func jsonKind(data []byte) string {
+	if len(data) == 0 {
+		return jsonKindNumber
+	}
+	switch data[0] {
+	case '"':
+		return jsonKindString
+	case 't', 'f':
+		return jsonKindBool
+	case 'n':
+		return jsonKindNull
+	case '{':
+		return jsonKindObject
+	case '[':
+		return jsonKindArray
+	}
+	return jsonKindNumber
 }
 
 // FlexBool decodes a Plex JSON flag sent as true/false, 0/1, "0"/"1", or
@@ -156,26 +206,31 @@ func (r RatingKey) String() string { return string(r) }
 // non-canonical form would also fail Metadata's comparison of the asked key
 // against the key Plex answers with.
 func (r RatingKey) Validate() error {
-	if r == "" || r[0] == '0' {
-		return invalidKey()
-	}
-	for i := range len(r) {
-		if r[i] < '0' || r[i] > '9' {
-			return invalidKey()
-		}
-	}
-	if _, err := strconv.ParseInt(string(r), 10, 64); err != nil {
-		return invalidKey()
+	if !r.canonical() {
+		return refuse(invalidKeyRule)
 	}
 	return nil
 }
 
-// invalidKey names the rule the key broke and never renders the key: a rating
-// key is a caller-supplied value, which can carry a credential into a
-// consumer's logs, and the caller holds the value it passed.
-func invalidKey() error {
-	return errors.New("invalid rating key: a rating key must be a canonical decimal integer")
+// canonical is Validate's rule, which also judges a key a server answered
+// with: refusing that key is no refusal of the caller's input.
+func (r RatingKey) canonical() bool {
+	if r == "" || r[0] == '0' {
+		return false
+	}
+	for i := range len(r) {
+		if r[i] < '0' || r[i] > '9' {
+			return false
+		}
+	}
+	_, err := strconv.ParseInt(string(r), 10, 64)
+	return err == nil
 }
+
+// invalidKeyRule names the rule a key broke and never renders the key: a
+// caller or a server wrote it, so it can carry a credential into a consumer's
+// logs.
+const invalidKeyRule = "invalid rating key: a rating key must be a canonical decimal integer"
 
 // Item is Plex's polymorphic metadata item: episodes, seasons, shows,
 // movies, history entries, and live sessions all share this wire shape with

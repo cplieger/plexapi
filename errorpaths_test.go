@@ -1,10 +1,15 @@
 package plexapi
 
 import (
+	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -154,13 +159,238 @@ func TestSharedServersTransportError(t *testing.T) {
 }
 
 func TestSharedServersMalformedXML(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("<MediaContainer><SharedServer"))
-	}))
-	defer srv.Close()
-	if _, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m"); err == nil {
-		t.Error("nil error for malformed XML")
+	const route = "plex.tv GET " + sharedServersRoute + ": parsing XML: "
+	tests := []struct {
+		name, body, want string
+		cause            error
+	}{
+		{
+			name: "cut document", body: "<MediaContainer>\n<SharedServer",
+			want: route + "malformed document at line 2",
+		},
+		{
+			name: "wrong root", body: "<Other/>",
+			want:  route + "the document is not a shared_servers answer",
+			cause: xml.UnmarshalError("expected element type <MediaContainer> but have <Other>"),
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			_, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+			if err == nil || err.Error() != tt.want {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if tt.cause != nil && !errors.Is(err, tt.cause) {
+				t.Errorf("errors.Is(%v, %#v) = false, want the parse error reachable", err, tt.cause)
+			}
+			if errors.Unwrap(err) != nil {
+				t.Errorf("Unwrap(%v) hands the parse error's text to a caller", err)
+			}
+		})
+	}
+}
+
+// TestAnswerDecodeErrorsKeepTheirMatch pins what a decode error keeps once its
+// answer text is gone: the *json.UnmarshalTypeError with its kind word, type,
+// struct and field path, and the strconv sentinel a failed parse carried.
+func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
+	tests := []struct {
+		name, body   string
+		target       func() any
+		wantType     reflect.Type
+		wantValue    string
+		wantField    string
+		wantStruct   string
+		wantSentinel error
+	}{
+		{
+			name: "FlexInt string", body: `{"viewCount":"x1"}`, target: func() any { return new(Item) },
+			wantType: reflect.TypeFor[FlexInt](), wantValue: "string", wantSentinel: strconv.ErrSyntax,
+		},
+		{
+			name: "FlexInt float", body: `{"viewCount":1.5}`, target: func() any { return new(Item) },
+			wantType: reflect.TypeFor[FlexInt](), wantValue: "number", wantSentinel: strconv.ErrSyntax,
+		},
+		{
+			name: "FlexInt64 overflow", body: `{"lastViewedAt":"9223372036854775808"}`,
+			target:   func() any { return new(Item) },
+			wantType: reflect.TypeFor[FlexInt64](), wantValue: "string", wantSentinel: strconv.ErrRange,
+		},
+		{
+			name: "FlexInt object", body: `{"viewCount":{}}`, target: func() any { return new(Item) },
+			wantType: reflect.TypeFor[FlexInt](), wantValue: "object",
+		},
+		{
+			name: "field of the root type", body: `{"ratingKey":[]}`, target: func() any { return new(Item) },
+			wantType: reflect.TypeFor[string](), wantValue: "array",
+			wantField: "ratingKey", wantStruct: "Item",
+		},
+		{
+			name: "integer map key", body: `{"x1":1}`, target: func() any { return new(map[int]int) },
+			wantType: reflect.TypeFor[int](), wantValue: "number", wantField: "{key}",
+		},
+		{
+			name: "map key under a struct field", body: `{"m":{"x1":{"n":"x2"}}}`,
+			target: func() any {
+				return new(struct {
+					M map[string]struct {
+						N int `json:"n"`
+					} `json:"m"`
+				})
+			},
+			wantType: reflect.TypeFor[int](), wantValue: "string", wantField: "m.{key}.n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := tt.target()
+			raw := json.Unmarshal([]byte(tt.body), target)
+			decoded, ok := raw.(*json.UnmarshalTypeError)
+			if !ok {
+				t.Fatalf("json.Unmarshal returned %T, want a *json.UnmarshalTypeError", raw)
+			}
+			err := answerSafe(decoded, target)
+			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+			}
+			if ute.Type != tt.wantType || ute.Value != tt.wantValue || ute.Field != tt.wantField {
+				t.Errorf("got Type %v Value %q Field %q, want %v %q %q",
+					ute.Type, ute.Value, ute.Field, tt.wantType, tt.wantValue, tt.wantField)
+			}
+			if ute.Struct != tt.wantStruct {
+				t.Errorf("got Struct %q, want %q", ute.Struct, tt.wantStruct)
+			}
+			if tt.wantSentinel != nil && !errors.Is(err, tt.wantSentinel) {
+				t.Errorf("errors.Is(%v, %v) = false", err, tt.wantSentinel)
+			}
+			if strings.Contains(err.Error(), "x1") || strings.Contains(err.Error(), "x2") {
+				t.Errorf("Error() = %q renders the answer's text", err)
+			}
+		})
+	}
+	t.Run("a type's own error renders none of its strings", func(t *testing.T) {
+		const answer = "x1"
+		raw := &json.UnmarshalTypeError{
+			Value:  answer,
+			Type:   reflect.TypeFor[FlexInt](),
+			Struct: answer,
+			Field:  answer,
+		}
+		err := answerSafe(raw, new(Item))
+		ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+		}
+		if ute.Value != "" || ute.Struct != "" || ute.Field != "{key}" {
+			t.Errorf("got Value %q Struct %q Field %q, want %q %q %q",
+				ute.Value, ute.Struct, ute.Field, "", "", "{key}")
+		}
+		if strings.Contains(err.Error(), answer) {
+			t.Errorf("Error() = %q renders the answer's text", err)
+		}
+	})
+	t.Run("a fold variant of a declared field renders the declaration", func(t *testing.T) {
+		const foldVariant = "rating\u212Aey" // U+212A folds to the k of the ratingKey tag
+		raw := &json.UnmarshalTypeError{
+			Value: jsonKindArray,
+			Type:  reflect.TypeFor[string](),
+			Field: foldVariant,
+		}
+		err := answerSafe(raw, new(Item))
+		ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+		}
+		if ute.Field != "ratingKey" {
+			t.Errorf("got Field %q, want the declared tag %q byte for byte", ute.Field, "ratingKey")
+		}
+		for _, r := range renderings(err) {
+			if strings.Contains(r, "\u212A") {
+				t.Errorf("%q renders the bytes the answer matched the tag with", r)
+			}
+		}
+	})
+	t.Run("an answer's integer never reaches the offset", func(t *testing.T) {
+		const answerInteger = 4000000112233445
+		raw := &json.UnmarshalTypeError{
+			Value:  jsonKindString,
+			Type:   reflect.TypeFor[FlexInt](),
+			Offset: answerInteger,
+		}
+		err := answerSafe(raw, new(Item))
+		ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+		}
+		if ute.Offset != 0 {
+			t.Errorf("got Offset %d, want 0", ute.Offset)
+		}
+		for _, r := range renderings(err) {
+			if strings.Contains(r, strconv.Itoa(answerInteger)) {
+				t.Errorf("%q renders the integer the answer sent", r)
+			}
+		}
+	})
+	t.Run("a syntax error carries no offset", func(t *testing.T) {
+		const answerInteger = 4000000112233446
+		raw, ok := errors.AsType[*json.SyntaxError](json.Unmarshal([]byte(`{"a":x}`), new(Item)))
+		if !ok {
+			t.Fatal("json.Unmarshal returned no *json.SyntaxError")
+		}
+		raw.Offset = answerInteger
+		err := decodeFailure(http.MethodGet, "/x", raw, new(Item))
+		se, ok := errors.AsType[*json.SyntaxError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.SyntaxError", err)
+		}
+		if se.Offset != 0 {
+			t.Errorf("got Offset %d, want 0", se.Offset)
+		}
+		if raw.Offset != answerInteger {
+			t.Errorf("decodeFailure wrote %d over the Offset of the error it was handed", raw.Offset)
+		}
+		for _, r := range renderings(err) {
+			if strings.Contains(r, strconv.Itoa(answerInteger)) {
+				t.Errorf("%q renders the integer the answer sent", r)
+			}
+		}
+	})
+	t.Run("a nil target names the caller's mistake", func(t *testing.T) {
+		raw := json.Unmarshal([]byte(`{"ratingKey":"1"}`), (*Item)(nil))
+		if _, ok := raw.(*json.InvalidUnmarshalError); !ok {
+			t.Fatalf("json.Unmarshal returned %T, want a *json.InvalidUnmarshalError", raw)
+		}
+		err := decodeFailure(http.MethodGet, "/x", raw, (*Item)(nil))
+		if !strings.Contains(err.Error(), raw.Error()) {
+			t.Errorf("err = %q, want it to render %q", err, raw)
+		}
+	})
+	t.Run("syntax error renders", func(t *testing.T) {
+		raw := json.Unmarshal([]byte(`{"a":x}`), new(Item))
+		err := decodeFailure(http.MethodGet, "/x", raw, new(Item))
+		if !strings.Contains(err.Error(), raw.Error()) {
+			t.Errorf("err = %q, want it to render the *json.SyntaxError %q", err, raw)
+		}
+	})
+	t.Run("an error wrapping a bounded type answers the category", func(t *testing.T) {
+		for _, raw := range []error{
+			json.Unmarshal([]byte(`{"a":x}`), new(Item)),
+			json.Unmarshal([]byte(`{"viewCount":"x1"}`), new(Item)),
+		} {
+			err := decodeFailure(http.MethodGet, "/x", fmt.Errorf("embedded payload %q: %w", "x1", raw), new(Item))
+			if strings.Contains(err.Error(), "x1") {
+				t.Errorf("err = %q renders the wrapper's text", err)
+			}
+			if !errors.Is(err, raw) {
+				t.Errorf("errors.Is no longer reaches %v under %v", raw, err)
+			}
+		}
+	})
 }
 
 func TestSharedServersOversizedBody(t *testing.T) {
@@ -200,4 +430,87 @@ func TestListingReadErrorsCarryTheRouteOnly(t *testing.T) {
 			t.Errorf("Path = %q, want the route with no query on it", ir.Path)
 		}
 	}
+}
+
+type inputRefusal struct {
+	name string
+	want string
+	call func() error
+}
+
+func firstErr[T any](seq iter.Seq2[T, error]) error {
+	for _, err := range seq {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func inputRefusals(t *testing.T) []inputRefusal {
+	t.Helper()
+	c, err := New("http://plex:32400", "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	newErr := func(base string, opts ...Option) func() error {
+		return func() error { _, err := New(base, "tok", opts...); return err }
+	}
+	const key = "invalid rating key: a rating key must be a canonical decimal integer"
+	return []inputRefusal{
+		{"New unparsable URL", "invalid Plex server URL: it does not parse as a URL", newErr("http://plex:32400/%zz")},
+		{"New scheme", "invalid Plex server URL: it must use the http or https scheme", newErr("ftp://plex")},
+		{"New host", "invalid Plex server URL: it must include a host", newErr("http://:32400")},
+		{"New CA pin", "pinning Plex CA: httpclient: no PEM-encoded certificates found", newErr("https://plex", WithCACertPEM(nil))},
+		{"Get unparsable path", "plex GET: plex request path does not parse as a URL reference", func() error { return c.Get(ctx, "/%zz", nil) }},
+		{"Get absolute path", "plex GET: plex request path must be relative to the configured server", func() error { return c.Get(ctx, "//evil/x", nil) }},
+		{"Get empty path", "plex GET: empty request path; a zero Path or ListPath addresses nothing, so nothing was sent: build the path with a path builder or RawPath", func() error { return c.Get(ctx, "", nil) }},
+		{"FetchMetadata root", "plex GET /: request path addresses nothing; it resolves to the server root, whose answer holds no rows, so nothing was sent: build the path with a path builder or RawPath, and read the root through Client.Identity", func() error { _, err := c.FetchMetadata[Item](ctx, RawPath("/")); return err }},
+		{"Validate", key, func() error { return RatingKey("007").Validate() }},
+		{"Metadata", key, func() error { _, err := c.Metadata(ctx, "abc"); return err }},
+		{"ItemsByGUID empty", "plex GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ItemsByGUID(ctx, ""); return err }},
+		{"ShowForEpisodeGUID empty", "plex GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ShowForEpisodeGUID(ctx, ""); return err }},
+		{"UpdatedSincePath type", "invalid metadata type 2 for an updated-since listing", func() error { _, err := UpdatedSincePath("1", 2, 0); return err }},
+		{"UpdatedSincePath bound", "invalid updated-since bound -1", func() error { _, err := UpdatedSincePath("1", MetadataTypeMovie, -1); return err }},
+		{"UpdatedSince size", "plexapi: invalid page size 0 for /library/sections/1/all", func() error { return firstErr(c.UpdatedSince(ctx, "1", MetadataTypeMovie, 0, 0, nil)) }},
+		{"SectionItemsPagePath page", "invalid page: start -1, size 10", func() error { _, err := SectionItemsPagePath("1", 0, Page{Start: -1, Size: 10}); return err }},
+		{"HistoryPagePath page", "invalid page: start 0, size 0", func() error { _, err := HistoryPagePath(0, Page{}); return err }},
+		{"WalkSectionItems page", "plexapi: invalid page: start 0, size 0 for /library/sections/1/all", func() error { return firstErr(c.WalkSectionItems(ctx, "1", 0, Page{}, nil)) }},
+	}
+}
+
+// TestInputRefusalsAreInputErrors pins that every refusal of a caller's
+// argument is an *InputError, never transient nor a config fault, and that the
+// type left each message's text as it was.
+func TestInputRefusalsAreInputErrors(t *testing.T) {
+	for _, tc := range inputRefusals(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if err == nil {
+				t.Fatal("err = nil, want a refusal")
+			}
+			if _, ok := errors.AsType[*InputError](err); !ok || !IsInputError(err) {
+				t.Errorf("err = %T %v, want an *InputError", err, err)
+			}
+			if got := err.Error(); got != tc.want {
+				t.Errorf("message = %q, want %q", got, tc.want)
+			}
+			if httpclient.IsTransient(err) || IsConfigError(err) || IsUnknownAnswer(err) {
+				t.Errorf("err = %v reports transient, a config fault or an unknown answer", err)
+			}
+		})
+	}
+	t.Run("CA pin wraps its cause", func(t *testing.T) {
+		_, err := New("https://plex", "tok", WithCACertPEM([]byte("not a pem")))
+		if !errors.Is(err, httpclient.ErrNoCertsInPEM) {
+			t.Errorf("err = %v, want it to wrap httpclient.ErrNoCertsInPEM", err)
+		}
+	})
+	t.Run("zero value", func(t *testing.T) {
+		var e InputError
+		if e.Error() == "" || e.Unwrap() != nil || e.IsTransient() {
+			t.Errorf("zero InputError = %q, unwrap %v, transient %v", e.Error(), e.Unwrap(), e.IsTransient())
+		}
+	})
 }

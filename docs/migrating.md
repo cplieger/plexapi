@@ -237,6 +237,24 @@ Steps:
     for. That waits on the `offset` the query form of a nonzero start answers with, the form this
     library sends.
 
+`*StatusError` no longer carries the server's status line. A server or a proxy writes the reason phrase in that line, so it could hold a credential and carry it into every log that printed the error.
+
+- The `Status` field is deleted. Read `Code` for the status, and `http.StatusText(Code)` for its standard text.
+- `Error()` renders the code and its standard text, such as `403 Forbidden`, where it rendered the answer's own status line. A code with no standard text renders as the bare number. Code that matched the old text should match `Code` instead.
+
+A GUID search no longer quotes a server-written key back into its error.
+
+- `ShowForEpisodeGUID` answers `*UnknownAnswerError` with code 200 for a match whose `grandparentRatingKey` is not a canonical rating key, where it returned an untyped error. `IsUnknownAnswer` now matches it, and `IsTransient` answers false. Its message names the rating key rule and no longer quotes the key.
+- An updated-since walk that refuses a page no longer names the row's rating key when the server repeats a row or ignores the `updatedAt` filter or sort. The message names the rule and the `updatedAt` values it compared.
+
+Decode errors no longer quote what the answer wrote. A server or a proxy chooses those bytes, so any of them could hold a credential.
+
+- A `FlexInt` or `FlexInt64` field that holds no integer returns a `*json.UnmarshalTypeError` whose `Type` is `FlexInt` or `FlexInt64` and whose `Value` is the JSON kind alone, such as `string`. It used to return `flexint: parse "<value>"` wrapping a `*strconv.NumError`, which rendered the value twice. `errors.Is` still matches `strconv.ErrSyntax` or `strconv.ErrRange`. The error now arrives under `decoding response` where it arrived under `reading body`, and `IsTransient` still answers false.
+- Every `*json.UnmarshalTypeError` a `Get`, `GetInto` or `FetchMetadataByKey` decode returns is one `errors.As` still reaches, and its `Offset` reads 0 where it held the decoder's position in the body. A decoder's byte position and an integer a field type took from the answer are both `int64`, so nothing tells them apart; read the body's own length if you need a size. Its `Type` is the one the error named where that type is identical to a type the target you decoded into reaches, and the type you decoded into otherwise, because `reflect.Type` is an interface a field type can satisfy with a name the answer wrote. Its `Value` holds the JSON kind alone, such as `number`, where it could hold the number's or the quoted value's text, and it is empty where the value named no kind. Its `Struct` holds the name of the type you decoded into and is empty otherwise, since a field type that builds this error itself writes that name too. A map key in its `Field` reads `{key}` and a slice or array index reads `{index}`, because the answer chooses a key, and digits are as readily a field type's doing as the decoder's. A struct field in that path reads the JSON name this library declares rather than the bytes that matched it, since `encoding/json` matches a name case-insensitively and a fold variant of a name is the answer's text. Code that read the value from the error should read the field from the answer instead.
+- Every other decode failure those three reads answer renders the route and `a field's type refused the answer's value`, and no part of the error beneath it. That error comes from the field type's own unmarshaler, `time.Time`, `netip.Addr` and a type of your own among them, and it quotes whatever the answer sent, which a server or a proxy chose. It used to arrive under `reading body` with that text rendered in full. `errors.As` and `errors.Is` still reach the cause, so a caller who owns the type reads its detail deliberately; `IsTransient` answers false, because the error is marked permanent, so neither a cause's shape nor a retry mark a field type's own error carries reads a refused answer as worth another attempt. A target that is nil or not a pointer is your mistake rather than an answer's, so it still renders `encoding/json`'s own `*json.InvalidUnmarshalError`, and only there: the same error from a field type, naming a type of its own, renders as the category above.
+- A `*json.SyntaxError` those three reads return carries `Offset` 0 too, where it held the position the decoder stopped at, and its message, which names the one character it stopped at, is unchanged. The error you reach is a copy, so a field type that returned a syntax error of its own still holds the `Offset` it set.
+- A `SharedServers` answer that `encoding/xml` refuses renders the route and either `malformed document at line <n>` or `the document is not a shared_servers answer`. It used to render the parser's text, which quotes element names, entities and attribute values. `errors.Is` still reaches the parser's error, and `errors.Unwrap` no longer returns it.
+
 ## v3.0.0 to v3.1.0
 
 Plex has no answer that means "this item is gone", so the library stopped claiming it had one. Match
@@ -412,11 +430,11 @@ Steps:
   caller exactly like a GUID the library holds no item for, so an unset GUID field bought an answer
   that looks like absence. Check the field before searching, and report the error.
 - `Client.ShowForEpisodeGUID` refuses every answer it will not read. A match whose
-  `grandparentRatingKey` is set but is not a canonical rating key returns an error, and matches
-  that disagree on their show return `ErrAmbiguousGUID`; both errors are wrapped with the method
-  and the route the search used, and the refused `grandparentRatingKey` is named with its value,
-  which came from the answer. Neither names the GUID you searched: it is your own argument, and a
-  value a caller passes can carry a credential into your logs. Both previously
+  `grandparentRatingKey` is set but is not a canonical rating key returns `*UnknownAnswerError`
+  with code 200, and matches that disagree on their show return `ErrAmbiguousGUID`; both errors
+  name the method and the route the search used. Neither names the GUID you searched, because it
+  is your own argument and a value a caller passes can carry a credential into your logs. Nor
+  does the first name the refused key, because a server or a proxy wrote that text. Both previously
   answered `("", nil)`, which reads at a caller exactly like "the GUID matched nothing", so a
   caller acting on no match was acting on an answer it must not act on. `("", nil)` now means only
   that no match named a show, either because nothing matched or because what matched is not an
@@ -494,8 +512,7 @@ Steps:
 - `invalid rating key` no longer quotes the key. It names the rule instead: a rating key must be a
   canonical decimal integer. Beyond the route of a path you build yourself, which the `Path` bullet
   above covers, the two lists below are every value any error or log line in this package still
-  renders with its own text, and none of them can hold a credential. Caller-supplied, and all of
-  them numbers:
+  renders with its own text. Caller-supplied, and all of them numbers:
 
   - the metadata type and the updated-since bound an updated-since listing refuses
     (`UpdatedSincePath`)
@@ -505,17 +522,30 @@ Steps:
 
   Answer-carried, so they come from the server rather than from you:
 
-  - the refused `grandparentRatingKey` of a GUID search (`ShowForEpisodeGUID`)
-  - the rating key a paging check names when a server repeats a row, or ignores the `updatedAt`
-    filter or sort, and the `updatedAt` of a row that arrives with no rating key
-    (`updatedWalk.check`)
+  - the `updatedAt` of the row a paging check refuses, when a server ignores the `updatedAt` filter
+    or sort or sends a row with no rating key (`updatedWalk.check`)
   - the row counts, page offsets and listing totals the paging checks compare (`walkPage`,
     `pager.advance`, `updatedWalk.check`, `updatedWalk.advance`)
   - the status code and the byte limit the typed errors name (`*StatusError`,
     `*ResponseTooLargeError`)
-  - the value a `FlexInt` or `FlexInt64` field could not parse, quoted when the answer sent a string
-    and rendered bare when it sent a JSON number (`FlexInt.UnmarshalJSON`,
-    `FlexInt64.UnmarshalJSON`)
+  - the line a malformed `SharedServers` document broke on
+
+  A decode error names the JSON kind and a Go type the target you decoded into reaches, and the
+  field path where the decoder itself produced the error, while a `FlexInt` or `FlexInt64` refusal
+  names the type and the route:
+  `encoding/json` decorates no error a field type returned.
+  A `*json.SyntaxError` quotes the one character it stopped at, which cannot hold a credential.
+  Any other decode failure, a field type's own unmarshaler among them, renders that category alone
+  and no part of the error beneath it, which `errors.As` still reaches.
+
+  A transport error keeps the text of the standard library beneath it, and some of that text is the
+  server's or the network's. Until the HTTP client this library uses ships its reduction of that
+  text, these can hold a credential: `net/http` quotes a malformed status code, version, header
+  line, `Content-Length` or trailer key, and a certificate that fails verification can name the
+  hosts it was issued for. A failed DNS lookup names the host it looked up, and that one is a
+  decision rather than a gap: the HTTP client's owner holds `*net.DNSError` out of that reduction,
+  and the host named is the one you configured. A proxy that echoes the token it was sent into one
+  of the other places, or a token pasted as the base URL's host, puts it in the error.
 
   One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
   a constant this package owns.

@@ -111,10 +111,7 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 
 	if resp.StatusCode != http.StatusOK {
 		httpclient.DrainClose(resp.Body)
-		return nil, &StatusError{
-			Method: http.MethodGet, Path: sharedServersRoute,
-			Status: resp.Status, Code: resp.StatusCode,
-		}
+		return nil, &StatusError{Method: http.MethodGet, Path: sharedServersRoute, Code: resp.StatusCode}
 	}
 	body, err := httpclient.ReadLimitedBody(resp.Body, DefaultMaxBodyBytes)
 	if err != nil {
@@ -133,7 +130,33 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 	}
 	var result sharedServersXML
 	if err := xml.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("parsing shared_servers XML: %w", err)
+		return nil, &sharedServersXMLError{cause: err}
 	}
 	return result.SharedServer, nil
+}
+
+// sharedServersXMLError reports a shared_servers answer encoding/xml refused.
+// It renders the route, whether the document was malformed or of another
+// shape, and a malformed document's line, never the parse error's text: that
+// quotes element names, entities and attribute values the answer wrote, which
+// can carry a credential into a consumer's logs. errors.Is still reaches the
+// parse error through Is, while no Unwrap hands its text to a caller.
+type sharedServersXMLError struct {
+	cause error
+}
+
+func (e *sharedServersXMLError) Error() string {
+	if se, ok := errors.AsType[*xml.SyntaxError](e.cause); ok {
+		return fmt.Sprintf("plex.tv %s %s: parsing XML: malformed document at line %d",
+			http.MethodGet, sharedServersRoute, se.Line)
+	}
+	return fmt.Sprintf("plex.tv %s %s: parsing XML: the document is not a shared_servers answer",
+		http.MethodGet, sharedServersRoute)
+}
+
+// GoString keeps %#v to the message, which would otherwise print the cause.
+func (e *sharedServersXMLError) GoString() string { return e.Error() }
+
+func (e *sharedServersXMLError) Is(target error) bool {
+	return errors.Is(e.cause, target)
 }

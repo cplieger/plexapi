@@ -5,7 +5,11 @@
 # path addressed. MetadataPath left the public surface because a single-item
 # path handed to a fetcher that decodes straight into the caller's rows reads a
 # keyless answer as zero rows; Client.Metadata and Client.FetchMetadataByKey
-# read one item under the keyed-answer check instead.
+# read one item under the keyed-answer check instead. StatusError.Status held
+# the answer's raw status line, whose reason phrase the server or an
+# intermediary writes, so a credential echoed into it reached every log that
+# printed the error; Code carries the status, and Error renders its standard
+# text instead.
 # docs/migrating.md carries the steps.
 github.com/cplieger/plexapi/v3: (*Client).ItemExists: removed
 github.com/cplieger/plexapi/v3: ErrNotFound: removed
@@ -13,3 +17,4 @@ github.com/cplieger/plexapi/v3: IsNotFound: removed
 github.com/cplieger/plexapi/v3: ListPath: changed from string to struct{path string; kind callKind}
 github.com/cplieger/plexapi/v3: MetadataPath: removed
 github.com/cplieger/plexapi/v3: Path: changed from string to struct{path string; kind callKind}
+github.com/cplieger/plexapi/v3: StatusError.Status: removed

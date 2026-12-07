@@ -129,10 +129,10 @@ func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (Lis
 		return ListPath{}, err
 	}
 	if metadataType != MetadataTypeMovie && metadataType != MetadataTypeEpisode {
-		return ListPath{}, fmt.Errorf("invalid metadata type %d for an updated-since listing", metadataType)
+		return ListPath{}, refuse("invalid metadata type %d for an updated-since listing", metadataType)
 	}
 	if sinceUnix < 0 {
-		return ListPath{}, fmt.Errorf("invalid updated-since bound %d", sinceUnix)
+		return ListPath{}, refuse("invalid updated-since bound %d", sinceUnix)
 	}
 	return updatedSincePath(section, metadataType, sinceUnix), nil
 }
@@ -195,7 +195,7 @@ type Page struct {
 
 func (p Page) validate() error {
 	if p.Start < 0 || p.Size <= 0 {
-		return fmt.Errorf("invalid page: start %d, size %d", p.Start, p.Size)
+		return refuse("invalid page: start %d, size %d", p.Start, p.Size)
 	}
 	return nil
 }

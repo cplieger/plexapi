@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -178,13 +180,13 @@ type Token string
 func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, errors.New("invalid Plex server URL: it does not parse as a URL")
+		return nil, refuse("invalid Plex server URL: it does not parse as a URL")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, errors.New("invalid Plex server URL: it must use the http or https scheme")
+		return nil, refuse("invalid Plex server URL: it must use the http or https scheme")
 	}
 	if parsed.Hostname() == "" {
-		return nil, errors.New("invalid Plex server URL: it must include a host")
+		return nil, refuse("invalid Plex server URL: it must include a host")
 	}
 
 	o := options{
@@ -273,6 +275,9 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	var base *http.Transport
 	if o.caSet {
 		tr, err := httpclient.CATransport(o.caPEM)
+		if errors.Is(err, httpclient.ErrNoCertsInPEM) {
+			return nil, nil, refuse("pinning Plex CA: %w", err)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("pinning Plex CA: %w", err)
 		}
@@ -329,10 +334,10 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 func (c *Client) resolvePath(path string) (string, error) {
 	ref, err := url.Parse(path)
 	if err != nil {
-		return "", errors.New("plex request path does not parse as a URL reference")
+		return "", refuse("plex request path does not parse as a URL reference")
 	}
 	if ref.IsAbs() || ref.Host != "" {
-		return "", errors.New("plex request path must be relative to the configured server")
+		return "", refuse("plex request path must be relative to the configured server")
 	}
 	return c.baseURL.ResolveReference(ref).String(), nil
 }
@@ -383,9 +388,9 @@ const (
 // header present with an empty value counts as absent, that is a config fault.
 // Only a stamped route call reports an unserved route: everything else falls to
 // the unknown answer rather than to the class a degradation arm swallows.
-func notFoundError(kind callKind, method, route, status string, h http.Header) error {
+func notFoundError(kind callKind, method, route string, h http.Header) error {
 	if h.Get(plexProtocolHeader) == "" {
-		return &StatusError{Method: method, Path: route, Status: status, Code: http.StatusNotFound}
+		return &StatusError{Method: method, Path: route, Code: http.StatusNotFound}
 	}
 	if kind == callRoute {
 		return fmt.Errorf("plex %s %s: %w", method, route, ErrRouteNotServed)
@@ -456,13 +461,13 @@ func (c *Client) refuseRowlessRoot(method, path string) error {
 		strings.TrimSuffix(resolved, "/") != strings.TrimSuffix(c.baseURL.EscapedPath(), "/") {
 		return nil
 	}
-	return fmt.Errorf("plex %s %s: request path addresses nothing; it resolves to the server root, "+
+	return refuse("plex %s %s: request path addresses nothing; it resolves to the server root, "+
 		"whose answer holds no rows, so nothing was sent: build the path with a path builder or "+
 		"RawPath, and read the root through Client.Identity", method, requestRoute(path))
 }
 
 func errEmptyPath(method string) error {
-	return fmt.Errorf("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
+	return refuse("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
@@ -503,10 +508,10 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		httpclient.DrainClose(resp.Body)
-		return notFoundError(kind, method, route, resp.Status, resp.Header)
+		return notFoundError(kind, method, route, resp.Header)
 	case resp.StatusCode != http.StatusOK:
 		httpclient.DrainClose(resp.Body)
-		return &StatusError{Method: method, Path: route, Status: resp.Status, Code: resp.StatusCode}
+		return &StatusError{Method: method, Path: route, Code: resp.StatusCode}
 	}
 
 	if result == nil {
@@ -534,6 +539,11 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	cr := &countingReader{r: io.LimitReader(body, limit)}
 	dec := json.NewDecoder(cr)
 	decErr := dec.Decode(result)
+	// The read error standing when the decode stopped, taken before the drain
+	// below reads on and replaces it. It is how a transfer that failed is told
+	// from an answer whose value a field refused, without asking what either
+	// error turns out to be.
+	readErr := cr.err
 
 	overCap := func() error {
 		c.logger.Warn("plexapi: response exceeded read cap",
@@ -545,10 +555,12 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	drain := func() { _, _ = io.Copy(io.Discard, cr) }
 
 	if decErr == nil {
-		// A decode gives io.ErrUnexpectedEOF both for a trailing scalar cut
-		// mid-token and for a transfer cut after the value, so it cannot tell
-		// a complete unusable answer from an incomplete one; the first
-		// non-whitespace byte can. Buffered() first: drain bypasses it.
+		// Whether the answer carried anything after the first value is a
+		// question about bytes, not about what they parse as: encoding/json
+		// synthesises io.ErrUnexpectedEOF both for a trailing scalar cut
+		// mid-token and for a transfer cut after the value. Probe the
+		// decoder's buffer before the raw remainder, since the drain below
+		// bypasses that buffer.
 		extra, probeErr := firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
 		drain()
 		if cr.n > maxBytes {
@@ -572,27 +584,248 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	switch {
 	case cr.n > maxBytes:
 		return overCap()
-	case errors.Is(decErr, io.EOF) && cr.n == 0:
+	case decErr == io.EOF && cr.n == 0:
 		return nil // empty body
 	// io.EOF on a non-empty body is a complete answer that starts no JSON
-	// value, a body of whitespace alone: one more unusable 200.
-	case errors.Is(decErr, io.EOF):
+	// value, a body of whitespace alone, so it answers as the other unusable
+	// 200s do. It is compared, not matched down the chain, for the reason below.
+	case decErr == io.EOF:
 		return valuelessAnswer(method, route)
-	// An unfinished transfer, which the same request can answer completely
-	// next time, stays a decode error unwrapping to its io sentinel.
-	case errors.Is(decErr, io.ErrUnexpectedEOF), isJSONError(decErr):
+	// io.ErrUnexpectedEOF is an unfinished transfer rather than a complete
+	// answer no read can use, so it stays a decode error unwrapping to its io
+	// sentinel; a field type wrapping either sentinel is the failure below.
+	case decErr == io.ErrUnexpectedEOF:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
-	default:
+	// The reader's own error is the transfer failing, and reducing its text is
+	// the HTTP client's job. Identity, not a chain match: net/http leaves
+	// io.EOF standing on a complete answer, which a field type's error may wrap.
+	case readErr != nil && decErr == readErr:
 		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(decErr))
+	default:
+		return decodeFailure(method, route, decErr, result)
 	}
 }
 
-// isJSONError reports whether err is a JSON parse/shape error (as opposed
-// to a transport read error surfaced through the decoder).
-func isJSONError(err error) bool {
-	_, isSyntax := errors.AsType[*json.SyntaxError](err)
-	_, isType := errors.AsType[*json.UnmarshalTypeError](err)
-	return isSyntax || isType
+// decodeFailure reports a JSON answer the decoder refused, decoded into
+// target. It renders a cause only where every byte of the rendering is one
+// this package can establish as its own. A *json.SyntaxError quotes one byte
+// of the answer, which cannot carry a credential, and renders with no Offset,
+// since a decoder's byte position and an integer a field type took from the
+// answer are both int64. A *json.InvalidUnmarshalError renders only where its
+// type is the value handed to the decoder, the caller's own mistake it reports.
+func decodeFailure(method, route string, err error, target any) error {
+	switch e := err.(type) {
+	case *json.SyntaxError:
+		safe := *e
+		safe.Offset = 0
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, &safe)
+	case *json.UnmarshalTypeError:
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(e, target))
+	case *json.InvalidUnmarshalError:
+		if e.Type == reflect.TypeOf(target) {
+			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
+		}
+	}
+	// Permanent, which httpclient's predicate reads before an AttemptTimeout
+	// mark a field type's own error may carry; Error delegates, so the
+	// message a consumer logs is answerDecodeError's own.
+	return httpclient.Permanent(&answerDecodeError{method: method, route: route, cause: err})
+}
+
+// answerDecodeError reports an answer a field's own unmarshaler refused. It
+// renders the route and the failure and no part of the cause: that text
+// belongs to the field's type rather than to this package, and a server or a
+// proxy chooses the bytes it quotes, which can carry a credential into a
+// consumer's logs. Unwrap keeps the cause, so a caller who owns the type
+// reads its detail deliberately instead of through every line logged.
+type answerDecodeError struct {
+	cause  error
+	method string
+	route  string
+}
+
+func (e *answerDecodeError) Error() string {
+	return fmt.Sprintf("plex %s %s: decoding response: a field's type refused the answer's value",
+		e.method, e.route)
+}
+
+// GoString keeps %#v to the message, which would otherwise print the cause.
+func (e *answerDecodeError) GoString() string { return e.Error() }
+
+func (e *answerDecodeError) Unwrap() error { return e.cause }
+
+var _ httpclient.Transient = (*answerDecodeError)(nil)
+
+// IsTransient is false: the answer that was refused is the one the server
+// holds, so a retry decodes the same bytes. The method answers a direct call,
+// and decodeFailure's Permanent mark answers httpclient's predicate, which
+// reads a cause's shape and an AttemptTimeout mark a field type returned
+// before it reads this method.
+func (*answerDecodeError) IsTransient() bool { return false }
+
+// answerSafe returns ute carrying only the strings and the type this package
+// can establish as its own, decoded into target. encoding/json puts a failed
+// value's text in Value and a map key in Field, and a field type returning
+// this type builds every one of its fields itself, so each is kept only where
+// its provenance holds: Value as a kind word encoding/json writes, Struct as
+// the name of the root type decoded into, Field through safeFieldPath, Type
+// through answerType, and Err as a strconv sentinel. Offset is dropped, like
+// every value no declaration of ours reaches.
+func answerSafe(ute *json.UnmarshalTypeError, target any) error {
+	t := reflect.TypeOf(target)
+	safe := &json.UnmarshalTypeError{
+		Value:  jsonKindWord(ute.Value),
+		Type:   answerType(t, ute.Type),
+		Struct: rootTypeName(t, ute.Struct),
+		Field:  safeFieldPath(t, ute.Field),
+	}
+	if errors.Is(ute.Err, strconv.ErrSyntax) {
+		safe.Err = strconv.ErrSyntax
+	} else if errors.Is(ute.Err, strconv.ErrRange) {
+		safe.Err = strconv.ErrRange
+	}
+	return safe
+}
+
+// answerType returns want when it is identical to a type the target reaches,
+// and the type decoded into otherwise. reflect.Type is an interface, so a
+// field type can satisfy it with a String of the answer's own bytes, or build
+// a real type with reflect.StructOf out of an identifier taken from them, and
+// only identity with a declared type establishes that the name rendered is
+// not the answer's. The replacement is never nil, because UnmarshalTypeError's
+// own Error dereferences Type.
+func answerType(t, want reflect.Type) reflect.Type {
+	if want != nil && reaches(t, want, map[reflect.Type]bool{}) {
+		return want
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
+}
+
+// reaches reports whether want is t or a type the decoder walks into from t:
+// a pointer, slice or array element, a map key or element, or an exported
+// field, which are the types encoding/json can name in an error of its own.
+// seen bounds a type that holds itself.
+func reaches(t, want reflect.Type, seen map[reflect.Type]bool) bool {
+	if t == want {
+		return true
+	}
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		return reaches(t.Elem(), want, seen)
+	case reflect.Map:
+		return reaches(t.Key(), want, seen) || reaches(t.Elem(), want, seen)
+	case reflect.Struct:
+		for _, f := range reflect.VisibleFields(t) {
+			if f.IsExported() && reaches(f.Type, want, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jsonKindWord returns the leading word of an UnmarshalTypeError's Value when
+// it is one of the six encoding/json writes there, and "" otherwise: whatever
+// follows that word is the answer's own text, and a value naming no kind came
+// from a type that wrote the whole string itself.
+func jsonKindWord(value string) string {
+	kind, _, _ := strings.Cut(value, " ")
+	switch kind {
+	case jsonKindBool, jsonKindNumber, jsonKindString, jsonKindArray, jsonKindObject, jsonKindNull:
+		return kind
+	}
+	return ""
+}
+
+// rootTypeName returns name when it names the type decoded into, which is the
+// type encoding/json names in Struct, and "" otherwise.
+func rootTypeName(t reflect.Type, name string) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if name == t.Name() {
+		return name
+	}
+	return ""
+}
+
+// safeFieldPath walks field, the dotted path an UnmarshalTypeError names, down
+// t, the type decoded into, keeping a segment the type itself names (a struct
+// field's JSON name) and writing {key} for a map key and {index} for a slice
+// or array index. Once a segment matches nothing the type names, the rest is
+// written as {key} too. Every caller decodes into a pointer, so no step of the
+// walk sees a nil type.
+func safeFieldPath(t reflect.Type, field string) string {
+	if field == "" {
+		return ""
+	}
+	segs := strings.Split(field, ".")
+	for i, seg := range segs {
+		var next reflect.Type
+		segs[i], next = fieldStep(t, seg)
+		if next == nil {
+			for j := i; j < len(segs); j++ {
+				segs[j] = "{key}"
+			}
+			break
+		}
+		t = next
+	}
+	return strings.Join(segs, ".")
+}
+
+// fieldStep is one segment of safeFieldPath: how the segment renders and the
+// type it leads to, "" and nil when t names no such segment, where the walk
+// stops. An index is written as a placeholder like a map key, because
+// encoding/json's own indexes are digits and so is a value a field type puts
+// there, which no test on the segment's own characters can tell apart.
+func fieldStep(t reflect.Type, seg string) (string, reflect.Type) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch {
+	case t.Kind() == reflect.Struct:
+		return jsonFieldType(t, seg)
+	case t.Kind() == reflect.Map:
+		return "{key}", t.Elem()
+	case t.Kind() == reflect.Slice || t.Kind() == reflect.Array:
+		return "{index}", t.Elem()
+	}
+	return "", nil
+}
+
+// jsonFieldType returns the JSON name this package declares for the field
+// encoding/json decodes name into, its tag or its Go name, and that field's
+// type; "" and nil when t declares no such field. The name returned is the
+// declaration's own spelling rather than the segment it matched, which
+// encoding/json matches case-insensitively, so a fold variant of a name we
+// declare renders as the bytes we wrote.
+func jsonFieldType(t reflect.Type, name string) (string, reflect.Type) {
+	for _, f := range reflect.VisibleFields(t) {
+		if !f.IsExported() {
+			continue
+		}
+		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch {
+		case tag == "-":
+			continue
+		case tag == "" && f.Anonymous:
+			continue
+		case tag == "":
+			tag = f.Name
+		}
+		if strings.EqualFold(tag, name) {
+			return tag, f.Type
+		}
+	}
+	return "", nil
 }
 
 // firstNonSpaceByte reports whether r holds a byte that is not JSON
@@ -619,16 +852,21 @@ func isJSONSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-// countingReader counts the bytes read through it, so decodeBody can
-// detect an over-cap body after a streaming decode.
+// countingReader counts the bytes read through it and keeps its last read
+// error, so decodeBody can detect an over-cap body after a streaming decode
+// and tell a failed transfer from a refused value.
 type countingReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	err error
+	n   int64
 }
 
 func (cr *countingReader) Read(p []byte) (int, error) {
 	n, err := cr.r.Read(p)
 	cr.n += int64(n)
+	if err != nil {
+		cr.err = err
+	}
 	return n, err
 }
 
@@ -802,14 +1040,14 @@ func fetchByKey[T any](ctx context.Context, c *Client, key RatingKey) (*T, error
 			RatingKey string `json:"ratingKey"`
 		}
 		if err := json.Unmarshal(row, &probe); err != nil {
-			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, err)
+			return nil, decodeFailure(http.MethodGet, route, err, &probe)
 		}
 		if probe.RatingKey != key.String() {
 			continue
 		}
 		var item T
 		if err := json.Unmarshal(row, &item); err != nil {
-			return nil, fmt.Errorf("plex %s %s: decoding response: %w", http.MethodGet, route, err)
+			return nil, decodeFailure(http.MethodGet, route, err, &item)
 		}
 		return &item, nil
 	}

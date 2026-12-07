@@ -1,21 +1,38 @@
 package plexapi
 
 import (
+	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"math"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+	"unicode"
+
+	"github.com/cplieger/go/httpclient"
 )
 
 // warnRecorder captures slog warnings for assertion: msgs holds each message
@@ -183,7 +200,7 @@ func TestAccessors(t *testing.T) {
 	if (&ResponseTooLargeError{Path: "/x", Limit: 5}).Error() == "" {
 		t.Error("empty ResponseTooLargeError message")
 	}
-	if (&StatusError{Method: "GET", Path: "/x", Status: "401 Unauthorized", Code: 401}).Error() == "" {
+	if (&StatusError{Method: "GET", Path: "/x", Code: 401}).Error() == "" {
 		t.Error("empty StatusError message")
 	}
 	// RedirectPolicy exposes the policy without handing out the live
@@ -806,5 +823,703 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 			}
 			assertNoCredential(t, err)
 		})
+	}
+}
+
+// rawServer answers every request with response, written byte for byte, so a
+// case controls the status line, the headers and the framing that httptest
+// always writes itself.
+func rawServer(t *testing.T, response string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+					return
+				}
+				_, _ = io.WriteString(conn, response)
+			}()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// answer200 is a complete 200 carrying body under contentType.
+func answer200(contentType, body string) string {
+	return fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		contentType, len(body), body)
+}
+
+// hostnameMismatchServer is a TLS server whose certificate names only a host
+// holding credentialToken, and that certificate's PEM, so a client pinning it
+// and dialling localhost fails hostname verification.
+func hostnameMismatchServer(t *testing.T) (base string, pemBytes []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: credentialToken + ".example"},
+		DNSNames:     []string{credentialToken + ".example"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return strings.Replace(srv.URL, "127.0.0.1", "localhost", 1), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// TestReasonPhraseNeverReachesError plants credentialToken in each place a
+// hostile server, a proxy or a man in the middle writes into an answer, then
+// asserts that no rendering a consumer logs carries it: the message, %+v and
+// %#v of every error in the chain, and every slog line the call wrote. The
+// transport shapes this package has not closed are the tripwire's below.
+func TestReasonPhraseNeverReachesError(t *testing.T) {
+	const tok = credentialToken
+	client := func(t *testing.T, base string, opts ...Option) *Client {
+		t.Helper()
+		c, err := New(base, "tok", append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	identity := func(response string) func(t *testing.T) error {
+		return func(t *testing.T) error {
+			_, err := client(t, rawServer(t, response)).Identity(t.Context())
+			return err
+		}
+	}
+	sharedServers := func(body string) func(t *testing.T) error {
+		return func(t *testing.T) error {
+			_, err := NewTV("tok", WithTVBaseURL(rawServer(t, answer200("application/xml", body)))).
+				SharedServers(t.Context(), "m")
+			return err
+		}
+	}
+	metadata := func(field string) func(t *testing.T) error {
+		return func(t *testing.T) error {
+			body := `{"MediaContainer":{"Metadata":[{"ratingKey":"1",` + field + `}]}}`
+			_, err := client(t, rawServer(t, answer200("application/json", body))).Metadata(t.Context(), "1")
+			return err
+		}
+	}
+	reason := func(code int) string {
+		return fmt.Sprintf("HTTP/1.1 %d Bearer %s\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n"+
+			"Connection: close\r\n\r\ndenied", code, tok)
+	}
+	tests := []struct {
+		name string
+		call func(t *testing.T) error
+		// wantStatus is the whole message of the *StatusError a status case
+		// answers, empty for a case that answers another error.
+		wantStatus string
+		decodes    bool
+		// causeUnbounded marks a case whose Unwrap deliberately exposes a
+		// cause this package cannot bound, a field type's own unmarshaler
+		// among them. The check then covers the renderings a consumer logs,
+		// the message, %+v, %#v and the slog lines, and not the cause a
+		// caller reaches for on purpose.
+		causeUnbounded bool
+	}{
+		{
+			name: "reason phrase 403", call: identity(reason(http.StatusForbidden)),
+			wantStatus: "plex API GET /: 403 Forbidden",
+		},
+		{name: "reason phrase 404 Plex did not write", call: func(t *testing.T) error {
+			_, err := client(t, rawServer(t, reason(http.StatusNotFound))).Metadata(t.Context(), "1")
+			return err
+		}, wantStatus: "plex API GET /library/metadata/1: 404 Not Found"},
+		{
+			name: "reason phrase unregistered code", call: identity(reason(499)),
+			wantStatus: "plex API GET /: 499",
+		},
+		{name: "reason phrase 503 after a retry", call: func(t *testing.T) error {
+			c := client(t, rawServer(t, reason(http.StatusServiceUnavailable)), WithMaxAttempts(2))
+			_, err := c.Identity(t.Context())
+			return err
+		}, wantStatus: "plex API GET /: 503 Service Unavailable"},
+		{name: "reason phrase plex.tv 403", call: func(t *testing.T) error {
+			_, err := NewTV("tok", WithTVBaseURL(rawServer(t, reason(http.StatusForbidden)))).SharedServers(t.Context(), "m")
+			return err
+		}, wantStatus: "plex API GET " + sharedServersRoute + ": 403 Forbidden"},
+
+		// net/http names no byte of the body in a chunk-length parse error, so
+		// this shape has nothing to reduce. The transport shapes that do
+		// render the answer's bytes are
+		// TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2's.
+		{
+			name: "transport bad chunked body",
+			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + tok + "\r\n"),
+		},
+
+		{name: "XML element name", call: sharedServers("<MediaContainer><" + tok + "></MediaContainer>")},
+		{name: "XML entity", call: sharedServers(`<MediaContainer><SharedServer username="&` + tok + `;"/></MediaContainer>`)},
+		{name: "XML mismatched close", call: sharedServers("<MediaContainer><SharedServer></" + tok + "></MediaContainer>")},
+		// SharedServer holds no numeric attribute, so this answer decodes.
+		{
+			name: "XML non-numeric attribute", decodes: true,
+			call: sharedServers(`<MediaContainer><SharedServer userID="` + tok + `"/></MediaContainer>`),
+		},
+		{name: "XML wrong root", call: sharedServers("<" + tok + "/>")},
+
+		{name: "JSON FlexInt", call: metadata(`"viewCount":"` + tok + `"`)},
+		{name: "JSON FlexInt64", call: metadata(`"lastViewedAt":"` + tok + `"`)},
+		{name: "JSON integer map key", call: func(t *testing.T) error {
+			var out MC[map[int]any]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"`+tok+`":1}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if ute, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok || ute.Type != reflect.TypeFor[int]() {
+				t.Errorf("err = %v, want a *json.UnmarshalTypeError for type int", err)
+			}
+			return err
+		}},
+		{name: "JSON time.Time field", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				When time.Time `json:"when"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"when":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if _, ok := errors.AsType[*time.ParseError](err); !ok {
+				t.Errorf("err = %v, want the field type's own *time.ParseError in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON netip.Addr field", causeUnbounded: true, call: func(t *testing.T) error {
+			body := `{"MediaContainer":{"Metadata":[{"ratingKey":"1","addr":"` + tok + `"}]}}`
+			c := client(t, rawServer(t, answer200("application/json", body)))
+			_, err := c.FetchMetadataByKey[struct {
+				Addr netip.Addr `json:"addr"`
+			}](t.Context(), "1")
+			if !causeQuotes(err, tok) {
+				t.Errorf("err = %v, want the field type's own error in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON field type wrapping a syntax error", causeUnbounded: true, call: func(t *testing.T) error {
+			var out MC[struct {
+				Field embeddingField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+` not json"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+				t.Errorf("err = %v, want the wrapped *json.SyntaxError in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON field type wrapping an unexpected EOF", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field embeddingField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"{\"a\":\"`+tok+`\""}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("err = %v, want the wrapped io.ErrUnexpectedEOF in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON caller type quoting its input", causeUnbounded: true, call: func(t *testing.T) error {
+			var out MC[struct {
+				Field quotingField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if !errors.Is(err, errQuotingField) {
+				t.Errorf("err = %v, want the caller type's own error in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON field type returning its own type error", call: func(t *testing.T) error {
+			var out MC[struct {
+				Field typeErrorField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if ute, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok {
+				t.Errorf("err = %v, want a *json.UnmarshalTypeError", err)
+			} else if ute.Value != "" || ute.Struct != "" {
+				t.Errorf("got Value %q Struct %q, want both dropped", ute.Value, ute.Struct)
+			}
+			return err
+		}},
+		{name: "JSON field type naming a type of its own", call: func(t *testing.T) error {
+			var out MC[struct {
+				Field overrideTypeField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+			}
+			if _, built := ute.Type.(answerNamedType); built {
+				t.Errorf("got Type %v, want one this package can establish as its own", ute.Type)
+			}
+			return err
+		}},
+		{name: "JSON field type building a type from the answer", call: func(t *testing.T) error {
+			var out MC[struct {
+				Field structOfTypeField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			if err == nil {
+				t.Fatal("nil error for a hostile answer")
+			}
+			ident := goIdentifier(tok)
+			for _, r := range renderings(err) {
+				if strings.Contains(r, ident) {
+					t.Errorf("%q renders the identifier the answer built", r)
+				}
+			}
+			return err
+		}},
+		{name: "JSON field type leaving its type nil", call: func(t *testing.T) error {
+			var out MC[struct {
+				Field nilTypeField `json:"field"`
+			}]
+			c := client(t, rawServer(t, answer200("application/json", `{"MediaContainer":{"field":"`+tok+`"}}`)))
+			err := c.GetInto(t.Context(), "/x", &out)
+			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+			}
+			if ute.Type == nil {
+				t.Error("the error a caller reaches holds a nil Type, which its own Error dereferences")
+			}
+			return err
+		}},
+		{name: "JSON field type returning the decoder's own target error", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field invalidTargetField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if _, ok := errors.AsType[*json.InvalidUnmarshalError](err); !ok {
+				t.Errorf("err = %v, want the field type's own error in the chain", err)
+			}
+			return err
+		}},
+		{name: "JSON slice element naming an index of its own", call: func(t *testing.T) error {
+			const digits = "40000000112233"
+			var out []digitFieldElem
+			c := client(t, rawServer(t, answer200("application/json", `["`+digits+`"]`)))
+			err := c.Get(t.Context(), "/x", &out)
+			ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+			}
+			if ute.Field != "{index}" {
+				t.Errorf("got Field %q, want %q", ute.Field, "{index}")
+			}
+			for _, r := range renderings(err) {
+				if strings.Contains(r, digits) {
+					t.Errorf("%q renders the digits the answer sent", r)
+				}
+			}
+			return err
+		}},
+		{name: "JSON field type wrapping a connection reset", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field resetWrappingField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("err = %v, want the field type's wrapped reset in the chain", err)
+			}
+			if httpclient.IsTransient(err) {
+				t.Errorf("err = %v reports a value a field refused as worth another attempt", err)
+			}
+			return err
+		}},
+		{name: "JSON field type returning an attempt timeout", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field timeoutMarkingField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if !httpclient.IsAttemptTimeout(err) {
+				t.Errorf("err = %v, want the field type's own retry mark in the chain", err)
+			}
+			if httpclient.IsTransient(err) {
+				t.Errorf("err = %v reports a value a field refused as worth another attempt", err)
+			}
+			if httpclient.IsTransient(fmt.Errorf("listing a section: %w", err)) {
+				t.Errorf("err = %v reports retryable under a caller's own wrap", err)
+			}
+			if ade, ok := errors.AsType[*answerDecodeError](err); !ok {
+				t.Errorf("err = %v, want this package's decode error in the chain", err)
+			} else if ade.IsTransient() {
+				t.Error("answerDecodeError.IsTransient() = true, want false")
+			}
+			return err
+		}},
+		{name: "JSON field type wrapping the body's EOF", causeUnbounded: true, call: func(t *testing.T) error {
+			var out struct {
+				Field eofQuotingField `json:"field"`
+			}
+			c := client(t, rawServer(t, answer200("application/json", `{"field":"`+tok+`"}`)))
+			err := c.Get(t.Context(), "/x", &out)
+			if !errors.Is(err, io.EOF) {
+				t.Errorf("err = %v, want the field type's wrapped io.EOF in the chain", err)
+			}
+			if strings.Contains(err.Error(), "reading body") {
+				t.Errorf("err = %q reports a value a field refused as a failed transfer", err)
+			}
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := captureLog(t)
+			err := tt.call(t)
+			switch {
+			case tt.decodes && err != nil:
+				t.Fatalf("err = %v, want the answer decoded", err)
+			case tt.decodes:
+				return
+			case err == nil:
+				t.Fatal("nil error for a hostile answer")
+			}
+			if tt.wantStatus != "" {
+				if _, ok := errors.AsType[*StatusError](err); !ok || err.Error() != tt.wantStatus {
+					t.Errorf("err = %q, want the *StatusError %q", err, tt.wantStatus)
+				}
+			}
+			chain := []error{err}
+			if !tt.causeUnbounded {
+				chain = append(chain, causeTree(err)...)
+			}
+			var rendered []string
+			for _, e := range chain {
+				rendered = append(rendered, e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e))
+			}
+			rec.mu.Lock()
+			rendered = append(rendered, rec.lines...)
+			rec.mu.Unlock()
+			for _, r := range rendered {
+				if strings.Contains(strings.ToLower(r), strings.ToLower(tok)) {
+					t.Errorf("%q renders the planted token", r)
+				}
+			}
+		})
+	}
+}
+
+// errQuotingField and quotingField are a caller-owned field type whose
+// unmarshaler quotes the bytes it refused, which a caller's own type is free
+// to do and which is why no part of such an error reaches what this package
+// renders.
+var errQuotingField = errors.New("the field refused its value")
+
+type quotingField struct{}
+
+func (*quotingField) UnmarshalJSON(b []byte) error {
+	return fmt.Errorf("%w: %s", errQuotingField, b)
+}
+
+// typeErrorField is a caller-owned field type whose unmarshaler returns a
+// *json.UnmarshalTypeError it built itself, the idiom FlexInt uses, with the
+// bytes it refused in every string encoding/json would have written. Its Value
+// names no JSON kind, which is the shape a reduction keeping Value's first
+// word renders whole.
+type typeErrorField struct{}
+
+func (*typeErrorField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{
+		Value:  value,
+		Type:   reflect.TypeFor[typeErrorField](),
+		Struct: value,
+		Field:  value,
+	}
+}
+
+// eofQuotingField is a caller-owned field type whose unmarshaler quotes the
+// bytes it refused and wraps io.EOF, the error net/http's body reader leaves
+// standing once a complete answer has been read, so a decode path telling a
+// failed transfer from a refused value by that error's chain renders this
+// one's text as the HTTP client's.
+type eofQuotingField struct{}
+
+func (*eofQuotingField) UnmarshalJSON(b []byte) error {
+	return fmt.Errorf("refusing %s: %w", b, io.EOF)
+}
+
+// embeddingField is a caller-owned field type whose unmarshaler parses an
+// embedded payload out of its string value and quotes that payload when the
+// parse fails, the commonest shape of a hand-written UnmarshalJSON. It wraps
+// encoding/json's own error, which is how a *json.SyntaxError or an
+// io.ErrUnexpectedEOF reaches this package's decode path carrying text this
+// package did not write.
+type embeddingField struct{}
+
+func (*embeddingField) UnmarshalJSON(b []byte) error {
+	var payload string
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return err
+	}
+	var out any
+	if err := json.NewDecoder(strings.NewReader(payload)).Decode(&out); err != nil {
+		return fmt.Errorf("decoding embedded payload %q: %w", payload, err)
+	}
+	return nil
+}
+
+// overrideTypeField is a caller-owned field type whose unmarshaler returns a
+// *json.UnmarshalTypeError whose Type is a reflect.Type of its own, built by
+// embedding one and overriding String with the bytes it refused: reflect.Type
+// is an interface, so a type name is no more this package's than any other
+// string in that error.
+type overrideTypeField struct{}
+
+func (*overrideTypeField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{
+		Value: jsonKindString,
+		Type:  answerNamedType{Type: reflect.TypeFor[overrideTypeField](), name: value},
+	}
+}
+
+// answerNamedType is a reflect.Type whose String is the answer's own bytes.
+type answerNamedType struct {
+	reflect.Type
+	name string
+}
+
+func (t answerNamedType) String() string { return t.name }
+
+// structOfTypeField is a caller-owned field type whose unmarshaler returns a
+// *json.UnmarshalTypeError whose Type is a genuine runtime type, built with
+// reflect.StructOf out of an identifier taken from the bytes it refused, so
+// no test of the value's authenticity tells it from a declared type.
+type structOfTypeField struct{}
+
+func (*structOfTypeField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{
+		Value: jsonKindString,
+		Type: reflect.StructOf([]reflect.StructField{{
+			Name: goIdentifier(value),
+			Type: reflect.TypeFor[string](),
+		}}),
+	}
+}
+
+// goIdentifier returns value as the exported Go identifier structOfTypeField
+// builds its type from: the letters and digits of the value after a leading
+// capital, which is every byte reflect.StructOf accepts in a field name.
+func goIdentifier(value string) string {
+	var b strings.Builder
+	b.WriteString("X")
+	for _, r := range value {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// nilTypeField is a caller-owned field type whose unmarshaler returns a
+// *json.UnmarshalTypeError with no Type at all, which encoding/json's own
+// Error dereferences, so keeping that nil would panic the caller who reads
+// the error this package hands back.
+type nilTypeField struct{}
+
+func (*nilTypeField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{Value: value, Field: value}
+}
+
+// digitFieldElem is a caller-owned element type whose unmarshaler puts the
+// digits it refused in Field, where encoding/json writes a slice index, so a
+// path keeping a segment because it is all digits renders a value the answer
+// chose.
+type digitFieldElem struct{}
+
+func (*digitFieldElem) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.UnmarshalTypeError{Value: value, Type: reflect.TypeFor[digitFieldElem](), Field: value}
+}
+
+// invalidTargetField is a caller-owned field type whose unmarshaler returns
+// encoding/json's own *json.InvalidUnmarshalError, the type that reports the
+// caller handing the decoder a target it cannot write to, with a type of its
+// own in it: that error renders only where its type is the value this package
+// handed to Decode.
+type invalidTargetField struct{}
+
+func (*invalidTargetField) UnmarshalJSON(b []byte) error {
+	var value string
+	if err := json.Unmarshal(b, &value); err != nil {
+		return err
+	}
+	return &json.InvalidUnmarshalError{Type: answerNamedType{Type: reflect.TypeFor[invalidTargetField](), name: value}}
+}
+
+// resetWrappingField is a caller-owned field type whose unmarshaler wraps a
+// connection reset, one of the causes httpclient.CauseOf reads as worth
+// another attempt, so a decode error that let the predicate reach its cause
+// would have a consumer re-send a request whose answer cannot change.
+type resetWrappingField struct{}
+
+func (*resetWrappingField) UnmarshalJSON(b []byte) error {
+	return fmt.Errorf("refusing %s: %w", b, syscall.ECONNRESET)
+}
+
+// timeoutMarkingField is a caller-owned field type whose unmarshaler returns
+// an error marked httpclient.AttemptTimeout, which httpclient's predicate
+// reads ahead of any IsTransient method, so a decode error carrying no
+// permanent mark reports a refused answer as worth another attempt.
+type timeoutMarkingField struct{}
+
+func (*timeoutMarkingField) UnmarshalJSON(b []byte) error {
+	return httpclient.AttemptTimeout(fmt.Errorf("refusing %s", b))
+}
+
+// renderings returns the strings a consumer logs for err: its message, the
+// %+v and %#v forms a structured logger reaches for, and the same three for
+// every cause in its chain, the sanitised error an errors.As lands on among
+// them.
+func renderings(err error) []string {
+	out := []string{err.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%#v", err)}
+	for _, e := range causeTree(err) {
+		out = append(out, e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e))
+	}
+	return out
+}
+
+// causeQuotes reports whether an error beneath err renders tok, which is the
+// reachability a field type that exports no error type leaves to assert on.
+func causeQuotes(err error, tok string) bool {
+	for _, e := range causeTree(err) {
+		if strings.Contains(e.Error(), tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2 asserts a leak
+// this package has not closed, so that closing it is an event rather than a
+// silence: net/http quotes the bytes it refused in a protocol parse error and
+// the hosts a certificate names, and the pinned httpclient v1.2.0 returns an
+// error carrying no *url.Error unchanged. Its untagged v2 reduces them
+// (operandClass, stdlibOperandClass, plainOperandClass), so this goes red at
+// that bump, and red too if plexapi reduces them itself, which is the other
+// repo's job. The answer either way is to invert each assertion and rename it.
+func TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2(t *testing.T) {
+	const tok = credentialToken
+	client := func(t *testing.T, base string, opts ...Option) *Client {
+		t.Helper()
+		c, err := New(base, "tok", append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	identity := func(response string) func(t *testing.T) error {
+		return func(t *testing.T) error {
+			_, err := client(t, rawServer(t, response)).Identity(t.Context())
+			return err
+		}
+	}
+	tests := []struct {
+		name string
+		call func(t *testing.T) error
+	}{
+		{
+			name: "malformed status code",
+			call: identity("HTTP/1.1 " + tok + " OK\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "malformed version",
+			call: identity(tok + " 200 OK\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "malformed header line",
+			call: identity("HTTP/1.1 200 OK\r\n" + tok + "\r\nContent-Length: 0\r\n\r\n"),
+		},
+		{
+			name: "bad Content-Length",
+			call: identity("HTTP/1.1 200 OK\r\nContent-Length: " + tok + "\r\n\r\n"),
+		},
+		{
+			name: "bad trailer key",
+			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+				"2\r\n{}\r\n0\r\n" + tok + "\r\n\r\n"),
+		},
+		{name: "x509 hostname", call: func(t *testing.T) error {
+			base, pemBytes := hostnameMismatchServer(t)
+			_, err := client(t, base, WithCACertPEM(pemBytes)).Identity(t.Context())
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.call(t)
+			if err == nil {
+				t.Fatal("nil error for a hostile answer")
+			}
+			if !strings.Contains(err.Error(), tok) {
+				t.Errorf("err = %q no longer renders the planted token: invert this assertion and rename the test", err)
+			}
+		})
+	}
+}
+
+// TestDNSLookupFailureNamesTheHost pins a rendering this library keeps: a
+// lookup that fails names the host it looked up, which is the host a caller
+// configured. go/httpclient's owner ruled *net.DNSError out of that package's
+// reduction deliberately, so this is settled behaviour rather than a gap
+// waiting on a release, and docs/migrating.md states it as the decision it is.
+func TestDNSLookupFailureNamesTheHost(t *testing.T) {
+	const host = credentialToken + ".invalid"
+	c, err := New("http://"+host, "tok", WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, lookupErr := c.Identity(t.Context())
+	if lookupErr == nil {
+		t.Fatal("nil error for a host that does not resolve")
+	}
+	if !strings.Contains(lookupErr.Error(), host) {
+		t.Errorf("err = %q does not name the host it looked up", lookupErr)
 	}
 }
