@@ -540,14 +540,11 @@ Steps:
   Any other decode failure, a field type's own unmarshaler among them, renders that category alone
   and no part of the error beneath it, which `errors.As` still reaches.
 
-  A transport error keeps the text of the standard library beneath it, and some of that text is the
-  server's or the network's. Until the HTTP client this library uses ships its reduction of that
-  text, these can hold a credential: `net/http` quotes a malformed status code, version, header
-  line, `Content-Length` or trailer key, and a certificate that fails verification can name the
-  hosts it was issued for. A failed DNS lookup names the host it looked up, and that one is a
-  decision rather than a gap: the HTTP client's owner holds `*net.DNSError` out of that reduction,
-  and the host named is the one you configured. A proxy that echoes the token it was sent into one
-  of the other places, or a token pasted as the base URL's host, puts it in the error.
+  A transport error renders no text of the standard library beneath it, because the HTTP client this library uses classifies what a round trip hands back. A malformed status code, version or `Content-Length` reads `malformed HTTP response`, and a malformed header line or trailer key reads `malformed response header`. A certificate that fails verification names the rule it broke rather than the hosts it was issued for. A proxy that echoes the token it was sent comes back as a refused tunnel or the opaque `transport failure`. `errors.As` still reaches the error underneath.
+
+  A name that does not resolve is the one transport failure the client `New` builds renders an operand into. The opaque class tells an operator nothing to act on, so the message names the host and says it did not resolve. The host is the one you handed `New`, read back from the base URL rather than from the resolver's answer. No other part of the lookup reaches the text. Configure a credential as the host and that is where it appears.
+
+  Two failed lookups name no host at all. A proxy whose own name fails says that the proxy name did not resolve, because that name came from the environment rather than from you. `TV.SharedServers` goes to plex.tv over a client of its own, which renders the class alone, so a lookup that fails there reads `transport failure`.
 
   One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
   a constant this package owns.
