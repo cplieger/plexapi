@@ -272,8 +272,8 @@ func (p *pager) rowless() error {
 func (p *pager) checkAnswer(ids []rowID, n int, total *int64) error {
 	if p.idsNameRows {
 		if i := slices.Index(ids, rowID{}); i >= 0 {
-			// The offset saturates as advance's own overflow guard does: a
-			// wrapped number would point the reader at another row.
+			// The offset saturates rather than wraps: a wrapped number would
+			// point the reader at another row.
 			at := math.MaxInt
 			if i <= math.MaxInt-p.next.Start {
 				at = p.next.Start + i

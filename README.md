@@ -103,7 +103,7 @@ Redirect refusal and TLS verification belong to the built-in transport. A client
 
 ## How it handles failures
 
-- GET requests are retried on 408, 429 and 5xx answers other than 501, 505, 506, 508, 510 and 511, and on transient network errors, with jittered exponential backoff that honors `Retry-After`. `StatusError.IsTransient` reports the same statuses. `WithMaxAttempts(1)` turns retries off.
+- GET requests are retried on 408, 429 and 5xx answers other than 501, 505, 506, 508, 510 and 511, and on transient network errors, with jittered exponential backoff that honors `Retry-After`. `StatusError.IsTransient` reports the statuses httpclient's `Do` retries by default, which are these less 429: httpclient retries a 429 only through its rate-limit option. `WithMaxAttempts(1)` turns retries off.
 - A track change or a metadata refresh is a PUT and is sent at most once, never retried.
 - Each attempt times out after 15 seconds without response headers, which makes a stalled attempt a retryable error. `WithTimeout` sets a per-request limit, 2 minutes by default, that applies only when your context has no deadline. Your deadline always wins.
 - Response bodies are capped before decoding, at 10 MB by default and 40 MB for full section listings. Both are configurable, and a body over the cap returns `*ResponseTooLargeError` instead of a cut-off decode.

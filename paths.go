@@ -56,7 +56,7 @@ type ListPath struct {
 // models: the list-cap half of the escape hatch [RawPath] opens, since a
 // hand-built listing read under the general cap fails on
 // *ResponseTooLargeError once the listing is genuinely large, which no caller
-// can act on from outside. It classifies nothing, as RawPath does not, so its
+// can act on from outside. Like RawPath it classifies nothing, so its
 // 404 is *UnknownAnswerError rather than the arm a caller degrades on, and a
 // path that is empty or resolves to the rowless server root is refused before
 // anything is sent.

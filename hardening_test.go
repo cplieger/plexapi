@@ -140,7 +140,7 @@ func TestWarnIfPlaintextURL(t *testing.T) {
 // self-signed certificate is pinned verifies; without the pin it fails.
 func TestCAPinnedTLS(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"MediaContainer":{"friendlyName":"pinned"}}`))
+		_, _ = w.Write([]byte(`{"MediaContainer":{"friendlyName":"pinned","machineIdentifier":"m-pinned"}}`))
 	}))
 	defer srv.Close()
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
@@ -1570,6 +1570,33 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 			}
 		})
 	}
+	// A dialer passed through WithHTTPClient can look up a name other than
+	// the configured host, so the host is named only when the lookup was of it.
+	dialChain := func(name string) error {
+		return &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
+			Op:  "dial",
+			Net: "tcp",
+			Err: &net.DNSError{Err: "no such host", Name: name, IsNotFound: true},
+		}}
+	}
+	t.Run("another name", func(t *testing.T) {
+		const other = "sidecar-relay.invalid"
+		otherErr := c.transportError(dialChain(other))
+		for _, name := range []string{host, other} {
+			if strings.Contains(otherErr.Error(), name) {
+				t.Errorf("err = %q names %q for a lookup of another name", otherErr, name)
+			}
+		}
+		if !strings.Contains(otherErr.Error(), "a name did not resolve") {
+			t.Errorf("err = %q does not say a name did not resolve", otherErr)
+		}
+	})
+	t.Run("the host in another case", func(t *testing.T) {
+		foldErr := c.transportError(dialChain(strings.ToLower(host)))
+		if !strings.Contains(foldErr.Error(), host+" did not resolve") {
+			t.Errorf("err = %q does not name the configured host for a lookup of it", foldErr)
+		}
+	})
 }
 
 // roundTripFunc is a http.RoundTripper built from a function, so a test can

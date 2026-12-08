@@ -138,9 +138,6 @@ const (
 // jsonKind names the kind of the JSON value data starts, the word
 // encoding/json puts first in an UnmarshalTypeError's Value.
 func jsonKind(data []byte) string {
-	if len(data) == 0 {
-		return jsonKindNumber
-	}
 	switch data[0] {
 	case '"':
 		return jsonKindString

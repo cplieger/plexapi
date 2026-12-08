@@ -90,16 +90,17 @@ func TestKeyedEndpointsRejectInvalidKeys(t *testing.T) {
 	}
 }
 
-// retryableByStatusRule is the status rule as the defining RFCs (9110, 6585,
-// 2295, 5842, 2774) define the codes: 408 and 429 ask for a later retry, and a
-// 5xx may succeed on one except those that repeat (501 Not Implemented, 505
-// HTTP Version Not Supported, 506 Variant Also Negotiates, 508 Loop Detected,
-// 510 Not Extended, 511 Network Authentication Required).
-func retryableByStatusRule(code int) bool {
+// transientByStatusRule is the status rule as the defining RFCs (9110, 6585,
+// 2295, 5842, 2774) define the codes: 408 asks for a later retry, and a 5xx
+// may succeed on one except those that repeat (501 Not Implemented, 505 HTTP
+// Version Not Supported, 506 Variant Also Negotiates, 508 Loop Detected, 510
+// Not Extended, 511 Network Authentication Required). 429 asks for one too,
+// but only httpclient's rate-limit option retries it, so it is not transient.
+func transientByStatusRule(code int) bool {
 	switch code {
-	case 408, 429:
+	case 408:
 		return true
-	case 501, 505, 506, 508, 510, 511:
+	case 429, 501, 505, 506, 508, 510, 511:
 		return false
 	}
 	return code >= 500 && code <= 599
@@ -107,7 +108,7 @@ func retryableByStatusRule(code int) bool {
 
 func TestStatusErrorTransient(t *testing.T) {
 	for code := 100; code <= 699; code++ {
-		want := retryableByStatusRule(code)
+		want := transientByStatusRule(code)
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			e := &StatusError{Method: http.MethodGet, Path: "/x", Code: code}
 			if got := e.IsTransient(); got != want {

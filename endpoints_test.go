@@ -677,6 +677,37 @@ func TestIdentityAndAdminAccount(t *testing.T) {
 	}
 }
 
+// TestIdentityRefusesAnEnvelopeNamingNoServer pins that an envelope whose
+// machineIdentifier is missing or empty is an unknown answer: a caller pinning
+// the server on first contact must not be able to remember "".
+func TestIdentityRefusesAnEnvelopeNamingNoServer(t *testing.T) {
+	for _, tt := range []struct{ name, body string }{
+		{name: "no machineIdentifier", body: `{"MediaContainer":{"friendlyName":"borg","version":"1.41.0"}}`},
+		{name: "empty machineIdentifier", body: `{"MediaContainer":{"friendlyName":"borg","machineIdentifier":""}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, _ := fixtureServer(t, map[string]string{"/": tt.body})
+			id, err := newTestClient(t, srv).Identity(t.Context())
+			if id != nil {
+				t.Errorf("Identity = %+v, want no identity", id)
+			}
+			ua, ok := errors.AsType[*UnknownAnswerError](err)
+			if !ok || !IsUnknownAnswer(err) {
+				t.Fatalf("err = %v (%T), want *UnknownAnswerError", err, err)
+			}
+			if ua.Code != http.StatusOK || ua.Method != http.MethodGet || ua.Path != "/" {
+				t.Errorf("UnknownAnswerError = %+v, want GET / with Code 200", ua)
+			}
+			if httpclient.IsTransient(err) {
+				t.Error("the same origin answers the same way, so this is not worth re-asking")
+			}
+			if msg := err.Error(); !strings.Contains(msg, "plex GET /: ") || !strings.Contains(msg, "no machineIdentifier") {
+				t.Errorf("message %q does not name the call and the missing identifier", msg)
+			}
+		})
+	}
+}
+
 // TestAdminAccountPlaceholderNeverMatches pins the exact production
 // failure: an accounts list whose only empty-name entry is the id-0
 // placeholder must never resolve as the admin when the owner is absent.

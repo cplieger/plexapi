@@ -4,19 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 )
 
 // Identity returns the server identity from GET / (name, machine ID,
 // version, platform, Plex Pass subscription, active transcode count). It is
-// the call that says which server answered, so an answer carrying no
-// MediaContainer envelope is *UnknownAnswerError rather than an identity
+// the call that says which server answered, so it returns *UnknownAnswerError
+// (Code 200) for an answer carrying no MediaContainer envelope and for an
+// envelope whose machineIdentifier is missing or empty, rather than an identity
 // whose MachineIdentifier is "": a caller pinning the server on first contact
 // would otherwise remember that empty string as the server's identity.
 func (c *Client) Identity(ctx context.Context) (*ServerIdentity, error) {
 	var resp MC[ServerIdentity]
 	if err := c.GetInto(ctx, "/", &resp); err != nil {
 		return nil, err
+	}
+	if resp.MediaContainer.MachineIdentifier == "" {
+		return nil, identitylessAnswer(http.MethodGet, "/")
 	}
 	return &resp.MediaContainer, nil
 }

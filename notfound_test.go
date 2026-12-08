@@ -1424,13 +1424,14 @@ func TestNoEnvelopeOnSingleValueReadIsUnknownAnswer(t *testing.T) {
 	}
 	// An envelope that arrived is a complete answer, so the value's fields
 	// staying zero is the server's answer rather than a missing one.
+	// Identity refuses one naming no server (TestIdentityRefusesAnEnvelopeNamingNoServer).
 	t.Run("bare envelope answers the value", func(t *testing.T) {
-		got, err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{}}`)(t)).Identity(t.Context())
+		got, err := newTestClient(t, keylessAnswerServer(`{"MediaContainer":{}}`)(t)).Providers(t.Context())
 		if err != nil {
-			t.Fatalf("Identity = %v, want the answer a server writing a bare envelope gives", err)
+			t.Fatalf("Providers = %v, want the answer a server writing a bare envelope gives", err)
 		}
-		if got.MachineIdentifier != "" {
-			t.Errorf("MachineIdentifier = %q, want the empty value the envelope carried", got.MachineIdentifier)
+		if len(got.MediaProviders) != 0 {
+			t.Errorf("MediaProviders = %+v, want the empty value the envelope carried", got.MediaProviders)
 		}
 	})
 }
