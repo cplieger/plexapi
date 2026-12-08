@@ -504,7 +504,7 @@ func TestIsConfigError(t *testing.T) {
 		{name: "403 fatal", err: &StatusError{Code: 403}, want: true},
 		{name: "404 fatal", err: &StatusError{Code: 404}, want: true},
 		{name: "408 transient", err: &StatusError{Code: 408}, want: false},
-		{name: "429 transient", err: &StatusError{Code: 429}, want: false},
+		{name: "429 rate limited", err: &StatusError{Code: 429}, want: false},
 		{name: "500 transient", err: &StatusError{Code: 500}, want: false},
 		{name: "503 transient", err: &StatusError{Code: 503}, want: false},
 		{name: "transport transient", err: errors.New("dial tcp: refused"), want: false},

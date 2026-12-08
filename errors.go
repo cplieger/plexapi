@@ -61,6 +61,8 @@ const (
 	answerCountless
 	// answerInvalidKey is a row naming a key that breaks the rating key rule.
 	answerInvalidKey
+	// answerIdentityless is an identity envelope naming no machineIdentifier.
+	answerIdentityless
 )
 
 // Error implements the error interface.
@@ -93,6 +95,11 @@ func (e *UnknownAnswerError) Error() string {
 				"the rating key rule (%s), so the answer names no show a read can use: a Plex server "+
 				"writes every rating key that way, while a wrong base URL, a non-Plex origin or a "+
 				"proxy answers whatever it holds", e.Method, e.Path, invalidKeyRule)
+		case answerIdentityless:
+			return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
+				"machineIdentifier or an empty one, so the answer names no server: pinned as \"\", "+
+				"it would match the next answer naming none and refuse the real server, while a "+
+				"Plex server names itself in every identity answer", e.Method, e.Path)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
@@ -190,23 +197,21 @@ func (e *StatusError) Error() string {
 
 var _ httpclient.Transient = (*StatusError)(nil)
 
-// IsTransient reports the answers httpclient's retry rule retries
-// ([httpclient.IsRetryableStatus]): 408, 429 and a 5xx other than 501, 505,
-// 506, 508, 510 and 511, whose answer repeats. httpclient.IsTransient then
-// classifies a *StatusError like a transient transport error.
+// IsTransient reports whether [httpclient.Do] retries e by default:
+// [httpclient.IsRetryableStatus] less 429, which only a rate-limit option
+// retries.
 func (e *StatusError) IsTransient() bool {
-	return httpclient.IsRetryableStatus(e.Code)
+	return e.Code != http.StatusTooManyRequests && httpclient.IsRetryableStatus(e.Code)
 }
 
-// IsConfigError reports whether err is a 4xx StatusError that IsTransient
-// does not report, a configuration or authorization problem that will not
-// fix itself.
+// IsConfigError reports whether err is a 4xx StatusError other than 408 and
+// 429, a configuration or authorization problem that will not fix itself.
 func IsConfigError(err error) bool {
 	se, ok := errors.AsType[*StatusError](err)
 	if !ok {
 		return false
 	}
-	return se.Code >= 400 && se.Code < 500 && !se.IsTransient()
+	return se.Code >= 400 && se.Code < 500 && !httpclient.IsRetryableStatus(se.Code)
 }
 
 // ResponseTooLargeError is returned when a response body exceeds the

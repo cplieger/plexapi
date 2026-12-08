@@ -3,6 +3,19 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
+## v3.1.0-dev.5 to v3.1.0-dev.6
+
+The library moved to the v2 module of the HTTP client it uses, `github.com/cplieger/go/httpclient/v2`.
+
+- Where you match plexapi's errors with httpclient, such as `httpclient.IsTransient` or `errors.Is(err, httpclient.ErrNoCertsInPEM)` on a refused CA pin, import `github.com/cplieger/go/httpclient/v2`. The v1 package's sentinels are other values and its helpers do not read the marks v2 sets, so they can give another answer.
+
+A transport error no longer renders the standard library's text beneath it, which a server, a proxy or a certificate could fill with a credential. Code that matched that text should match the class instead.
+
+- A malformed status code, version or `Content-Length` reads `malformed HTTP response`, and a malformed header line or trailer key reads `malformed response header`.
+- A certificate that fails verification names the rule it broke rather than the hosts it was issued for.
+- A lookup of the host you handed `New` that fails reads `<host> did not resolve`, and a proxy's own name that fails reads `the proxy name did not resolve`. No text the resolver wrote reaches the message.
+- `errors.As` still reaches the error underneath.
+
 ## v3.1.0-dev.4 to v3.1.0-dev.5
 
 A walk used to be able to end early and silently: a page of zero rows ended it with a nil error even
@@ -542,9 +555,9 @@ Steps:
 
   A transport error renders no text of the standard library beneath it, because the HTTP client this library uses classifies what a round trip hands back. A malformed status code, version or `Content-Length` reads `malformed HTTP response`, and a malformed header line or trailer key reads `malformed response header`. A certificate that fails verification names the rule it broke rather than the hosts it was issued for. A proxy that echoes the token it was sent comes back as a refused tunnel or the opaque `transport failure`. `errors.As` still reaches the error underneath.
 
-  A name that does not resolve is the one transport failure the client `New` builds renders an operand into. The opaque class tells an operator nothing to act on, so the message names the host and says it did not resolve. The host is the one you handed `New`, read back from the base URL rather than from the resolver's answer. No other part of the lookup reaches the text. Configure a credential as the host and that is where it appears.
+  A name that does not resolve is the one transport failure the client `New` builds renders an operand into. The opaque class tells an operator nothing to act on, so when the name that failed is the host you handed `New`, the message names that host and says it did not resolve. The host is read back from the base URL rather than from the resolver's answer, which is compared and never rendered. No other part of the lookup reaches the text. Configure a credential as the host and that is where it appears.
 
-  Two failed lookups name no host at all. A proxy whose own name fails says that the proxy name did not resolve, because that name came from the environment rather than from you. `TV.SharedServers` goes to plex.tv over a client of its own, which renders the class alone, so a lookup that fails there reads `transport failure`.
+  Three failed lookups name no host at all. A proxy whose own name fails says that the proxy name did not resolve, because that name came from the environment rather than from you. Any other name that fails, such as one a dialer you pass with `WithHTTPClient` looks up, says that a name did not resolve. `TV.SharedServers` goes to plex.tv over a client of its own, which renders the class alone, so a lookup that fails there reads `transport failure`.
 
   One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
   a constant this package owns.
