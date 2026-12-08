@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 )
 
 // DefaultMaxBodyBytes caps metadata, session, history, and server-info
@@ -471,6 +471,32 @@ func errEmptyPath(method string) error {
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
+// transportError renders what a failed round trip tells an operator.
+// httpclient classifies a name that did not resolve as the same opaque class
+// as a refused connection or a TLS fault, so this says a lookup failed and
+// names the host from baseURL, the value the caller handed New. No text the
+// resolver chose is rendered, the DNSError's Name included, so a name the
+// client never dialed is named by nothing here.
+func (c *Client) transportError(err error) error {
+	reduced := httpclient.LogSafeError(err)
+	if httpclient.CauseOf(err) != httpclient.CauseDNS {
+		return reduced
+	}
+	if proxyDialFailure(err) {
+		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
+	}
+	return fmt.Errorf("%s did not resolve: %w", c.baseURL.Hostname(), reduced)
+}
+
+// proxyDialFailure reports whether the dial that failed was of a proxy rather
+// than of the host this client was configured with. The built-in transport
+// keeps http.ProxyFromEnvironment, and net/http reports a proxy's own dial as
+// *net.OpError with Op "proxyconnect" (net/http/transport.go, dialConn).
+func proxyDialFailure(err error) bool {
+	op, ok := errors.AsType[*net.OpError](err)
+	return ok && op.Op == "proxyconnect"
+}
+
 // do issues one authenticated request and decodes the JSON body into result
 // (skipped when result is nil or the body is empty). A 404 is classified by
 // notFoundError against the call kind, other non-200s map to *StatusError, and
@@ -501,7 +527,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("plex %s %s: %w", method, route, httpclient.LogSafeError(err))
+		return fmt.Errorf("plex %s %s: %w", method, route, c.transportError(err))
 	}
 	defer resp.Body.Close()
 

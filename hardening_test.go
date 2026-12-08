@@ -32,7 +32,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 )
 
 // warnRecorder captures slog warnings for assertion: msgs holds each message
@@ -967,7 +967,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 		// net/http names no byte of the body in a chunk-length parse error, so
 		// this shape has nothing to reduce. The transport shapes that do
 		// render the answer's bytes are
-		// TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2's.
+		// TestTransportRefusalsRenderNoServerBytes's.
 		{
 			name: "transport bad chunked body",
 			call: identity("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + tok + "\r\n"),
@@ -1436,15 +1436,14 @@ func causeQuotes(err error, tok string) bool {
 	return false
 }
 
-// TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2 asserts a leak
-// this package has not closed, so that closing it is an event rather than a
-// silence: net/http quotes the bytes it refused in a protocol parse error and
-// the hosts a certificate names, and the pinned httpclient v1.2.0 returns an
-// error carrying no *url.Error unchanged. Its untagged v2 reduces them
-// (operandClass, stdlibOperandClass, plainOperandClass), so this goes red at
-// that bump, and red too if plexapi reduces them itself, which is the other
-// repo's job. The answer either way is to invert each assertion and rename it.
-func TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2(t *testing.T) {
+// TestTransportRefusalsRenderNoServerBytes pins the transport half of the
+// token-confidentiality contract: net/http quotes the bytes it refused in a
+// protocol parse error and the hosts a certificate names, so a credential a
+// peer echoes into one of them must not reach the rendered error. These six
+// shapes are the ones that carry such an operand, and the reduction that
+// holds them is the pinned httpclient's, so this is the residual check a pin
+// bump that stops covering one of them goes red on.
+func TestTransportRefusalsRenderNoServerBytes(t *testing.T) {
 	const tok = credentialToken
 	client := func(t *testing.T, base string, opts ...Option) *Client {
 		t.Helper()
@@ -1497,18 +1496,19 @@ func TestTransportParseErrorsLeakServerBytes_trackedToHttpclientV2(t *testing.T)
 			if err == nil {
 				t.Fatal("nil error for a hostile answer")
 			}
-			if !strings.Contains(err.Error(), tok) {
-				t.Errorf("err = %q no longer renders the planted token: invert this assertion and rename the test", err)
+			if strings.Contains(err.Error(), tok) {
+				t.Errorf("err = %q renders the planted credential", err)
 			}
 		})
 	}
 }
 
-// TestDNSLookupFailureNamesTheHost pins a rendering this library keeps: a
-// lookup that fails names the host it looked up, which is the host a caller
-// configured. go/httpclient's owner ruled *net.DNSError out of that package's
-// reduction deliberately, so this is settled behaviour rather than a gap
-// waiting on a release, and docs/migrating.md states it as the decision it is.
+// TestDNSLookupFailureNamesTheHost pins what a name that does not resolve
+// tells an operator: the host handed to New and the fact that it did not
+// resolve, so the failure is not the one opaque class httpclient renders over
+// a refused connection, a TLS fault and this alike. The host comes from
+// baseURL, so no text a resolver chose reaches the message, and a proxy's own
+// failed lookup borrows neither the host nor the claim.
 func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 	const host = credentialToken + ".invalid"
 	c, err := New("http://"+host, "tok", WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
@@ -1520,6 +1520,60 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 		t.Fatal("nil error for a host that does not resolve")
 	}
 	if !strings.Contains(lookupErr.Error(), host) {
-		t.Errorf("err = %q does not name the host it looked up", lookupErr)
+		t.Errorf("err = %q does not name the host it was configured with", lookupErr)
+	}
+	if !strings.Contains(lookupErr.Error(), "did not resolve") {
+		t.Errorf("err = %q does not say the name did not resolve", lookupErr)
+	}
+	for _, resolverText := range []string{"lookup", "no such host", "server misbehaving"} {
+		if strings.Contains(lookupErr.Error(), resolverText) {
+			t.Errorf("err = %q renders the resolver's own text %q", lookupErr, resolverText)
+		}
+	}
+	// net/http reads the proxy environment once per process, so a proxy dial
+	// is rendered here rather than driven through one.
+	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
+		Op:  "proxyconnect",
+		Net: "tcp",
+		Err: &net.DNSError{Err: "no such host", Name: "proxy.example.invalid", IsNotFound: true},
+	}}
+	// The second case is the chain httpclient's own Do hands back, which boxes
+	// the cause. proxyDialFailure reads it through errors.As, so a release that
+	// stopped forwarding As to the boxed cause would make every proxy dial
+	// borrow the configured host, and only this case would notice.
+	boxed := func(t *testing.T) error {
+		t.Helper()
+		rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, proxyChain
+		}), httpclient.RefuseAllRedirects, httpclient.TransportConfig{MaxAttempts: -1})
+		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+"/identity", nil)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		resp, doErr := rt.Do(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if doErr == nil {
+			t.Fatal("nil error from a round tripper that refused")
+		}
+		return doErr
+	}
+	for name, chain := range map[string]error{"as built": proxyChain, "as httpclient hands it back": boxed(t)} {
+		t.Run(name, func(t *testing.T) {
+			proxyErr := c.transportError(chain)
+			if strings.Contains(proxyErr.Error(), host) {
+				t.Errorf("err = %q names the configured host for a proxy's own failed lookup", proxyErr)
+			}
+			if !strings.Contains(proxyErr.Error(), "the proxy name did not resolve") {
+				t.Errorf("err = %q does not say the proxy name is the one that did not resolve", proxyErr)
+			}
+		})
 	}
 }
+
+// roundTripFunc is a http.RoundTripper built from a function, so a test can
+// hand httpclient a transport that fails the way a real proxy dial does.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

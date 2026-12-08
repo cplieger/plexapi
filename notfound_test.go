@@ -16,7 +16,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 )
 
 // Every 404 flavour the library distinguishes, each driven by a recorded
