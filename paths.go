@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Path builders own every modelled endpoint's wire grammar: its path, Plex's
@@ -228,6 +229,54 @@ func sectionItemsPagePath(section RatingKey, metadataType int, page Page) ListPa
 	q.Set("X-Plex-Container-Size", strconv.Itoa(page.Size))
 	path.path += "?" + q.Encode()
 	return path
+}
+
+// fileSearchRows is the one page a file search asks for: room for every
+// episode one file holds and the substring hits Plex counts beside them. A
+// search counting more is refused, never paged.
+const fileSearchRows = 100
+
+// itemsByFilePath returns the file search's request: one page of the
+// section's items of metadataType whose part's file Plex matches against
+// file. It refuses an invalid section key, a type other than
+// MetadataTypeMovie or MetadataTypeEpisode (a show section answers 500 to no
+// type, testdata/README.md) and a file that is not absolute, each as
+// *InputError rendering neither the key nor the file.
+func itemsByFilePath(section RatingKey, metadataType int, file string) (Path, error) {
+	if err := section.Validate(); err != nil {
+		return Path{}, err
+	}
+	if metadataType != MetadataTypeMovie && metadataType != MetadataTypeEpisode {
+		return Path{}, refuse("invalid metadata type %d for a file search", metadataType)
+	}
+	if !serverAbsolute(file) {
+		return Path{}, refuse("invalid file path for a file search: it must be absolute on the server")
+	}
+	// The captures sent a space as %20; how Plex reads a '+' there is
+	// unmeasured. QueryEscape writes a literal '+' as %2B, so none is lost.
+	q := "type=" + strconv.Itoa(metadataType) +
+		"&file=" + strings.ReplaceAll(url.QueryEscape(file), "+", "%20") +
+		"&X-Plex-Container-Start=0&X-Plex-Container-Size=" + strconv.Itoa(fileSearchRows)
+	return Path{path: sectionItemsPath(section).path + "?" + q, kind: callByObject}, nil
+}
+
+// serverAbsolute reports whether p is absolute on the server's file system,
+// which need not be this client's: rooted at "/", at a drive letter's root
+// (C:\ or C:/), or at a UNC share (\\host\share), the forms a Windows
+// server's paths take.
+func serverAbsolute(p string) bool {
+	switch {
+	case strings.HasPrefix(p, "/"):
+		return true
+	case strings.HasPrefix(p, `\\`):
+		host, rest, _ := strings.Cut(p[2:], `\`)
+		share, _, _ := strings.Cut(rest, `\`)
+		return host != "" && share != ""
+	case len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/'):
+		letter := p[0] | 0x20
+		return letter >= 'a' && letter <= 'z'
+	}
+	return false
 }
 
 // HistoryPagePath returns one page of watch history viewed at or after

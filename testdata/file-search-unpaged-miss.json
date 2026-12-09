@@ -1,0 +1,16 @@
+{
+ "MediaContainer": {
+  "size": 0,
+  "allowSync": true,
+  "art": "/:/resources/movie-fanart.jpg",
+  "identifier": "com.plexapp.plugins.library",
+  "librarySectionID": 1,
+  "librarySectionTitle": "Probe Movies",
+  "librarySectionUUID": "00000000-0000-4000-8000-000000000001",
+  "thumb": "/:/resources/movie.png",
+  "title1": "Probe Movies",
+  "title2": "All Probe Movies",
+  "viewGroup": "movie",
+  "viewMode": 65592
+ }
+}

@@ -63,6 +63,16 @@ const (
 	answerInvalidKey
 	// answerIdentityless is an identity envelope naming no machineIdentifier.
 	answerIdentityless
+	// answerSearchUncounted is a file search's envelope carrying no totalSize.
+	answerSearchUncounted
+	// answerSearchMissized is a file search's size missing or not its rows'.
+	answerSearchMissized
+	// answerSearchOverflow is a file search counting more matches than it lists.
+	answerSearchOverflow
+	// answerSearchUndercounted is a file search counting fewer than it lists.
+	answerSearchUndercounted
+	// answerSearchPartless is a file search row with no part naming a file.
+	answerSearchPartless
 )
 
 // Error implements the error interface.
@@ -100,6 +110,28 @@ func (e *UnknownAnswerError) Error() string {
 				"machineIdentifier or an empty one, so the answer names no server: pinned as \"\", "+
 				"it would match the next answer naming none and refuse the real server, while a "+
 				"Plex server names itself in every identity answer", e.Method, e.Path)
+		case answerSearchUncounted:
+			return fmt.Sprintf("plex %s %s: Plex answered a file search with an envelope carrying no "+
+				"totalSize, so nothing says its rows are every match: the search asks for a page, which "+
+				"Plex counts, and an empty answer read without the count would say no item holds the "+
+				"file", e.Method, e.Path)
+		case answerSearchMissized:
+			return fmt.Sprintf("plex %s %s: Plex answered a file search with a size that is missing or "+
+				"differs from the rows it lists, so the answer does not say it holds what it carries: a "+
+				"cut or rewritten body answers that way, while a Plex server sizes every answer by its "+
+				"rows", e.Method, e.Path)
+		case answerSearchOverflow:
+			return fmt.Sprintf("plex %s %s: Plex answered a file search counting more matches than the "+
+				"rows it lists, so the matches did not all arrive in the one page the search asks for "+
+				"and the file's holders cannot be told from the rows that came", e.Method, e.Path)
+		case answerSearchUndercounted:
+			return fmt.Sprintf("plex %s %s: Plex answered a file search counting fewer matches than the "+
+				"rows it lists, so its count and its rows contradict each other and neither places "+
+				"the rows", e.Method, e.Path)
+		case answerSearchPartless:
+			return fmt.Sprintf("plex %s %s: Plex answered a file search with a row carrying no media "+
+				"part that names a file, so the row cannot be matched against the file asked for: Plex "+
+				"sends every part of a row its section search matched", e.Method, e.Path)
 		}
 		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+

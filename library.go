@@ -13,9 +13,19 @@ import (
 // (SectionTypeMovie, SectionTypeShow) app-side. An answer carrying no
 // MediaContainer envelope is *UnknownAnswerError; one listing no section is
 // zero sections with a nil error, which reports what this server listed and
-// never what a library holds (docs/walks.md).
+// never what a library holds (docs/walks.md). A section listing no folder
+// has an empty, non-nil Locations.
 func (c *Client) Sections(ctx context.Context) ([]Section, error) {
-	return c.FetchDirectory[Section](ctx, SectionsPath())
+	secs, err := c.FetchDirectory[Section](ctx, SectionsPath())
+	if err != nil {
+		return nil, err
+	}
+	for i := range secs {
+		if secs[i].Locations == nil {
+			secs[i].Locations = []Location{}
+		}
+	}
+	return secs, nil
 }
 
 // listingPageRows is the window the whole-listing read pages with. A listing
@@ -239,6 +249,74 @@ const itemsByGUIDRoute = "/library/all"
 // and names no object, so the search sends a route call.
 func itemsByGUIDPath(guid string) string {
 	return itemsByGUIDRoute + "?" + url.Values{"guid": {guid}}.Encode()
+}
+
+// ItemsByFile returns section's items of metadataType ([MetadataTypeMovie] or
+// [MetadataTypeEpisode]) with a media part whose File equals file byte for
+// byte; two episodes stored in one file are two items. Plex matches a
+// case-insensitive substring, so a row it matched on another file is dropped.
+// No match is an empty, non-nil slice. An answer that does not account for
+// every match is *UnknownAnswerError with code 200 (docs/how-it-works.md), and
+// an invalid key, another type or a file not absolute on the server is
+// *InputError, nothing sent.
+func (c *Client) ItemsByFile(ctx context.Context, section RatingKey, metadataType int, file string) ([]Item, error) {
+	path, err := itemsByFilePath(section, metadataType, file)
+	if err != nil {
+		return nil, err
+	}
+	var resp MC[struct {
+		Size      *int64 `json:"size"`
+		TotalSize *int64 `json:"totalSize"`
+		Metadata  []Item `json:"Metadata"`
+	}]
+	if err := fetchPath(ctx, c, path, &resp); err != nil {
+		return nil, err
+	}
+	mc := resp.MediaContainer
+	if flaw, bad := fileSearchFlaw(mc.Size, mc.TotalSize, mc.Metadata); bad {
+		return nil, &UnknownAnswerError{Method: http.MethodGet, Path: requestRoute(path.path), Code: http.StatusOK, flaw: flaw}
+	}
+	held := []Item{}
+	for i := range mc.Metadata {
+		if _, holds := itemParts(&mc.Metadata[i], file); holds {
+			held = append(held, mc.Metadata[i])
+		}
+	}
+	return held, nil
+}
+
+// fileSearchFlaw names what keeps a file search's answer from accounting for
+// every match, false for an answer that does.
+func fileSearchFlaw(size, total *int64, rows []Item) (answerFlaw, bool) {
+	n := int64(len(rows))
+	switch {
+	case total == nil:
+		return answerSearchUncounted, true
+	case size == nil || *size != n:
+		return answerSearchMissized, true
+	case *total > n:
+		return answerSearchOverflow, true
+	case *total < n:
+		return answerSearchUndercounted, true
+	}
+	for i := range rows {
+		if named, _ := itemParts(&rows[i], ""); !named {
+			return answerSearchPartless, true
+		}
+	}
+	return 0, false
+}
+
+// itemParts reports whether any of item's parts names a file, and whether one
+// names file exactly.
+func itemParts(item *Item, file string) (named, holds bool) {
+	for _, m := range item.Media {
+		for _, p := range m.Part {
+			named = named || p.File != ""
+			holds = holds || p.File == file
+		}
+	}
+	return named, holds
 }
 
 // invalidKeyAnswer reports a 200 whose row names a show by a key that breaks
