@@ -3,6 +3,30 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
+## v3 to v4
+
+v4 moves the module path and holds every Plex credential as a `masked.Secret` from
+`github.com/cplieger/go/masked`, so no `fmt`, `log/slog` or `encoding/json` output shows a token,
+including a struct of yours that holds a client. A printed `masked.Secret` reads `[redacted]`; a
+printed client shows an address where its token sits. v3.1.0 never shipped as a stable release,
+so coming from v3.0.0, apply every v3.1.0 section below as well.
+
+- Import `github.com/cplieger/plexapi/v4` in place of `github.com/cplieger/plexapi/v3`, and run
+  `go get github.com/cplieger/plexapi/v4@latest`.
+- `plexapi.Token` is gone. Wrap the token where it enters your program:
+  `plexapi.New(serverURL, plexapi.Token(token))` becomes
+  `plexapi.New(serverURL, masked.NewSecret(token))`, and the same goes for `ForToken` and `NewTV`.
+  A token you already hold as a `masked.Secret` passes as it is.
+- `Client.Token()` returns a `masked.Secret`. Compare two tokens with `a.Equal(b)` in place of `==`,
+  key an in-memory map on `Key()`, and call `Reveal()` only where you set the `X-Plex-Token` header
+  of your own WebSocket dial.
+- `SharedServer.AccessToken` is a `masked.Secret`. Pass it to `ForToken` as it is, test for a
+  missing token with `IsZero()` in place of `== ""`, and compare with `Equal`. `SharedServer` no
+  longer carries XML struct tags, so code that decoded plex.tv XML into it decodes into a type of
+  its own.
+- `==` no longer compiles on a `SharedServer`, `Client` or `TV` value, since a `masked.Secret`
+  field makes them not comparable. Compare a `SharedServer`'s fields, its token with `Equal`.
+
 ## v3.1.0-dev.5 to v3.1.0-dev.6
 
 The library moved to the v2 module of the HTTP client it uses, `github.com/cplieger/go/httpclient/v2`.
