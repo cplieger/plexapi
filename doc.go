@@ -8,8 +8,9 @@
 // The X-Plex-Token grants full server access, so the client defends it on
 // every request:
 //
-//   - The token travels only in the X-Plex-Token header, never a query
-//     string.
+//   - The token is a [github.com/cplieger/go/masked.Secret] wherever the
+//     package holds one, so no printer shows it, and it is revealed only
+//     into the X-Plex-Token header, never a query string.
 //   - Redirects are never followed, because Go forwards custom headers on a
 //     cross-origin redirect.
 //   - Every request path must be server-relative. An absolute or

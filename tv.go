@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/xmlx"
 )
 
@@ -25,17 +26,21 @@ const sharedServersRoute = "/api/servers/{machineIdentifier}/shared_servers"
 
 // SharedServer is one <SharedServer> element from the plex.tv
 // shared_servers endpoint: a user the server is shared with, and the
-// user-scoped access token for it.
+// user-scoped access token for it, ready for [Client.ForToken].
 type SharedServer struct {
-	UserID      string `xml:"userID,attr"`
-	Username    string `xml:"username,attr"`
-	AccessToken string `xml:"accessToken,attr"`
+	AccessToken masked.Secret
+	UserID      string
+	Username    string
 }
 
 // sharedServersXML is the response envelope for shared_servers.
 type sharedServersXML struct {
-	XMLName      xml.Name       `xml:"MediaContainer"`
-	SharedServer []SharedServer `xml:"SharedServer"`
+	XMLName      xml.Name `xml:"MediaContainer"`
+	SharedServer []struct {
+		UserID      string `xml:"userID,attr"`
+		Username    string `xml:"username,attr"`
+		AccessToken string `xml:"accessToken,attr"`
+	} `xml:"SharedServer"`
 }
 
 // sharedServersLimits bounds the shared_servers document before encoding/xml
@@ -56,9 +61,9 @@ var sharedServersLimits = xmlx.Limits{
 // never follows redirects, so the admin token cannot be forwarded off
 // plex.tv by a compromised redirect or CDN front.
 type TV struct {
+	token      masked.Secret
 	httpClient *http.Client
 	base       string
-	token      Token
 }
 
 // TVOption configures NewTV.
@@ -75,7 +80,7 @@ func WithTVBaseURL(base string) TVOption {
 }
 
 // NewTV returns a plex.tv client authenticated with the given token.
-func NewTV(token Token, opts ...TVOption) *TV {
+func NewTV(token masked.Secret, opts ...TVOption) *TV {
 	t := &TV{
 		token: token,
 		base:  plexTVBase,
@@ -101,7 +106,7 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 		return nil, fmt.Errorf("plex.tv shared_servers: building request: %w", httpclient.LogSafeError(err))
 	}
 	req.Header.Set("Accept", "application/xml")
-	req.Header.Set("X-Plex-Token", string(t.token))
+	req.Header.Set("X-Plex-Token", t.token.Reveal())
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
@@ -132,7 +137,11 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 	if err := xml.Unmarshal(body, &result); err != nil {
 		return nil, &sharedServersXMLError{cause: err}
 	}
-	return result.SharedServer, nil
+	var out []SharedServer
+	for _, s := range result.SharedServer {
+		out = append(out, SharedServer{AccessToken: masked.NewSecret(s.AccessToken), UserID: s.UserID, Username: s.Username})
+	}
+	return out, nil
 }
 
 // sharedServersXMLError reports a shared_servers answer encoding/xml refused.

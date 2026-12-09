@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/masked"
 )
 
 // newTestClient builds a Client against srv with fast retries.
 func newTestClient(t *testing.T, srv *httptest.Server, opts ...Option) *Client {
 	t.Helper()
 	opts = append([]Option{WithBaseDelay(time.Millisecond)}, opts...)
-	c, err := New(srv.URL, "test-token", opts...)
+	c, err := New(srv.URL, masked.NewSecret("test-token"), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,7 @@ func TestNewValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := New(tt.url, "tok")
+			_, err := New(tt.url, masked.NewSecret("tok"))
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Errorf("New(%q) error = %v", tt.url, err)
@@ -63,7 +64,7 @@ func TestNewRejectsEmptyCAPEM(t *testing.T) {
 		{name: "nil", pem: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := New("https://plex:32400", "tok", WithCACertPEM(tc.pem)); err == nil {
+			if _, err := New("https://plex:32400", masked.NewSecret("tok"), WithCACertPEM(tc.pem)); err == nil {
 				t.Errorf("New(WithCACertPEM(%q)) succeeded, want a construction error", tc.pem)
 			}
 		})
@@ -452,7 +453,7 @@ func TestForToken(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := newTestClient(t, srv)
-	u := c.ForToken("user-token")
+	u := c.ForToken(masked.NewSecret("user-token"))
 	if err := u.Get(t.Context(), "/x", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +463,7 @@ func TestForToken(t *testing.T) {
 	if u.httpClient != c.httpClient {
 		t.Error("ForToken did not share the transport")
 	}
-	if c.Token() != "test-token" {
+	if !c.Token().Equal(masked.NewSecret("test-token")) {
 		t.Error("original client token mutated")
 	}
 }

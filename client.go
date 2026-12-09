@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/masked"
 )
 
 // DefaultMaxBodyBytes caps metadata, session, history, and server-info
@@ -53,7 +54,7 @@ type Client struct {
 	baseTransport *http.Transport
 	logger        *slog.Logger
 	baseURL       *url.URL
-	token         Token
+	token         masked.Secret
 	timeout       time.Duration
 	maxBody       int64
 	maxListBody   int64
@@ -163,21 +164,15 @@ func WithMaxListRows(n int64) Option {
 	}
 }
 
-// Token is a Plex authentication token, the credential sent as X-Plex-Token.
-//
-// It is a distinct type so it cannot be transposed with the server URL on
-// [New]: the two are adjacent and both are strings on the wire, and a named
-// type makes a swapped pair of variables a compile error.
-type Token string
-
 // New parses and validates baseURL (http/https scheme, non-empty host) and
 // returns a Client. Unless WithHTTPClient overrides it, the transport is:
 // OS trust store or the pinned CA from WithCACertPEM, a per-attempt
 // response-header timeout, an httpclient retry round-tripper (retryable
 // statuses and transient transport errors, honoring Retry-After), and a
 // refuse-all redirect policy. Construction warns via slog when baseURL is
-// plain http to a non-local host.
-func New(baseURL string, token Token, opts ...Option) (*Client, error) {
+// plain http to a non-local host. token is the X-Plex-Token credential; the
+// client reveals it only into that request header.
+func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
 		return nil, refuse("invalid Plex server URL: it does not parse as a URL")
@@ -227,7 +222,7 @@ func New(baseURL string, token Token, opts ...Option) (*Client, error) {
 // ForToken returns a Client for the same server and transport but a
 // different token — the per-user client for stream selection (see
 // SetAudioStream).
-func (c *Client) ForToken(token Token) *Client {
+func (c *Client) ForToken(token masked.Secret) *Client {
 	clone := *c
 	clone.token = token
 	return &clone
@@ -240,12 +235,12 @@ func (c *Client) BaseURL() *url.URL {
 	return c.baseURL.Clone()
 }
 
-// Token returns the client's token. Sanctioned in-process uses: comparing
-// tokens for cache eviction/rotation, constructing the plex.tv client
-// (NewTV) with the same credential, and authenticating a caller-owned
-// protocol upgrade (the X-Plex-Token header on a websocket dial). Never
-// log it, and never place it in a URL.
-func (c *Client) Token() Token { return c.token }
+// Token returns the client's token, for comparing tokens with
+// [masked.Secret.Equal], constructing the plex.tv client ([NewTV]) with the
+// same credential, and revealing it into the X-Plex-Token header of a
+// caller-owned protocol upgrade (a websocket dial). Never place its revealed
+// text in a URL.
+func (c *Client) Token() masked.Secret { return c.token }
 
 // RedirectPolicy returns the client's redirect policy (its CheckRedirect
 // function) so a caller-owned protocol upgrade — a websocket dialer — can
@@ -527,7 +522,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 		return fmt.Errorf("plex %s %s: building request: %w", method, route, httpclient.LogSafeError(err))
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Plex-Token", string(c.token))
+	req.Header.Set("X-Plex-Token", c.token.Reveal())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

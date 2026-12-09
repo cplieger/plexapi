@@ -1,10 +1,10 @@
 # plexapi
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/cplieger/plexapi/v3.svg)](https://pkg.go.dev/github.com/cplieger/plexapi/v3) [![Go version](https://img.shields.io/github/go-mod/go-version/cplieger/plexapi)](https://github.com/cplieger/plexapi/blob/main/go.mod)
+[![Go Reference](https://pkg.go.dev/badge/github.com/cplieger/plexapi/v4.svg)](https://pkg.go.dev/github.com/cplieger/plexapi/v4) [![Go version](https://img.shields.io/github/go-mod/go-version/cplieger/plexapi)](https://github.com/cplieger/plexapi/blob/main/go.mod)
 
 plexapi lets your Go tool read a Plex Media Server and set each user's audio and subtitle tracks. Its built-in transport keeps the X-Plex-Token on that server.
 
-It saves you writing your own Plex client, which needs the token header, the JSON envelope Plex wraps every answer in, retries and size limits. You supply the token, because it has no sign-in flow. It depends on [httpclient](https://github.com/cplieger/go/tree/main/httpclient) and [xmlx](https://github.com/cplieger/go/tree/main/xmlx) by the same author and is licensed under Apache-2.0.
+It saves you writing your own Plex client, which needs the token header, the JSON envelope Plex wraps every answer in, retries and size limits. You supply the token, because it has no sign-in flow. It depends on [httpclient](https://github.com/cplieger/go/tree/main/httpclient), [masked](https://github.com/cplieger/go/tree/main/masked) and [xmlx](https://github.com/cplieger/go/tree/main/xmlx) by the same author and is licensed under Apache-2.0.
 
 ## Why use it
 
@@ -22,14 +22,15 @@ Consider [go-plex-client](https://github.com/jrudio/go-plex-client) if your tool
 ## Install
 
 ```sh
-go get github.com/cplieger/plexapi/v3@latest
+go get github.com/cplieger/plexapi/v4@latest
 ```
 
 ## Usage
 
 ```go
-// Token is a named type: a swapped token and URL is a compile error.
-client, err := plexapi.New("http://plex:32400", plexapi.Token(token))
+// The token is a masked.Secret (github.com/cplieger/go/masked): no printer
+// shows it, and a swapped token and URL is a compile error.
+client, err := plexapi.New("http://plex:32400", masked.NewSecret(token))
 if err != nil { ... }
 
 // Library indexing: sections and their items (rating keys, GUIDs, years).
@@ -56,11 +57,12 @@ err = client.RefreshMetadata(ctx, "49915")
 
 // Plex records a track change against the user whose token sent it,
 // so change a user's tracks with a client holding that user's token.
-userClient := client.ForToken(plexapi.Token(userToken))
+userClient := client.ForToken(masked.NewSecret(userToken))
 err = userClient.SetSubtitleStream(ctx, plexapi.StreamSelection{PartID: partID, StreamID: streamID})
 
-// plex.tv: the shared users of a server, with their access tokens.
-tv := plexapi.NewTV(plexapi.Token(adminToken))
+// plex.tv: the shared users of a server, each with an access token
+// (a masked.Secret) to hand to ForToken.
+tv := plexapi.NewTV(client.Token())
 shared, err := tv.SharedServers(ctx, machineID)
 ```
 
@@ -68,7 +70,7 @@ A rating key is the number Plex gives each library item, and a GUID is an item's
 
 ```go
 pem, _ := os.ReadFile(caPath) // the caller owns file I/O
-client, err := plexapi.New(serverURL, plexapi.Token(token), plexapi.WithCACertPEM(pem))
+client, err := plexapi.New(serverURL, masked.NewSecret(token), plexapi.WithCACertPEM(pem))
 ```
 
 ## API
@@ -84,13 +86,14 @@ client, err := plexapi.New(serverURL, plexapi.Token(token), plexapi.WithCACertPE
 - To decode into your own types, pass a path builder such as `SectionItemsPath` to `FetchMetadata`, `FetchMetadataList` or `FetchDirectory`, and read one item by key with `FetchMetadataByKey`. The builder decides what a 404 means: a path that validated a rating key gives `*UnknownAnswerError`, and so does `RawPath`, the hand-built escape hatch, which classifies nothing and so fails closed onto the same error. Only a builder whose path names no object gives `ErrRouteNotServed`. A builder also carries the read cap its answer decodes under, so no call site picks one. No builder addresses a single item, because a fetcher that decodes straight into your rows reads a keyless answer there as zero rows; `FetchMetadataByKey` builds that path itself and answers `*UnknownAnswerError` unless the answer holds the key you asked for. `RawListPath` is `RawPath`'s list-cap half, for a hand-built listing whose answer would outgrow the general cap. `GetInto` calls any endpoint no typed call covers and takes the same envelope check; `Get` is that read into a result of your own, with the check yours.
 - Errors are `*UnknownAnswerError` with `IsUnknownAnswer`, `ErrRouteNotServed`, `ErrAmbiguousGUID`, `*StatusError` with `IsTransient`, `*ResponseTooLargeError`, `*IncompleteReadError` with `IsIncompleteRead`, `*InputError` with `IsInputError` and `IsConfigError`.
 
-The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/plexapi/v3). [How plexapi works](docs/how-it-works.md) explains each group's behavior, and [Upgrading](docs/migrating.md) lists what to change per release.
+The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/plexapi/v4). [How plexapi works](docs/how-it-works.md) explains each group's behavior, and [Upgrading](docs/migrating.md) lists what to change per release.
 
 ## How it protects the token
 
 The token grants full access to the server, so the client defends it on every request:
 
 - The token goes in the `X-Plex-Token` header only, never in a query string, so a logged URL cannot leak it.
+- The token is a `masked.Secret` everywhere the library holds one: the clients, `Token()` and each `SharedServer.AccessToken`. No `fmt`, `log/slog` or `encoding/json` output of any of them, or of a struct of yours that holds them, shows the token: a `masked.Secret` itself prints `[redacted]`, or nothing when it is empty, and a printed client shows an address where its token sits, or `{}` in JSON. The library reveals the text only into the `X-Plex-Token` header.
 - Redirects are refused. Go forwards custom headers on a cross-origin redirect, so a hostile 302 would hand the token to another host. The Plex API issues no redirects.
 - A request path must be relative to the server. An absolute or scheme-relative path, which would point the request at another host, is rejected before any request is built.
 - Rating keys are checked to be a decimal from 1 to the int64 maximum, with no sign and no leading zero, before they go into a URL.

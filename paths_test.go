@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/cplieger/go/masked"
 )
 
 // TestPathBuilders pins the exact wire path each builder produces. The
@@ -405,7 +407,7 @@ func TestLibraryCallCapClasses(t *testing.T) {
 // the caller supplied its own http.Client.
 func TestBaseTransport(t *testing.T) {
 	t.Run("nil for WithHTTPClient", func(t *testing.T) {
-		c, err := New("http://plex:32400", "tok", WithHTTPClient(&http.Client{}))
+		c, err := New("http://plex:32400", masked.NewSecret("tok"), WithHTTPClient(&http.Client{}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -414,7 +416,7 @@ func TestBaseTransport(t *testing.T) {
 		}
 	})
 	t.Run("clone carries header timeout and is independent", func(t *testing.T) {
-		c, err := New("http://plex:32400", "tok")
+		c, err := New("http://plex:32400", masked.NewSecret("tok"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -436,7 +438,7 @@ func TestBaseTransport(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-		c, err := New(srv.URL, "tok", WithCACertPEM(pemBytes))
+		c, err := New(srv.URL, masked.NewSecret("tok"), WithCACertPEM(pemBytes))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -457,11 +459,11 @@ func TestBaseTransport(t *testing.T) {
 		}
 	})
 	t.Run("ForToken derivation shares the base transport", func(t *testing.T) {
-		c, err := New("http://plex:32400", "tok")
+		c, err := New("http://plex:32400", masked.NewSecret("tok"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		u := c.ForToken("other")
+		u := c.ForToken(masked.NewSecret("other"))
 		if u.BaseTransport() == nil {
 			t.Error("ForToken clone lost the base transport")
 		}

@@ -33,6 +33,8 @@ import (
 	"unicode"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/masked/maskedtest"
 )
 
 // warnRecorder captures slog warnings for assertion: msgs holds each message
@@ -120,7 +122,7 @@ func TestWarnIfPlaintextURL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := captureLog(t)
-			if _, err := New(tt.url, "tok"); err != nil {
+			if _, err := New(tt.url, masked.NewSecret("tok")); err != nil {
 				t.Fatal(err)
 			}
 			warned := false
@@ -146,7 +148,7 @@ func TestCAPinnedTLS(t *testing.T) {
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
 
 	t.Run("pinned CA verifies", func(t *testing.T) {
-		c, err := New(srv.URL, "tok", WithCACertPEM(pemBytes))
+		c, err := New(srv.URL, masked.NewSecret("tok"), WithCACertPEM(pemBytes))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +161,7 @@ func TestCAPinnedTLS(t *testing.T) {
 		}
 	})
 	t.Run("unpinned fails verification", func(t *testing.T) {
-		c, err := New(srv.URL, "tok", WithMaxAttempts(1))
+		c, err := New(srv.URL, masked.NewSecret("tok"), WithMaxAttempts(1))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +174,7 @@ func TestCAPinnedTLS(t *testing.T) {
 // TestTransportErrorRedacted pins that a dial failure's error text does not
 // embed the full request URL.
 func TestTransportErrorRedacted(t *testing.T) {
-	c, err := New("http://127.0.0.1:1", "tok", WithMaxAttempts(1), WithHTTPClient(&http.Client{}))
+	c, err := New("http://127.0.0.1:1", masked.NewSecret("tok"), WithMaxAttempts(1), WithHTTPClient(&http.Client{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +191,7 @@ func TestTransportErrorRedacted(t *testing.T) {
 }
 
 func TestAccessors(t *testing.T) {
-	c, err := New("http://plex:32400/base", "tok")
+	c, err := New("http://plex:32400/base", masked.NewSecret("tok"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +214,7 @@ func TestAccessors(t *testing.T) {
 	if err := rp(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
 		t.Errorf("RedirectPolicy() = %v, want http.ErrUseLastResponse (refuse-all)", err)
 	}
-	bare, err := New("http://plex:32400", "tok", WithHTTPClient(&http.Client{}))
+	bare, err := New("http://plex:32400", masked.NewSecret("tok"), WithHTTPClient(&http.Client{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +230,7 @@ func TestAccessors(t *testing.T) {
 // and defeats the retries beneath it).
 func TestDefaultClientShape(t *testing.T) {
 	const baseURL = "http://plex:32400"
-	c, err := New(baseURL, "tok")
+	c, err := New(baseURL, masked.NewSecret("tok"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +274,7 @@ func TestBaseURLCloneImmutable(t *testing.T) {
 	// client's own credentials from every subsequent request.
 	t.Run("userinfo behind the pointer", func(t *testing.T) {
 		host := strings.TrimPrefix(srv.URL, "http://")
-		c, err := New("http://user:secret@"+host, "test-token")
+		c, err := New("http://user:secret@"+host, masked.NewSecret("test-token"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -300,7 +302,7 @@ func TestWithLoggerRoutesDiagnostics(t *testing.T) {
 	// Construction-time plaintext warning goes to the custom logger, not
 	// the (recording) default.
 	def := captureLog(t)
-	c, err := New("http://plex.example.com:32400", "tok", WithLogger(custom))
+	c, err := New("http://plex.example.com:32400", masked.NewSecret("tok"), WithLogger(custom))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +328,7 @@ func TestWithLoggerRoutesDiagnostics(t *testing.T) {
 		_, _ = w.Write(make([]byte, 64))
 	}))
 	defer srv.Close()
-	c2, err := New(srv.URL, "tok", WithLogger(custom), WithMaxBodyBytes(16))
+	c2, err := New(srv.URL, masked.NewSecret("tok"), WithLogger(custom), WithMaxBodyBytes(16))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +379,7 @@ func TestTVRefusesRedirects(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			got, err := NewTV("admin-token", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+			got, err := NewTV(masked.NewSecret("admin-token"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 			se, ok := errors.AsType[*StatusError](err)
 			if !ok || se.Code != tt.status {
 				t.Errorf("SharedServers through a %d = %v, want StatusError %d", tt.status, err, tt.status)
@@ -402,7 +404,7 @@ func TestMaxBodyBytesAtInt64Max(t *testing.T) {
 		_, _ = w.Write([]byte(answer.Body))
 	}))
 	defer srv.Close()
-	c, err := New(srv.URL, "tok", WithMaxBodyBytes(math.MaxInt64))
+	c, err := New(srv.URL, masked.NewSecret("tok"), WithMaxBodyBytes(math.MaxInt64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +429,7 @@ func TestBodyCapOptions(t *testing.T) {
 	defer srv.Close()
 
 	t.Run("raised list cap admits a big listing", func(t *testing.T) {
-		c, err := New(srv.URL, "tok", WithMaxBodyBytes(16), WithMaxListBodyBytes(1<<20))
+		c, err := New(srv.URL, masked.NewSecret("tok"), WithMaxBodyBytes(16), WithMaxListBodyBytes(1<<20))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -440,7 +442,7 @@ func TestBodyCapOptions(t *testing.T) {
 		}
 	})
 	t.Run("lowered list cap rejects", func(t *testing.T) {
-		c, err := New(srv.URL, "tok", WithMaxListBodyBytes(16))
+		c, err := New(srv.URL, masked.NewSecret("tok"), WithMaxListBodyBytes(16))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -451,7 +453,7 @@ func TestBodyCapOptions(t *testing.T) {
 		}
 	})
 	t.Run("non-positive values ignored", func(t *testing.T) {
-		c, err := New(srv.URL, "tok", WithMaxBodyBytes(0), WithMaxListBodyBytes(-5),
+		c, err := New(srv.URL, masked.NewSecret("tok"), WithMaxBodyBytes(0), WithMaxListBodyBytes(-5),
 			WithMaxListRows(-5))
 		if err != nil {
 			t.Fatal(err)
@@ -464,11 +466,11 @@ func TestBodyCapOptions(t *testing.T) {
 		}
 	})
 	t.Run("ForToken inherits caps and logger", func(t *testing.T) {
-		c, err := New(srv.URL, "tok", WithMaxListBodyBytes(1<<20))
+		c, err := New(srv.URL, masked.NewSecret("tok"), WithMaxListBodyBytes(1<<20))
 		if err != nil {
 			t.Fatal(err)
 		}
-		u := c.ForToken("other")
+		u := c.ForToken(masked.NewSecret("other"))
 		if u.maxListBody != 1<<20 || u.logger != c.logger {
 			t.Error("ForToken dropped configuration")
 		}
@@ -573,7 +575,7 @@ func TestAddressErrorsNameTheRuleAndRenderNoAddress(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := New(tt.url, "tok")
+			c, err := New(tt.url, masked.NewSecret("tok"))
 			if err == nil {
 				t.Fatalf("New(%q) = %v, nil error, want a refusal", tt.url, c)
 			}
@@ -593,7 +595,7 @@ func TestAddressErrorsNameTheRuleAndRenderNoAddress(t *testing.T) {
 // warning names the rule and no part of the address.
 func TestPlaintextWarningRendersNoAddress(t *testing.T) {
 	rec := captureLog(t)
-	if _, err := New("http://plex.example.com:32400?X-Plex-Token="+credentialToken, "tok"); err != nil {
+	if _, err := New("http://plex.example.com:32400?X-Plex-Token="+credentialToken, masked.NewSecret("tok")); err != nil {
 		t.Fatal(err)
 	}
 	warned := false
@@ -614,6 +616,77 @@ func TestPlaintextWarningRendersNoAddress(t *testing.T) {
 	if !warned {
 		t.Errorf("no plaintext warning in %v", lines)
 	}
+}
+
+// TestNoPrintingRendersTheToken prints the clients that hold the token, and a
+// consumer's structs holding them, through fmt, slog and encoding/json.
+func TestNoPrintingRendersTheToken(t *testing.T) {
+	token := masked.NewSecret(credentialToken)
+	c, err := New("http://plex:32400", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tv := NewTV(token)
+	type holder struct {
+		Client *Client
+		TV     *TV
+		Token  masked.Secret
+	}
+	type hidden struct {
+		client *Client
+		tv     *TV
+		token  masked.Secret
+	}
+	values := map[string]any{
+		"client": c, "client value": *c, "per-user client": c.ForToken(token), "tv": tv, "tv value": *tv,
+		"Token()": c.Token(), "holder": holder{c, tv, token},
+		"unexported fields": hidden{c, tv, token}, "unexported fields pointer": &hidden{c, tv, token},
+	}
+	for name, v := range values {
+		t.Run(name, func(t *testing.T) {
+			var logs strings.Builder
+			slog.New(slog.NewTextHandler(&logs, nil)).Info("m", "v", v)
+			slog.New(slog.NewJSONHandler(&logs, nil)).Info("m", "v", v)
+			for _, text := range []string{
+				fmt.Sprint(v), fmt.Sprintf("%+v", v), fmt.Sprintf("%#v", v), fmt.Sprintf("%s", v),
+				fmt.Sprintf("%q", v), fmt.Sprintf("%x", v), fmt.Sprintf("%d", v), logs.String(),
+				mustJSON(t, v),
+			} {
+				if maskedtest.Leak(text, credentialToken) {
+					t.Errorf("renders the token: %s", text)
+				}
+			}
+		})
+	}
+}
+
+// TestNoTokenHolderHasAFieldInClear walks the types that hold a token, so a
+// field that could carry one in clear fails whether or not a test filled it.
+func TestNoTokenHolderHasAFieldInClear(t *testing.T) {
+	allow := maskedtest.Allow{
+		Types: []reflect.Type{
+			reflect.TypeFor[http.Client](), reflect.TypeFor[http.Transport](),
+			reflect.TypeFor[slog.Logger](), reflect.TypeFor[url.URL](),
+		},
+		Fields: []maskedtest.Field{
+			{In: reflect.TypeFor[TV](), Name: "base"},
+			{In: reflect.TypeFor[SharedServer](), Name: "UserID"},
+			{In: reflect.TypeFor[SharedServer](), Name: "Username"},
+		},
+	}
+	for _, line := range maskedtest.Unmasked(allow,
+		reflect.TypeFor[*Client](), reflect.TypeFor[*TV](), reflect.TypeFor[SharedServer]()) {
+		t.Error(line)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // TestErrorPathsRenderNoCredential walks every error a request target reaches,
@@ -663,7 +736,7 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close()
-	unreachable, err := New(deadURL, "tok", WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
+	unreachable, err := New(deadURL, masked.NewSecret("tok"), WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -789,12 +862,12 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 		call func(t *testing.T) error
 	}{
 		{name: "unparseable plex.tv target", call: func(t *testing.T) error {
-			tv := NewTV("tok", WithTVBaseURL("http://\x7f"))
+			tv := NewTV(masked.NewSecret("tok"), WithTVBaseURL("http://\x7f"))
 			_, err := tv.SharedServers(t.Context(), credentialToken)
 			return err
 		}},
 		{name: "transport error", call: func(t *testing.T) error {
-			tv := NewTV("tok", WithTVBaseURL("http://127.0.0.1:1"))
+			tv := NewTV(masked.NewSecret("tok"), WithTVBaseURL("http://127.0.0.1:1"))
 			_, err := tv.SharedServers(t.Context(), credentialToken)
 			return err
 		}},
@@ -803,7 +876,7 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 			}))
 			defer srv.Close()
-			_, err := NewTV("tok", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
+			_, err := NewTV(masked.NewSecret("tok"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
 			return err
 		}},
 		{name: "over the read cap", call: func(t *testing.T) error {
@@ -811,7 +884,7 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 				_, _ = w.Write(make([]byte, DefaultMaxBodyBytes+10))
 			}))
 			defer srv.Close()
-			_, err := NewTV("tok", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
+			_, err := NewTV(masked.NewSecret("tok"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
 			return err
 		}},
 	}
@@ -898,7 +971,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 	const tok = credentialToken
 	client := func(t *testing.T, base string, opts ...Option) *Client {
 		t.Helper()
-		c, err := New(base, "tok", append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
+		c, err := New(base, masked.NewSecret("tok"), append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -912,7 +985,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 	}
 	sharedServers := func(body string) func(t *testing.T) error {
 		return func(t *testing.T) error {
-			_, err := NewTV("tok", WithTVBaseURL(rawServer(t, answer200("application/xml", body)))).
+			_, err := NewTV(masked.NewSecret("tok"), WithTVBaseURL(rawServer(t, answer200("application/xml", body)))).
 				SharedServers(t.Context(), "m")
 			return err
 		}
@@ -960,7 +1033,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			return err
 		}, wantStatus: "plex API GET /: 503 Service Unavailable"},
 		{name: "reason phrase plex.tv 403", call: func(t *testing.T) error {
-			_, err := NewTV("tok", WithTVBaseURL(rawServer(t, reason(http.StatusForbidden)))).SharedServers(t.Context(), "m")
+			_, err := NewTV(masked.NewSecret("tok"), WithTVBaseURL(rawServer(t, reason(http.StatusForbidden)))).SharedServers(t.Context(), "m")
 			return err
 		}, wantStatus: "plex API GET " + sharedServersRoute + ": 403 Forbidden"},
 
@@ -1447,7 +1520,7 @@ func TestTransportRefusalsRenderNoServerBytes(t *testing.T) {
 	const tok = credentialToken
 	client := func(t *testing.T, base string, opts ...Option) *Client {
 		t.Helper()
-		c, err := New(base, "tok", append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
+		c, err := New(base, masked.NewSecret("tok"), append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1511,7 +1584,7 @@ func TestTransportRefusalsRenderNoServerBytes(t *testing.T) {
 // failed lookup borrows neither the host nor the claim.
 func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 	const host = credentialToken + ".invalid"
-	c, err := New("http://"+host, "tok", WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
+	c, err := New("http://"+host, masked.NewSecret("tok"), WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/masked"
 )
 
 // Error-path coverage: every typed endpoint must propagate a transport-level
@@ -63,7 +64,7 @@ func TestEndpointsPropagateServerErrors(t *testing.T) {
 }
 
 func TestKeyedEndpointsRejectInvalidKeys(t *testing.T) {
-	c, err := New("http://plex:32400", "tok")
+	c, err := New("http://plex:32400", masked.NewSecret("tok"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func TestStatusErrorTransient(t *testing.T) {
 }
 
 func TestResolvePathRejectsGarbage(t *testing.T) {
-	c, err := New("http://plex:32400", "tok")
+	c, err := New("http://plex:32400", masked.NewSecret("tok"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func TestResolvePathRejectsGarbage(t *testing.T) {
 }
 
 func TestCountSectionItemsRejectsBadSection(t *testing.T) {
-	c, err := New("http://plex:32400", "tok")
+	c, err := New("http://plex:32400", masked.NewSecret("tok"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,14 +147,14 @@ func TestCountSectionItemsRejectsBadSection(t *testing.T) {
 
 func TestWithTVHTTPClientOption(t *testing.T) {
 	hc := &http.Client{}
-	tv := NewTV("tok", WithTVHTTPClient(hc))
+	tv := NewTV(masked.NewSecret("tok"), WithTVHTTPClient(hc))
 	if tv.httpClient != hc {
 		t.Error("WithTVHTTPClient did not install the client")
 	}
 }
 
 func TestSharedServersTransportError(t *testing.T) {
-	tv := NewTV("tok", WithTVBaseURL("http://127.0.0.1:1"))
+	tv := NewTV(masked.NewSecret("tok"), WithTVBaseURL("http://127.0.0.1:1"))
 	if _, err := tv.SharedServers(t.Context(), "m"); err == nil {
 		t.Error("nil error for unreachable plex.tv")
 	}
@@ -181,7 +182,7 @@ func TestSharedServersMalformedXML(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer srv.Close()
-			_, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+			_, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 			if err == nil || err.Error() != tt.want {
 				t.Fatalf("err = %v, want %q", err, tt.want)
 			}
@@ -399,7 +400,7 @@ func TestSharedServersOversizedBody(t *testing.T) {
 		_, _ = w.Write(make([]byte, DefaultMaxBodyBytes+10))
 	}))
 	defer srv.Close()
-	_, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+	_, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("err = %v, want too-large rejection", err)
 	}
@@ -450,13 +451,13 @@ func firstErr[T any](seq iter.Seq2[T, error]) error {
 
 func inputRefusals(t *testing.T) []inputRefusal {
 	t.Helper()
-	c, err := New("http://plex:32400", "tok")
+	c, err := New("http://plex:32400", masked.NewSecret("tok"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
 	newErr := func(base string, opts ...Option) func() error {
-		return func() error { _, err := New(base, "tok", opts...); return err }
+		return func() error { _, err := New(base, masked.NewSecret("tok"), opts...); return err }
 	}
 	const key = "invalid rating key: a rating key must be a canonical decimal integer"
 	return []inputRefusal{
@@ -503,7 +504,7 @@ func TestInputRefusalsAreInputErrors(t *testing.T) {
 		})
 	}
 	t.Run("CA pin wraps its cause", func(t *testing.T) {
-		_, err := New("https://plex", "tok", WithCACertPEM([]byte("not a pem")))
+		_, err := New("https://plex", masked.NewSecret("tok"), WithCACertPEM([]byte("not a pem")))
 		if !errors.Is(err, httpclient.ErrNoCertsInPEM) {
 			t.Errorf("err = %v, want it to wrap httpclient.ErrNoCertsInPEM", err)
 		}

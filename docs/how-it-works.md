@@ -1,10 +1,10 @@
 # How plexapi works
 
-This page covers the contract of each plexapi call group, for developers who need the defaults, the read caps, the types and the error classes before they build on it. The generated reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/plexapi/v3).
+This page covers the contract of each plexapi call group, for developers who need the defaults, the read caps, the types and the error classes before they build on it. The generated reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/plexapi/v4).
 
 ## Building a client
 
-`New(baseURL, token, ...Option)` checks that the base URL uses `http` or `https` and names a host, then builds the transport. `Token` is its own type, so passing the token and the URL in the wrong order is a compile error rather than a URL parse failure at run time. `ForToken` and `NewTV` take a `Token` too. An untyped string literal still converts to `Token`, which is why `New` still validates the URL.
+`New(baseURL, token, ...Option)` checks that the base URL uses `http` or `https` and names a host, then builds the transport. The token is a `masked.Secret` from `github.com/cplieger/go/masked`, so passing the token and the URL in the wrong order is a compile error, and no printer shows it: `fmt`, `log/slog` and `encoding/json` render a `masked.Secret` as `[redacted]`, and a printed client shows no part of its token. `ForToken` and `NewTV` take a `masked.Secret` too. The client reveals the token only into the `X-Plex-Token` header.
 
 | Option | Default | What it sets |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 
 `ForToken(token)` returns a client for the same server and connection pool with a different token. Use it for track changes, which Plex records against the user whose token sent the request.
 
-`BaseURL()` returns a copy of the server URL, so changing it never retargets the client. `Token()` returns the token, for comparing tokens, building the plex.tv client or authenticating your own WebSocket dial. Never log it or put it in a URL.
+`BaseURL()` returns a copy of the server URL, so changing it never retargets the client. `Token()` returns the token as a `masked.Secret`, for comparing tokens with `Equal`, building the plex.tv client or authenticating your own WebSocket dial with `Token().Reveal()` in its `X-Plex-Token` header. Never put the revealed text in a URL.
 
 `BaseTransport()` returns an independent copy of the hardened transport, with the same CA trust and per-attempt header timeout and without the retry layer. `RedirectPolicy()` returns the redirect function. Together they let your own WebSocket dialer keep the CA pin and refuse redirects. `BaseTransport()` returns nil under `WithHTTPClient`, and `RedirectPolicy()` returns nil when that client sets none.
 
@@ -94,7 +94,7 @@ Plex stores track selection per user. A track change is recorded against the use
 
 ## The plex.tv client
 
-`NewTV(token)` returns a client for plex.tv, and `SharedServers(machineID)` lists the users a server is shared with, each with a user-scoped access token. Its built-in HTTP client has a 30-second timeout, refuses redirects, verifies TLS against the OS trust store and does not retry.
+`NewTV(token)` returns a client for plex.tv, and `SharedServers(machineID)` lists the users a server is shared with, each with a user-scoped access token held as a `masked.Secret`, which `ForToken` takes as it is. Its built-in HTTP client has a 30-second timeout, refuses redirects, verifies TLS against the OS trust store and does not retry.
 
 The answer is XML, read under the 10 MB cap and checked by xmlx against fixed size and depth limits before it is parsed. An empty body returns zero servers rather than an error, because plex.tv answers one in place of an empty `<MediaContainer/>`. The envelope check the Errors section below describes does not reach it: that check follows the `MC` envelope the JSON reads decode through, and this answer is XML, so nothing in it says an envelope was asked for. `WithTVHTTPClient` and `WithTVBaseURL` replace the client and the address, for tests. A client passed with `WithTVHTTPClient` must set its own timeout and refuse redirects itself.
 

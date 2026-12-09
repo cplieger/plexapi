@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/masked/maskedtest"
 	"github.com/cplieger/go/xmlx"
 )
 
@@ -584,7 +587,7 @@ func TestCountSectionItems(t *testing.T) {
 		}
 	})
 	t.Run("invalid section key rejected before any request", func(t *testing.T) {
-		c, _ := New("http://plex:32400", "tok")
+		c, _ := New("http://plex:32400", masked.NewSecret("tok"))
 		if _, err := c.CountSectionItems(t.Context(), "3; DROP", 4); err == nil {
 			t.Error("non-numeric section key accepted")
 		}
@@ -805,22 +808,42 @@ func TestSharedServers(t *testing.T) {
 			</MediaContainer>`))
 		}))
 		defer srv.Close()
-		tv := NewTV("admin-token", WithTVBaseURL(srv.URL))
+		tv := NewTV(masked.NewSecret("admin-token"), WithTVBaseURL(srv.URL))
 		got, err := tv.SharedServers(t.Context(), "machine-1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 2 || got[0].Username != "alice" || got[1].AccessToken != "tok-b" {
+		if len(got) != 2 || got[0].Username != "alice" || !got[1].AccessToken.Equal(masked.NewSecret("tok-b")) {
 			t.Errorf("SharedServers = %+v", got)
 		}
 		if gotPath != "/api/servers/machine-1/shared_servers" || gotToken != "admin-token" {
 			t.Errorf("path=%q token=%q", gotPath, gotToken)
 		}
 	})
+	t.Run("no printing renders a user's token", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`<MediaContainer><SharedServer userID="7" username="alice" accessToken="` + credentialToken + `"/></MediaContainer>`))
+		}))
+		defer srv.Close()
+		got, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("SharedServers = %+v, %v, want one user", got, err)
+		}
+		if got[0].AccessToken.Reveal() != credentialToken {
+			t.Errorf("AccessToken reveals %q, want the decoded token", got[0].AccessToken.Reveal())
+		}
+		var logs strings.Builder
+		slog.New(slog.NewJSONHandler(&logs, nil)).Info("m", "shared", got)
+		for _, text := range []string{fmt.Sprintf("%+v", got), fmt.Sprintf("%#v", got), logs.String()} {
+			if maskedtest.Leak(text, credentialToken) {
+				t.Errorf("renders the token: %s", text)
+			}
+		}
+	})
 	t.Run("empty body is zero servers", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		defer srv.Close()
-		got, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+		got, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 		if err != nil || got != nil {
 			t.Errorf("= %v, %v", got, err)
 		}
@@ -834,7 +857,7 @@ func TestSharedServers(t *testing.T) {
 			_, _ = w.Write([]byte(deep))
 		}))
 		defer srv.Close()
-		got, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+		got, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 		if got != nil {
 			t.Errorf("SharedServers = %+v, want nil", got)
 		}
@@ -856,7 +879,7 @@ func TestSharedServers(t *testing.T) {
 			</MediaContainer>`))
 		}))
 		defer srv.Close()
-		got, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+		got, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 		if err != nil {
 			t.Fatalf("SharedServers = %v, want the document accepted", err)
 		}
@@ -869,7 +892,7 @@ func TestSharedServers(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
 		defer srv.Close()
-		_, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+		_, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 		se, ok := errors.AsType[*StatusError](err)
 		if !ok || se.Code != 401 {
 			t.Fatalf("err = %v, want 401 StatusError", err)
@@ -885,7 +908,7 @@ func TestSharedServers(t *testing.T) {
 			_, _ = w.Write([]byte(`<MediaContainer/>`))
 		}))
 		defer srv.Close()
-		_, err := NewTV("t", WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m/../../evil")
+		_, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m/../../evil")
 		if err != nil {
 			t.Fatal(err)
 		}
