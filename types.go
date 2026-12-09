@@ -401,12 +401,21 @@ type TranscodeSession struct {
 }
 
 // Section is a library section from GET /library/sections. ScannedAt is
-// the last scan as unix seconds, nil when Plex omits it.
+// the last scan as unix seconds, nil when Plex omits it. Locations are the
+// section's folders as the server sees them, in the order Plex lists them.
 type Section struct {
 	ScannedAt *FlexInt64 `json:"scannedAt,omitempty"`
 	Key       string     `json:"key"`
 	Title     string     `json:"title"`
 	Type      string     `json:"type"`
+	Locations []Location `json:"Location"`
+}
+
+// Location is one folder of a [Section]: Path is the folder as the server
+// sees it, on the server's own file system.
+type Location struct {
+	Path string  `json:"path"`
+	ID   FlexInt `json:"id"`
 }
 
 // Section type strings and metadata type IDs used in section filters.

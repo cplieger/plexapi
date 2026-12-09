@@ -26,6 +26,8 @@ so coming from v3.0.0, apply every v3.1.0 section below as well.
   its own.
 - `==` no longer compiles on a `SharedServer`, `Client` or `TV` value, since a `masked.Secret`
   field makes them not comparable. Compare a `SharedServer`'s fields, its token with `Equal`.
+- `==` no longer compiles on a `Section` value, and a `Section` can no longer key a map, since its
+  `Locations` field is a slice. Compare or key on its `Key`.
 
 ## v3.1.0-dev.5 to v3.1.0-dev.6
 

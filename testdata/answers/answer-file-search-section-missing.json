@@ -1,0 +1,10 @@
+{
+ "request": "GET /library/sections/99/all?type=1&file=%2Fdata%2Fplexmedia%2Fmovies%2FProbe%20Movie%20%282020%29%2FProbe%20Movie%20%282020%29.mkv, a section key this server does not hold",
+ "pms": "1.43.6.11212",
+ "status": 404,
+ "headers": {
+  "Content-Type": "text/html",
+  "X-Plex-Protocol": "1.0"
+ },
+ "body": "<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>"
+}
