@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -22,7 +21,7 @@ func TestItemsByFilePath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The file parameter is the one file-search-section-paged-0-1 sent.
+		// The request answer-file-search-movie-hit.json was recorded under.
 		want := "/library/sections/1/all?type=1" +
 			"&file=%2Fdata%2Fplexmedia%2Fmovies%2FProbe%20Movie%20%282020%29%2FProbe%20Movie%20%282020%29.mkv" +
 			"&X-Plex-Container-Start=0&X-Plex-Container-Size=100"
@@ -146,30 +145,44 @@ func TestSectionLocations(t *testing.T) {
 	})
 }
 
-// probeMovie is the file testdata/file-search-paged-hit.json's one row holds.
+// probeMovie is the movie file the recorded searches ask for, held by item 3.
 const probeMovie = "/data/plexmedia/movies/Probe Movie (2020)/Probe Movie (2020).mkv"
 
-// fileSearchServer answers every request with body, as Plex writes a 200,
-// and returns the request URIs it was sent.
-func fileSearchServer(t *testing.T, body string) (*httptest.Server, func() []string) {
+// fileSearchServer answers every request with body, as Plex writes a 200.
+func fileSearchServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
-	var (
-		mu   sync.Mutex
-		sent []string
-	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		sent = append(sent, r.URL.RequestURI())
-		mu.Unlock()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(plexProtocolHeader, "1.0")
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
-	return srv, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(sent)
-	}
+	return srv
+}
+
+// recordedRequestServer replays testdata/answers/<name>.json, status and
+// headers included, only to the request line it was recorded under, and
+// fails the test on any other request: an answer measures only what was
+// asked. It returns the number of requests served.
+func recordedRequestServer(t *testing.T, name string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	a := loadAnswer(t, name)
+	line, _, _ := strings.Cut(a.Request, ": ")
+	var served atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Method + " " + r.URL.RequestURI(); got != line {
+			t.Errorf("sent %q, want the recorded %q", got, line)
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		served.Add(1)
+		for name, value := range a.Headers {
+			w.Header()[name] = []string{value}
+		}
+		w.WriteHeader(a.Status)
+		_, _ = w.Write([]byte(a.Body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &served
 }
 
 func testdataBody(t *testing.T, name string) string {
@@ -204,43 +217,84 @@ func itemKeys(items []Item) []string {
 	return keys
 }
 
+// TestItemsByFileRecorded replays the file searches testdata/README.md lists
+// from Plex Media Server 1.43.7.11114, each beside the by-key answer of every
+// item it returns.
+func TestItemsByFileRecorded(t *testing.T) {
+	const (
+		movies = "/data/plexmedia/movies/"
+		season = "/data/plexmedia/tv/Probe Show/Season 01/"
+	)
+	tests := []struct {
+		name, answer string
+		section      RatingKey
+		file         string
+		want         []string
+		mtype        int
+	}{
+		{
+			name: "a counted zero is no match", answer: "counted-zero", section: "1", mtype: MetadataTypeMovie,
+			file: movies + "No Such Movie (1999)/No Such Movie (1999).mkv", want: []string{},
+		},
+		{
+			name: "a movie hit", answer: "movie-hit", section: "1", mtype: MetadataTypeMovie,
+			file: probeMovie, want: []string{"3"},
+		},
+		{
+			name: "a show-section hit", answer: "show-hit", section: "2", mtype: MetadataTypeEpisode,
+			file: season + "Probe Show - S01E01.mkv", want: []string{"9"},
+		},
+		{
+			name: "both episodes of a two-episode file", answer: "two-episode-file", section: "2", mtype: MetadataTypeEpisode,
+			file: season + "Probe Show - S01E03-E04.mkv", want: []string{"11", "12"},
+		},
+		{
+			name: "a multipart movie by its second part", answer: "multipart", section: "1", mtype: MetadataTypeMovie,
+			file: movies + "Part Film (2020)/Part Film (2020) - pt2.mkv", want: []string{"2"},
+		},
+		// Plex lists item 3 for the lowercased path, and item 3's part is the
+		// mixed-case file.
+		{
+			name: "a case-only hit is no match", answer: "case-only", section: "1", mtype: MetadataTypeMovie,
+			file: strings.ToLower(probeMovie), want: []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, served := recordedRequestServer(t, "answer-file-search-"+tt.answer)
+			items, err := newTestClient(t, srv).ItemsByFile(t.Context(), tt.section, tt.mtype, tt.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := served.Load(); n != 1 {
+				t.Errorf("%d recorded requests served, want exactly 1", n)
+			}
+			if items == nil {
+				t.Fatal("items is nil, want a non-nil slice")
+			}
+			if got := itemKeys(items); !slices.Equal(got, tt.want) {
+				t.Fatalf("keys = %v, want %v in the answer's order", got, tt.want)
+			}
+			for i := range items {
+				if !slices.Contains(partFiles(items[i]), tt.file) {
+					t.Errorf("item %s parts = %q, want one naming %q byte for byte", items[i].RatingKey, partFiles(items[i]), tt.file)
+				}
+				byKeySrv, _ := recordedRequestServer(t, "answer-file-search-"+tt.answer+"-item-"+items[i].RatingKey)
+				byKey, err := newTestClient(t, byKeySrv).Metadata(t.Context(), RatingKey(items[i].RatingKey))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := partFiles(items[i]), partFiles(*byKey); !slices.Equal(got, want) {
+					t.Errorf("item %s parts = %q, want every part its by-key answer holds, %q", items[i].RatingKey, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestItemsByFile(t *testing.T) {
-	t.Run("the recorded hit asks one page and answers its item", func(t *testing.T) {
-		srv, sent := fileSearchServer(t, testdataBody(t, "file-search-paged-hit.json"))
-		items, err := newTestClient(t, srv).ItemsByFile(t.Context(), "1", MetadataTypeMovie, probeMovie)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := itemKeys(items); len(got) != 1 || got[0] != "1" {
-			t.Errorf("keys = %v, want [1]", got)
-		}
-		want, _ := itemsByFilePath("1", MetadataTypeMovie, probeMovie)
-		if got := sent(); len(got) != 1 || got[0] != want.String() {
-			t.Errorf("sent %q, want exactly %q", got, want.String())
-		}
-	})
-	// Plex answered the lowercased path with this same row, unpaged
-	// (testdata/README.md, file-search-section-lowercase).
-	t.Run("a case-only hit is no match", func(t *testing.T) {
-		srv, _ := fileSearchServer(t, testdataBody(t, "file-search-paged-hit.json"))
-		items, err := newTestClient(t, srv).ItemsByFile(t.Context(), "1", MetadataTypeMovie, strings.ToLower(probeMovie))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if items == nil || len(items) != 0 {
-			t.Errorf("items = %#v, want an empty, non-nil slice", items)
-		}
-	})
-	t.Run("a counted zero is an empty, non-nil answer", func(t *testing.T) {
-		srv, _ := fileSearchServer(t, `{"MediaContainer":{"size":0,"totalSize":0,"offset":0}}`)
-		items, err := newTestClient(t, srv).ItemsByFile(t.Context(), "1", MetadataTypeMovie, probeMovie)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if items == nil || len(items) != 0 {
-			t.Errorf("items = %#v, want an empty, non-nil slice", items)
-		}
-	})
+	// No recording lists a substring hit beside an exact holder, so this body
+	// is built; the case-only recording is Plex's measured substring match.
 	t.Run("keeps every exact holder and drops substring hits", func(t *testing.T) {
 		const file = "/tv/Show/S01E01-E02.mkv"
 		body := searchAnswer(4, 4,
@@ -248,27 +302,13 @@ func TestItemsByFile(t *testing.T) {
 			searchRow("12", "/tv/Show/S01E01-E02.mkv.bak"),
 			searchRow("13", file),
 			searchRow("14", "/TV/Show/S01E01-E02.mkv"))
-		srv, _ := fileSearchServer(t, body)
+		srv := fileSearchServer(t, body)
 		items, err := newTestClient(t, srv).ItemsByFile(t.Context(), "2", MetadataTypeEpisode, file)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := itemKeys(items); len(got) != 2 || got[0] != "11" || got[1] != "13" {
 			t.Errorf("keys = %v, want [11 13] in the answer's order", got)
-		}
-	})
-	t.Run("a multipart item matches on its second part", func(t *testing.T) {
-		const file = "/m/Film (2001)/Film - pt2.mkv"
-		srv, _ := fileSearchServer(t, searchAnswer(1, 1, searchRow("21", "/m/Film (2001)/Film - pt1.mkv", file)))
-		items, err := newTestClient(t, srv).ItemsByFile(t.Context(), "1", MetadataTypeMovie, file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := itemKeys(items); len(got) != 1 || got[0] != "21" {
-			t.Errorf("keys = %v, want [21]", got)
-		}
-		if len(items[0].Media) != 1 || len(items[0].Media[0].Part) != 2 {
-			t.Errorf("item = %+v, want both parts kept", items[0])
 		}
 	})
 	t.Run("a refused input sends nothing", func(t *testing.T) {
@@ -302,6 +342,8 @@ func TestItemsByFile(t *testing.T) {
 	})
 }
 
+// No server wrote most of these flaws, so every body but the three recorded
+// ones is built.
 func TestItemsByFileRefusesAnswer(t *testing.T) {
 	const file = "/m/" + "s3cr3t-file.mkv"
 	hit := searchRow("1", file)
@@ -323,7 +365,7 @@ func TestItemsByFileRefusesAnswer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv, _ := fileSearchServer(t, tt.body)
+			srv := fileSearchServer(t, tt.body)
 			items, err := newTestClient(t, srv).ItemsByFile(t.Context(), "1", MetadataTypeMovie, file)
 			ua, ok := errors.AsType[*UnknownAnswerError](err)
 			if !ok || ua.Code != http.StatusOK || ua.IsTransient() {
