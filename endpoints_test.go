@@ -186,7 +186,8 @@ func TestMetadataPolymorphic(t *testing.T) {
 			 "grandparentTitle":"Show","Media":[{"id":1,"Part":[{"id":10,"Stream":[
 				{"id":100,"streamType":2,"languageCode":"eng","selected":true},
 				{"id":101,"streamType":3,"languageCode":"fre","forced":true},
-				{"id":102,"streamType":3,"languageCode":"eng","default":true}]}]}]}]}}`,
+				{"id":102,"streamType":3,"languageCode":"eng","default":true},
+				{"id":103,"streamType":1}]}]}]}]}}`,
 	})
 	it, err := newTestClient(t, srv).Metadata(t.Context(), "42")
 	if err != nil {
@@ -196,7 +197,7 @@ func TestMetadataPolymorphic(t *testing.T) {
 		t.Errorf("S%dE%d, want S2E5 (FlexInt string+number)", it.SeasonNum(), it.EpisodeNum())
 	}
 	streams := it.Media[0].Part[0].Stream
-	if !streams[0].IsAudio() || !streams[1].IsSubtitle() || !streams[1].Forced {
+	if !streams[0].IsAudio() || !streams[1].IsSubtitle() || !streams[1].Forced || !streams[3].IsVideo() || streams[0].IsVideo() {
 		t.Errorf("streams = %+v", streams)
 	}
 	if streams[0].Default || streams[1].Default || !streams[2].Default {
