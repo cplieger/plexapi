@@ -54,6 +54,7 @@ type Client struct {
 	baseTransport *http.Transport
 	logger        *slog.Logger
 	baseURL       *url.URL
+	basePath      *url.URL
 	token         masked.Secret
 	timeout       time.Duration
 	maxBody       int64
@@ -181,9 +182,11 @@ func WithMaxListRows(n int64) Option {
 // trust store or the pinned CA from WithCACertPEM, direct dials unless
 // WithProxy passes a proxy, a per-attempt response-header timeout, an
 // httpclient retry round-tripper (retryable statuses and transient transport
-// errors, honoring Retry-After), and a refuse-all redirect policy. It warns
-// via slog when baseURL is plain http to a non-local host. token is the
-// X-Plex-Token credential, revealed only into that request header.
+// errors, honoring Retry-After), and a refuse-all redirect policy. A path on
+// baseURL, such as a reverse proxy's sub-path, prefixes every request, and a
+// trailing slash on it changes nothing. It warns via slog when baseURL is
+// plain http to a non-local host. token is the X-Plex-Token credential,
+// revealed only into that request header.
 func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -226,6 +229,7 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	warnIfPlaintextURL(o.logger, parsed)
 	return &Client{
 		baseURL:       parsed,
+		basePath:      basePath(parsed),
 		token:         token,
 		httpClient:    hc,
 		baseTransport: base,
@@ -248,7 +252,8 @@ func (c *Client) ForToken(token masked.Secret) *Client {
 
 // BaseURL returns a deep copy of the configured server base URL (for
 // deriving a websocket URL or logging the host). Mutating it never
-// re-targets the client.
+// re-targets the client. Join a route under its path with
+// [url.URL.JoinPath]: resolving an absolute route against it drops the prefix.
 func (c *Client) BaseURL() *url.URL {
 	return c.baseURL.Clone()
 }
@@ -340,10 +345,30 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 		"Front Plex with a TLS proxy and use https:// for off-LAN deployments.")
 }
 
-// resolvePath validates that path is server-relative and resolves it
-// against the base URL. An absolute or scheme-relative reference would
-// override the configured host via ResolveReference and leak the token to
-// that origin.
+// basePath is base's path with dot segments removed and escapes kept, minus
+// a trailing slash, so each route appends to it verbatim. The slash is cut
+// from the escaped form, where an escaped %2F ending a segment stays.
+func basePath(base *url.URL) *url.URL {
+	cleaned := base.JoinPath()
+	escaped := cleaned.EscapedPath()
+	if trimmed, ok := strings.CutSuffix(escaped, "/"); ok {
+		return &url.URL{Path: strings.TrimSuffix(cleaned.Path, "/"), RawPath: trimmed}
+	}
+	return &url.URL{Path: cleaned.Path, RawPath: escaped}
+}
+
+// serverRoute resolves ref against the server root: dot segments go, escapes
+// stay, and no spelling climbs above the root, so a route appended to the
+// base path stays under it.
+func serverRoute(ref *url.URL) *url.URL {
+	return (&url.URL{Path: "/"}).ResolveReference(ref)
+}
+
+// resolvePath validates that path is server-relative and appends its route
+// under the base URL's path. Resolving against the base URL itself would
+// replace that path with an absolute route (RFC 3986 section 5.2.2), sending
+// the token to whatever answers at the host's root. An absolute or
+// scheme-relative reference would name another origin and leak the token to it.
 func (c *Client) resolvePath(path string) (string, error) {
 	ref, err := url.Parse(path)
 	if err != nil {
@@ -352,7 +377,16 @@ func (c *Client) resolvePath(path string) (string, error) {
 	if ref.IsAbs() || ref.Host != "" {
 		return "", refuse("plex request path must be relative to the configured server")
 	}
-	return c.baseURL.ResolveReference(ref).String(), nil
+	route := serverRoute(ref)
+	target := url.URL{
+		Scheme:   c.baseURL.Scheme,
+		User:     c.baseURL.User,
+		Host:     c.baseURL.Host,
+		Path:     c.basePath.Path + route.Path,
+		RawPath:  c.basePath.EscapedPath() + route.EscapedPath(),
+		RawQuery: ref.RawQuery,
+	}
+	return target.String(), nil
 }
 
 // requestRoute returns a request path's route: its path component, carrying no
@@ -441,14 +475,14 @@ func readEnvelope[T any](ctx context.Context, c *Client, method, path string, ki
 // nothing is refused, because only a row-returning read can decode the root's
 // answer as rows.
 func fetchPath[T any](ctx context.Context, c *Client, path Path, out *MC[T]) error {
-	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+	if err := refuseRowlessRoot(http.MethodGet, path.path); err != nil {
 		return err
 	}
 	return readEnvelope(ctx, c, http.MethodGet, path.path, path.kind, c.maxBody, out)
 }
 
 func fetchList[T any](ctx context.Context, c *Client, path ListPath, out *MC[T]) error {
-	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+	if err := refuseRowlessRoot(http.MethodGet, path.path); err != nil {
 		return err
 	}
 	return readEnvelope(ctx, c, http.MethodGet, path.path, path.kind, c.maxListBody, out)
@@ -456,12 +490,12 @@ func fetchList[T any](ctx context.Context, c *Client, path ListPath, out *MC[T])
 
 // refuseRowlessRoot refuses a row-returning fetcher's path that addresses
 // nothing: the empty path a zero descriptor carries, and any spelling that
-// resolves against the base URL to the server root, whose 200 holds no rows and
-// would decode as zero rows with a nil error. The test is the resolved target
-// rather than the spelling: "/", ".", "./" and the relative forms that climb
-// past the root all reach it while none of them is empty. Client.Get is not
+// resolves to the server root, whose 200 holds no rows and would decode as
+// zero rows with a nil error. The test is the resolved route rather than the
+// spelling: "/", ".", "./" and the relative forms that climb past the root all
+// reach it while none of them is empty. Client.Get is not
 // guarded this way, because Client.Identity reads the root through GetInto.
-func (c *Client) refuseRowlessRoot(method, path string) error {
+func refuseRowlessRoot(method, path string) error {
 	if path == "" {
 		return errEmptyPath(method)
 	}
@@ -469,9 +503,7 @@ func (c *Client) refuseRowlessRoot(method, path string) error {
 	if err != nil {
 		return nil // the caller's path is refused where it is resolved.
 	}
-	resolved := c.baseURL.ResolveReference(ref).EscapedPath()
-	if resolved != "" && resolved != "/" &&
-		strings.TrimSuffix(resolved, "/") != strings.TrimSuffix(c.baseURL.EscapedPath(), "/") {
+	if serverRoute(ref).EscapedPath() != "/" {
 		return nil
 	}
 	return refuse("plex %s %s: request path addresses nothing; it resolves to the server root, "+

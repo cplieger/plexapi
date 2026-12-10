@@ -87,7 +87,7 @@ tv, err := plexapi.NewTV(client.Token(), plexapi.WithTVProxy(proxy))
 
 ## API
 
-- `New(baseURL, token, ...Option)` builds a server client. `ForToken` gives the same server and connection pool another user's token.
+- `New(baseURL, token, ...Option)` builds a server client. The base URL can carry a path prefix, such as `https://proxy.example/plex` for Plex behind a reverse proxy at a sub-path, and every request goes under it, with or without a trailing slash. `ForToken` gives the same server and connection pool another user's token.
 - Options are `WithCACertPEM`, `WithProxy`, `WithMaxAttempts`, `WithBaseDelay`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxListBodyBytes`, `WithMaxListRows`, `WithLogger`, `WithOnRetry` and `WithHTTPClient`. `NewTV` takes `WithTVProxy`, `WithTVBaseURL` and `WithTVHTTPClient`.
 - Library reads are `Sections`, `SectionItems`, `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `Metadata`, `Children`, `AllLeaves`, `ItemsByFile`, `ItemsByGUID`, `ShowForEpisodeGUID` and `CountSectionItems`.
 - Activity and server reads are `Sessions`, `History`, `WalkHistory`, `Activities`, `UpdateStatus`, `Identity`, `Accounts`, `AdminAccount`, `Providers`, `StatisticsResources` and `StatisticsBandwidth`.
