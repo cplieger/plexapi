@@ -9,6 +9,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 | Option | Default | What it sets |
 | --- | --- | --- |
 | `WithCACertPEM(pem)` | the OS trust store | The CA certificates to trust, for a server behind a self-signed or private CA. Your code reads the PEM file |
+| `WithProxy(fn)` | direct | The proxy the built-in transport asks before each request, the CA-pinned one included. A nil URL from `fn` dials direct. The environment is never read, so build `fn` with `envx.Proxy(httpclient.ProxyFunc)` to honor `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. Ignored under `WithHTTPClient` |
 | `WithMaxAttempts(n)` | 3 | Total attempts per GET, the first one included. 1 turns retries off |
 | `WithBaseDelay(d)` | 200 ms | The first retry backoff |
 | `WithTimeout(d)` | 2 minutes | The per-request limit, used only when the context has no deadline |
@@ -23,7 +24,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 
 `BaseURL()` returns a copy of the server URL, so changing it never retargets the client. `Token()` returns the token as a `masked.Secret`, for comparing tokens with `Equal`, building the plex.tv client or authenticating your own WebSocket dial with `Token().Reveal()` in its `X-Plex-Token` header. Never put the revealed text in a URL.
 
-`BaseTransport()` returns an independent copy of the hardened transport, with the same CA trust and per-attempt header timeout and without the retry layer. `RedirectPolicy()` returns the redirect function. Together they let your own WebSocket dialer keep the CA pin and refuse redirects. `BaseTransport()` returns nil under `WithHTTPClient`, and `RedirectPolicy()` returns nil when that client sets none.
+`BaseTransport()` returns an independent copy of the hardened transport, with the same CA trust, proxy and per-attempt header timeout and without the retry layer. `RedirectPolicy()` returns the redirect function. Together they let your own WebSocket dialer keep the CA pin and refuse redirects. `BaseTransport()` returns nil under `WithHTTPClient`, and `RedirectPolicy()` returns nil when that client sets none.
 
 ## Protecting the token
 
@@ -95,9 +96,9 @@ Plex stores track selection per user. A track change is recorded against the use
 
 ## The plex.tv client
 
-`NewTV(token)` returns a client for plex.tv, and `SharedServers(machineID)` lists the users a server is shared with, each with a user-scoped access token held as a `masked.Secret`, which `ForToken` takes as it is. Its built-in HTTP client has a 30-second timeout, refuses redirects, verifies TLS against the OS trust store and does not retry.
+`NewTV(token)` returns a client for plex.tv, and `SharedServers(machineID)` lists the users a server is shared with, each with a user-scoped access token held as a `masked.Secret`, which `ForToken` takes as it is. Its built-in HTTP client has a 30-second timeout, refuses redirects, verifies TLS against the OS trust store, does not retry and dials direct unless `WithTVProxy(fn)` passes a proxy, which works as `WithProxy` does for `New`.
 
-The answer is XML, read under the 10 MB cap and checked by xmlx against fixed size and depth limits before it is parsed. An empty body returns zero servers rather than an error, because plex.tv answers one in place of an empty `<MediaContainer/>`. The envelope check the Errors section below describes does not reach it: that check follows the `MC` envelope the JSON reads decode through, and this answer is XML, so nothing in it says an envelope was asked for. `WithTVHTTPClient` and `WithTVBaseURL` replace the client and the address, for tests. A client passed with `WithTVHTTPClient` must set its own timeout and refuse redirects itself.
+The answer is XML, read under the 10 MB cap and checked by xmlx against fixed size and depth limits before it is parsed. An empty body returns zero servers rather than an error, because plex.tv answers one in place of an empty `<MediaContainer/>`. The envelope check the Errors section below describes does not reach it: that check follows the `MC` envelope the JSON reads decode through, and this answer is XML, so nothing in it says an envelope was asked for. `WithTVHTTPClient` and `WithTVBaseURL` replace the client and the address, for tests; `WithTVProxy` is ignored under `WithTVHTTPClient`. A client passed with `WithTVHTTPClient` must set its own timeout and refuse redirects itself.
 
 ## Path builders and your own types
 

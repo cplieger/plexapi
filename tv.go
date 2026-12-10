@@ -63,6 +63,7 @@ var sharedServersLimits = xmlx.Limits{
 type TV struct {
 	token      masked.Secret
 	httpClient *http.Client
+	proxy      func(*http.Request) (*url.URL, error)
 	base       string
 }
 
@@ -74,6 +75,14 @@ func WithTVHTTPClient(hc *http.Client) TVOption {
 	return func(t *TV) { t.httpClient = hc }
 }
 
+// WithTVProxy sets the proxy the built-in client asks before each request: a
+// nil URL dials direct. Without it, or with a nil fn, it dials plex.tv direct,
+// whatever the process environment holds. It is ignored under
+// WithTVHTTPClient.
+func WithTVProxy(fn func(*http.Request) (*url.URL, error)) TVOption {
+	return func(t *TV) { t.proxy = fn }
+}
+
 // WithTVBaseURL replaces the plex.tv origin (tests).
 func WithTVBaseURL(base string) TVOption {
 	return func(t *TV) { t.base = base }
@@ -81,16 +90,13 @@ func WithTVBaseURL(base string) TVOption {
 
 // NewTV returns a plex.tv client authenticated with the given token.
 func NewTV(token masked.Secret, opts ...TVOption) *TV {
-	t := &TV{
-		token: token,
-		base:  plexTVBase,
-		httpClient: &http.Client{
-			Timeout:       30 * time.Second,
-			CheckRedirect: httpclient.RefuseAllRedirects,
-		},
-	}
+	t := &TV{token: token, base: plexTVBase}
 	for _, opt := range opts {
 		opt(t)
+	}
+	if t.httpClient == nil {
+		t.httpClient = httpclient.New(30*time.Second, httpclient.WithProxy(t.proxy))
+		t.httpClient.CheckRedirect = httpclient.RefuseAllRedirects
 	}
 	return t
 }

@@ -68,6 +68,7 @@ type options struct {
 	httpClient  *http.Client
 	logger      *slog.Logger
 	onRetry     httpclient.OnRetry
+	proxy       func(*http.Request) (*url.URL, error)
 	caPEM       []byte
 	timeout     time.Duration
 	attempts    int
@@ -84,6 +85,15 @@ type options struct {
 // bespoke transport needs.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(o *options) { o.httpClient = hc }
+}
+
+// WithProxy sets the proxy the built-in transport asks before each request,
+// the CA-pinned one included: a nil URL dials direct. Without it, or with a
+// nil fn, every request dials direct, whatever the process environment holds.
+// httpclient.ProxyFunc builds fn from an app's proxy settings. It is ignored
+// under WithHTTPClient, whose client brings its own transport.
+func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
+	return func(o *options) { o.proxy = fn }
 }
 
 // WithCACertPEM pins the CA(s) in pem as the sole TLS trust anchors, for a
@@ -166,7 +176,8 @@ func WithMaxListRows(n int64) Option {
 
 // New parses and validates baseURL (http/https scheme, non-empty host) and
 // returns a Client. Unless WithHTTPClient overrides it, the transport is:
-// OS trust store or the pinned CA from WithCACertPEM, a per-attempt
+// OS trust store or the pinned CA from WithCACertPEM, direct dials unless
+// WithProxy passes a proxy, a per-attempt
 // response-header timeout, an httpclient retry round-tripper (retryable
 // statuses and transient transport errors, honoring Retry-After), and a
 // refuse-all redirect policy. Construction warns via slog when baseURL is
@@ -251,7 +262,7 @@ func (c *Client) RedirectPolicy() func(req *http.Request, via []*http.Request) e
 }
 
 // BaseTransport returns an independent clone of the hardened base transport
-// the client was constructed with — the same CA trust and per-attempt
+// the client was constructed with — the same CA trust, proxy and per-attempt
 // response-header timeout, without the retry round-tripper. It is the seam
 // for a caller-owned protocol upgrade (a WebSocket dialer) that must share
 // the client's trust settings while owning its own dial policy. Mutating
@@ -269,7 +280,7 @@ func (c *Client) BaseTransport() *http.Transport {
 func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	var base *http.Transport
 	if o.caSet {
-		tr, err := httpclient.CATransport(o.caPEM)
+		tr, err := httpclient.CATransport(o.caPEM, httpclient.WithProxy(o.proxy))
 		if errors.Is(err, httpclient.ErrNoCertsInPEM) {
 			return nil, nil, refuse("pinning Plex CA: %w", err)
 		}
@@ -278,7 +289,7 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 		}
 		base = tr
 	} else {
-		dt, err := httpclient.CloneDefaultTransport()
+		dt, err := httpclient.CloneDefaultTransport(httpclient.WithProxy(o.proxy))
 		if err != nil {
 			return nil, nil, fmt.Errorf("building base transport: %w", err)
 		}
@@ -488,8 +499,8 @@ func (c *Client) transportError(err error) error {
 }
 
 // proxyDialFailure reports whether the dial that failed was of a proxy rather
-// than of the host this client was configured with. The built-in transport
-// keeps http.ProxyFromEnvironment, and net/http reports a proxy's own dial as
+// than of the host this client was configured with: WithProxy's proxy, or one a
+// WithHTTPClient transport uses. net/http reports a proxy's own dial as
 // *net.OpError with Op "proxyconnect" (net/http/transport.go, dialConn).
 func proxyDialFailure(err error) bool {
 	op, ok := errors.AsType[*net.OpError](err)

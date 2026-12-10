@@ -73,10 +73,18 @@ pem, _ := os.ReadFile(caPath) // the caller owns file I/O
 client, err := plexapi.New(serverURL, masked.NewSecret(token), plexapi.WithCACertPEM(pem))
 ```
 
+The library reads no environment, so both clients dial direct unless you pass a proxy. To honor `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, read them once at start with [envx](https://github.com/cplieger/go/tree/main/envx) and httpclient, and pass the result to each client:
+
+```go
+proxy, err := envx.Proxy(httpclient.ProxyFunc) // refuses a malformed value, naming the key
+client, err := plexapi.New(serverURL, masked.NewSecret(token), plexapi.WithProxy(proxy))
+tv := plexapi.NewTV(client.Token(), plexapi.WithTVProxy(proxy))
+```
+
 ## API
 
 - `New(baseURL, token, ...Option)` builds a server client. `ForToken` gives the same server and connection pool another user's token.
-- Options are `WithCACertPEM`, `WithMaxAttempts`, `WithBaseDelay`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxListBodyBytes`, `WithMaxListRows`, `WithLogger`, `WithOnRetry` and `WithHTTPClient`.
+- Options are `WithCACertPEM`, `WithProxy`, `WithMaxAttempts`, `WithBaseDelay`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxListBodyBytes`, `WithMaxListRows`, `WithLogger`, `WithOnRetry` and `WithHTTPClient`. `NewTV` takes `WithTVProxy`, `WithTVBaseURL` and `WithTVHTTPClient`.
 - Library reads are `Sections`, `SectionItems`, `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `Metadata`, `Children`, `AllLeaves`, `ItemsByFile`, `ItemsByGUID`, `ShowForEpisodeGUID` and `CountSectionItems`.
 - Activity and server reads are `Sessions`, `History`, `WalkHistory`, `Activities`, `UpdateStatus`, `Identity`, `Accounts`, `AdminAccount`, `Providers`, `StatisticsResources` and `StatisticsBandwidth`.
 - Writes are `SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles` and `RefreshMetadata`. `NewTV(token).SharedServers(machineID)` lists a server's shared users from plex.tv.

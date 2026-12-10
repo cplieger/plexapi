@@ -1603,8 +1603,18 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 			t.Errorf("err = %q renders the resolver's own text %q", lookupErr, resolverText)
 		}
 	}
-	// net/http reads the proxy environment once per process, so a proxy dial
-	// is rendered here rather than driven through one.
+	t.Run("through WithProxy", func(t *testing.T) {
+		proxied, err := New("http://"+host, masked.NewSecret("tok"), WithMaxAttempts(1),
+			WithProxy(http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example.invalid:3128"})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, proxyErr := proxied.Identity(t.Context())
+		if proxyErr == nil || strings.Contains(proxyErr.Error(), host) ||
+			!strings.Contains(proxyErr.Error(), "the proxy name did not resolve") {
+			t.Errorf("err = %v, want the proxy name's failed lookup without the configured host", proxyErr)
+		}
+	})
 	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
 		Op:  "proxyconnect",
 		Net: "tcp",
