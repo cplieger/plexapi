@@ -475,14 +475,14 @@ func readEnvelope[T any](ctx context.Context, c *Client, method, path string, ki
 // nothing is refused, because only a row-returning read can decode the root's
 // answer as rows.
 func fetchPath[T any](ctx context.Context, c *Client, path Path, out *MC[T]) error {
-	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+	if err := refuseRowlessRoot(http.MethodGet, path.path); err != nil {
 		return err
 	}
 	return readEnvelope(ctx, c, http.MethodGet, path.path, path.kind, c.maxBody, out)
 }
 
 func fetchList[T any](ctx context.Context, c *Client, path ListPath, out *MC[T]) error {
-	if err := c.refuseRowlessRoot(http.MethodGet, path.path); err != nil {
+	if err := refuseRowlessRoot(http.MethodGet, path.path); err != nil {
 		return err
 	}
 	return readEnvelope(ctx, c, http.MethodGet, path.path, path.kind, c.maxListBody, out)
@@ -495,7 +495,7 @@ func fetchList[T any](ctx context.Context, c *Client, path ListPath, out *MC[T])
 // spelling: "/", ".", "./" and the relative forms that climb past the root all
 // reach it while none of them is empty. Client.Get is not
 // guarded this way, because Client.Identity reads the root through GetInto.
-func (c *Client) refuseRowlessRoot(method, path string) error {
+func refuseRowlessRoot(method, path string) error {
 	if path == "" {
 		return errEmptyPath(method)
 	}
