@@ -52,6 +52,16 @@ func (p *recordingProxy) requests() []string {
 	return append([]string(nil), p.seen...)
 }
 
+// mustTV builds a plex.tv client, failing the test on a construction error.
+func mustTV(t *testing.T, token masked.Secret, opts ...TVOption) *TV {
+	t.Helper()
+	tv, err := NewTV(token, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tv
+}
+
 // setProxyEnv points every proxy variable net/http's environment reader
 // consults at proxyURL.
 func setProxyEnv(t *testing.T, proxyURL string) {
@@ -114,7 +124,7 @@ func TestWithProxySendsThroughTheProxy(t *testing.T) {
 	})
 	t.Run("plex.tv client", func(t *testing.T) {
 		p := newRecordingProxy(t, `<MediaContainer><SharedServer userID="7" username="alice" accessToken="tok-a"/></MediaContainer>`)
-		tv := NewTV(masked.NewSecret("admin-token"), WithTVBaseURL("http://plextv.invalid"), WithTVProxy(http.ProxyURL(p.url(t))))
+		tv := mustTV(t, masked.NewSecret("admin-token"), WithTVBaseURL("http://plextv.invalid"), WithTVProxy(http.ProxyURL(p.url(t))))
 		got, err := tv.SharedServers(t.Context(), "m")
 		if err != nil {
 			t.Fatalf("SharedServers through the proxy: %v", err)
@@ -164,7 +174,7 @@ func TestNoProxyWithoutOption(t *testing.T) {
 		}
 	})
 	t.Run("plex.tv client", func(t *testing.T) {
-		tv := NewTV(masked.NewSecret("tok"), WithTVBaseURL("http://plextv.invalid"))
+		tv := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL("http://plextv.invalid"))
 		if _, err := tv.SharedServers(t.Context(), "m"); err == nil {
 			t.Error("SharedServers succeeded against a host that does not resolve")
 		}
@@ -178,5 +188,14 @@ func TestNoProxyWithoutOption(t *testing.T) {
 	})
 	if got := p.requests(); len(got) != 0 {
 		t.Errorf("proxy from the environment saw %q, want no request", got)
+	}
+}
+
+func TestNilProxyBesideACallersClient(t *testing.T) {
+	if _, err := New("http://plex:32400", masked.NewSecret("tok"), WithProxy(nil), WithHTTPClient(&http.Client{})); err != nil {
+		t.Errorf("New refused a nil WithProxy beside WithHTTPClient: %v", err)
+	}
+	if _, err := NewTV(masked.NewSecret("tok"), WithTVProxy(nil), WithTVHTTPClient(&http.Client{})); err != nil {
+		t.Errorf("NewTV refused a nil WithTVProxy beside WithTVHTTPClient: %v", err)
 	}
 }

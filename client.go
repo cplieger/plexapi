@@ -82,7 +82,8 @@ type options struct {
 // WithHTTPClient supplies a caller-owned *http.Client, replacing the
 // built-in transport entirely (no retry round-tripper, no CA pinning, no
 // redirect policy are installed). Intended for tests and callers with
-// bespoke transport needs.
+// bespoke transport needs. New refuses it beside WithCACertPEM or a non-nil
+// WithProxy, which configure the transport it replaces.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(o *options) { o.httpClient = hc }
 }
@@ -90,15 +91,16 @@ func WithHTTPClient(hc *http.Client) Option {
 // WithProxy sets the proxy the built-in transport asks before each request,
 // the CA-pinned one included: a nil URL dials direct. Without it, or with a
 // nil fn, every request dials direct, whatever the process environment holds.
-// httpclient.ProxyFunc builds fn from an app's proxy settings. It is ignored
-// under WithHTTPClient, whose client brings its own transport.
+// httpclient.ProxyFunc builds fn from an app's proxy settings. New refuses a
+// non-nil fn beside WithHTTPClient, whose client brings its own transport.
 func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
 	return func(o *options) { o.proxy = fn }
 }
 
 // WithCACertPEM pins the CA(s) in pem as the sole TLS trust anchors, for a
 // Plex behind a self-signed or private CA. The caller owns reading the PEM
-// (the library does no file I/O); an empty pem is an error at construction.
+// (the library does no file I/O); an empty pem, or pinning beside
+// WithHTTPClient, is an error at construction.
 func WithCACertPEM(pem []byte) Option {
 	return func(o *options) { o.caPEM, o.caSet = pem, true }
 }
@@ -175,14 +177,13 @@ func WithMaxListRows(n int64) Option {
 }
 
 // New parses and validates baseURL (http/https scheme, non-empty host) and
-// returns a Client. Unless WithHTTPClient overrides it, the transport is:
-// OS trust store or the pinned CA from WithCACertPEM, direct dials unless
-// WithProxy passes a proxy, a per-attempt
-// response-header timeout, an httpclient retry round-tripper (retryable
-// statuses and transient transport errors, honoring Retry-After), and a
-// refuse-all redirect policy. Construction warns via slog when baseURL is
-// plain http to a non-local host. token is the X-Plex-Token credential; the
-// client reveals it only into that request header.
+// returns a Client. Unless WithHTTPClient overrides it, the transport is: OS
+// trust store or the pinned CA from WithCACertPEM, direct dials unless
+// WithProxy passes a proxy, a per-attempt response-header timeout, an
+// httpclient retry round-tripper (retryable statuses and transient transport
+// errors, honoring Retry-After), and a refuse-all redirect policy. It warns
+// via slog when baseURL is plain http to a non-local host. token is the
+// X-Plex-Token credential, revealed only into that request header.
 func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -209,6 +210,12 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	}
 
 	hc := o.httpClient
+	if hc != nil && o.caSet {
+		return nil, refuse("WithCACertPEM cannot be combined with WithHTTPClient, whose client brings its own transport")
+	}
+	if hc != nil && o.proxy != nil {
+		return nil, refuse("WithProxy cannot be combined with WithHTTPClient, whose client brings its own transport")
+	}
 	var base *http.Transport
 	if hc == nil {
 		hc, base, err = newHTTPClient(&o)

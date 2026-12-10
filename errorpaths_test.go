@@ -147,14 +147,14 @@ func TestCountSectionItemsRejectsBadSection(t *testing.T) {
 
 func TestWithTVHTTPClientOption(t *testing.T) {
 	hc := &http.Client{}
-	tv := NewTV(masked.NewSecret("tok"), WithTVHTTPClient(hc))
+	tv := mustTV(t, masked.NewSecret("tok"), WithTVHTTPClient(hc))
 	if tv.httpClient != hc {
 		t.Error("WithTVHTTPClient did not install the client")
 	}
 }
 
 func TestSharedServersTransportError(t *testing.T) {
-	tv := NewTV(masked.NewSecret("tok"), WithTVBaseURL("http://127.0.0.1:1"))
+	tv := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL("http://127.0.0.1:1"))
 	if _, err := tv.SharedServers(t.Context(), "m"); err == nil {
 		t.Error("nil error for unreachable plex.tv")
 	}
@@ -182,7 +182,7 @@ func TestSharedServersMalformedXML(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer srv.Close()
-			_, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+			_, err := mustTV(t, masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 			if err == nil || err.Error() != tt.want {
 				t.Fatalf("err = %v, want %q", err, tt.want)
 			}
@@ -400,7 +400,7 @@ func TestSharedServersOversizedBody(t *testing.T) {
 		_, _ = w.Write(make([]byte, DefaultMaxBodyBytes+10))
 	}))
 	defer srv.Close()
-	_, err := NewTV(masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+	_, err := mustTV(t, masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("err = %v, want too-large rejection", err)
 	}
@@ -465,6 +465,12 @@ func inputRefusals(t *testing.T) []inputRefusal {
 		{"New scheme", "invalid Plex server URL: it must use the http or https scheme", newErr("ftp://plex")},
 		{"New host", "invalid Plex server URL: it must include a host", newErr("http://:32400")},
 		{"New CA pin", "pinning Plex CA: httpclient: no PEM-encoded certificates found", newErr("https://plex", WithCACertPEM(nil))},
+		{"New CA pin with a caller's client", "WithCACertPEM cannot be combined with WithHTTPClient, whose client brings its own transport", newErr("https://plex", WithCACertPEM([]byte("pem")), WithHTTPClient(&http.Client{}))},
+		{"New proxy with a caller's client", "WithProxy cannot be combined with WithHTTPClient, whose client brings its own transport", newErr("http://plex", WithProxy(http.ProxyFromEnvironment), WithHTTPClient(&http.Client{}))},
+		{"NewTV proxy with a caller's client", "WithTVProxy cannot be combined with WithTVHTTPClient, whose client brings its own transport", func() error {
+			_, err := NewTV(masked.NewSecret("tok"), WithTVProxy(http.ProxyFromEnvironment), WithTVHTTPClient(&http.Client{}))
+			return err
+		}},
 		{"Get unparsable path", "plex GET: plex request path does not parse as a URL reference", func() error { return c.Get(ctx, "/%zz", nil) }},
 		{"Get absolute path", "plex GET: plex request path must be relative to the configured server", func() error { return c.Get(ctx, "//evil/x", nil) }},
 		{"Get empty path", "plex GET: empty request path; a zero Path or ListPath addresses nothing, so nothing was sent: build the path with a path builder or RawPath", func() error { return c.Get(ctx, "", nil) }},
