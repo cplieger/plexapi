@@ -3,6 +3,22 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
+## v4.0.0-dev.6 to v4.0.0-dev.7
+
+- `NewTV` returns `(*TV, error)`. Handle the error: it is an `*InputError` for `WithTVProxy`
+  beside `WithTVHTTPClient`, and a transport error when `http.DefaultTransport` is not an
+  `*http.Transport`.
+- The plex.tv client `NewTV` builds no longer reads `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY` and
+  dials direct, as the server client `New` builds has since v4.0.0-dev.4. If you relied on a proxy
+  from the environment, read it once at start and pass it:
+  `proxy, err := envx.Proxy(httpclient.ProxyFunc)` with `github.com/cplieger/go/envx/v3` and
+  `github.com/cplieger/go/httpclient/v2`, then `plexapi.WithProxy(proxy)` to `New` and
+  `plexapi.WithTVProxy(proxy)` to `NewTV`.
+- `New` refuses `WithCACertPEM`, and a non-nil `WithProxy`, beside `WithHTTPClient`, and `NewTV`
+  refuses a non-nil `WithTVProxy` beside `WithTVHTTPClient`, each with an `*InputError`. Before,
+  the CA pin was dropped without a word. Configure the CA and the proxy on the client you pass
+  instead.
+
 ## v3 to v4
 
 v4 moves the module path and holds every Plex credential as a `masked.Secret` from
@@ -28,6 +44,9 @@ so coming from v3.0.0, apply every v3.1.0 section below as well.
   field makes them not comparable. Compare a `SharedServer`'s fields, its token with `Equal`.
 - `==` no longer compiles on a `Section` value, and a `Section` can no longer key a map, since its
   `Locations` field is a slice. Compare or key on its `Key`.
+- The server client `New` builds reads no `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY` and dials
+  direct, and from v4.0.0-dev.7 so does the plex.tv client. The v4.0.0-dev.6 to v4.0.0-dev.7
+  section above gives the step to pass a proxy.
 
 ## v3.1.0-dev.5 to v3.1.0-dev.6
 

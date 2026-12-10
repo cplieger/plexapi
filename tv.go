@@ -63,6 +63,7 @@ var sharedServersLimits = xmlx.Limits{
 type TV struct {
 	token      masked.Secret
 	httpClient *http.Client
+	proxy      func(*http.Request) (*url.URL, error)
 	base       string
 }
 
@@ -74,25 +75,43 @@ func WithTVHTTPClient(hc *http.Client) TVOption {
 	return func(t *TV) { t.httpClient = hc }
 }
 
+// WithTVProxy sets the proxy the built-in client asks before each request: a
+// nil URL dials direct. Without it, or with a nil fn, it dials plex.tv direct,
+// whatever the process environment holds. NewTV refuses a non-nil fn beside
+// WithTVHTTPClient, whose client brings its own transport.
+func WithTVProxy(fn func(*http.Request) (*url.URL, error)) TVOption {
+	return func(t *TV) { t.proxy = fn }
+}
+
 // WithTVBaseURL replaces the plex.tv origin (tests).
 func WithTVBaseURL(base string) TVOption {
 	return func(t *TV) { t.base = base }
 }
 
-// NewTV returns a plex.tv client authenticated with the given token.
-func NewTV(token masked.Secret, opts ...TVOption) *TV {
-	t := &TV{
-		token: token,
-		base:  plexTVBase,
-		httpClient: &http.Client{
-			Timeout:       30 * time.Second,
-			CheckRedirect: httpclient.RefuseAllRedirects,
-		},
-	}
+// NewTV returns a plex.tv client authenticated with the given token. It
+// returns an *InputError for WithTVProxy beside WithTVHTTPClient, and an
+// error when http.DefaultTransport is not an *http.Transport to clone.
+func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
+	t := &TV{token: token, base: plexTVBase}
 	for _, opt := range opts {
 		opt(t)
 	}
-	return t
+	if t.httpClient != nil {
+		if t.proxy != nil {
+			return nil, refuse("WithTVProxy cannot be combined with WithTVHTTPClient, whose client brings its own transport")
+		}
+		return t, nil
+	}
+	tr, err := httpclient.CloneDefaultTransport(httpclient.WithProxy(t.proxy))
+	if err != nil {
+		return nil, fmt.Errorf("building plex.tv transport: %w", err)
+	}
+	t.httpClient = &http.Client{
+		Transport:     tr,
+		Timeout:       30 * time.Second,
+		CheckRedirect: httpclient.RefuseAllRedirects,
+	}
+	return t, nil
 }
 
 // SharedServers returns the users the identified server is shared with,

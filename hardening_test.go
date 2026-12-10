@@ -379,7 +379,7 @@ func TestTVRefusesRedirects(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			got, err := NewTV(masked.NewSecret("admin-token"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+			got, err := mustTV(t, masked.NewSecret("admin-token"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
 			se, ok := errors.AsType[*StatusError](err)
 			if !ok || se.Code != tt.status {
 				t.Errorf("SharedServers through a %d = %v, want StatusError %d", tt.status, err, tt.status)
@@ -626,7 +626,7 @@ func TestNoPrintingRendersTheToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tv := NewTV(token)
+	tv := mustTV(t, token)
 	type holder struct {
 		Client *Client
 		TV     *TV
@@ -862,12 +862,12 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 		call func(t *testing.T) error
 	}{
 		{name: "unparseable plex.tv target", call: func(t *testing.T) error {
-			tv := NewTV(masked.NewSecret("tok"), WithTVBaseURL("http://\x7f"))
+			tv := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL("http://\x7f"))
 			_, err := tv.SharedServers(t.Context(), credentialToken)
 			return err
 		}},
 		{name: "transport error", call: func(t *testing.T) error {
-			tv := NewTV(masked.NewSecret("tok"), WithTVBaseURL("http://127.0.0.1:1"))
+			tv := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL("http://127.0.0.1:1"))
 			_, err := tv.SharedServers(t.Context(), credentialToken)
 			return err
 		}},
@@ -876,7 +876,7 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 			}))
 			defer srv.Close()
-			_, err := NewTV(masked.NewSecret("tok"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
+			_, err := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
 			return err
 		}},
 		{name: "over the read cap", call: func(t *testing.T) error {
@@ -884,7 +884,7 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 				_, _ = w.Write(make([]byte, DefaultMaxBodyBytes+10))
 			}))
 			defer srv.Close()
-			_, err := NewTV(masked.NewSecret("tok"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
+			_, err := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), credentialToken)
 			return err
 		}},
 	}
@@ -985,7 +985,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 	}
 	sharedServers := func(body string) func(t *testing.T) error {
 		return func(t *testing.T) error {
-			_, err := NewTV(masked.NewSecret("tok"), WithTVBaseURL(rawServer(t, answer200("application/xml", body)))).
+			_, err := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL(rawServer(t, answer200("application/xml", body)))).
 				SharedServers(t.Context(), "m")
 			return err
 		}
@@ -1033,7 +1033,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			return err
 		}, wantStatus: "plex API GET /: 503 Service Unavailable"},
 		{name: "reason phrase plex.tv 403", call: func(t *testing.T) error {
-			_, err := NewTV(masked.NewSecret("tok"), WithTVBaseURL(rawServer(t, reason(http.StatusForbidden)))).SharedServers(t.Context(), "m")
+			_, err := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL(rawServer(t, reason(http.StatusForbidden)))).SharedServers(t.Context(), "m")
 			return err
 		}, wantStatus: "plex API GET " + sharedServersRoute + ": 403 Forbidden"},
 
@@ -1603,8 +1603,18 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 			t.Errorf("err = %q renders the resolver's own text %q", lookupErr, resolverText)
 		}
 	}
-	// net/http reads the proxy environment once per process, so a proxy dial
-	// is rendered here rather than driven through one.
+	t.Run("through WithProxy", func(t *testing.T) {
+		proxied, err := New("http://"+host, masked.NewSecret("tok"), WithMaxAttempts(1),
+			WithProxy(http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example.invalid:3128"})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, proxyErr := proxied.Identity(t.Context())
+		if proxyErr == nil || strings.Contains(proxyErr.Error(), host) ||
+			!strings.Contains(proxyErr.Error(), "the proxy name did not resolve") {
+			t.Errorf("err = %v, want the proxy name's failed lookup without the configured host", proxyErr)
+		}
+	})
 	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
 		Op:  "proxyconnect",
 		Net: "tcp",

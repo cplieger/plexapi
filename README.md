@@ -62,7 +62,7 @@ err = userClient.SetSubtitleStream(ctx, plexapi.StreamSelection{PartID: partID, 
 
 // plex.tv: the shared users of a server, each with an access token
 // (a masked.Secret) to hand to ForToken.
-tv := plexapi.NewTV(client.Token())
+tv, err := plexapi.NewTV(client.Token())
 shared, err := tv.SharedServers(ctx, machineID)
 ```
 
@@ -73,13 +73,25 @@ pem, _ := os.ReadFile(caPath) // the caller owns file I/O
 client, err := plexapi.New(serverURL, masked.NewSecret(token), plexapi.WithCACertPEM(pem))
 ```
 
+The library reads no environment, so both clients dial direct unless you pass a proxy. To honor `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, read them once at start with [envx](https://pkg.go.dev/github.com/cplieger/go/envx/v3) and httpclient, and pass the result to each client. A client you pass with `WithHTTPClient` or `WithTVHTTPClient` brings its own transport, so a proxy option beside it is refused:
+
+```go
+// github.com/cplieger/go/envx/v3 and github.com/cplieger/go/httpclient/v2
+proxy, err := envx.Proxy(httpclient.ProxyFunc)
+if err != nil {
+	return err // names the malformed variable, never its value
+}
+client, err := plexapi.New(serverURL, masked.NewSecret(token), plexapi.WithProxy(proxy))
+tv, err := plexapi.NewTV(client.Token(), plexapi.WithTVProxy(proxy))
+```
+
 ## API
 
 - `New(baseURL, token, ...Option)` builds a server client. `ForToken` gives the same server and connection pool another user's token.
-- Options are `WithCACertPEM`, `WithMaxAttempts`, `WithBaseDelay`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxListBodyBytes`, `WithMaxListRows`, `WithLogger`, `WithOnRetry` and `WithHTTPClient`.
+- Options are `WithCACertPEM`, `WithProxy`, `WithMaxAttempts`, `WithBaseDelay`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxListBodyBytes`, `WithMaxListRows`, `WithLogger`, `WithOnRetry` and `WithHTTPClient`. `NewTV` takes `WithTVProxy`, `WithTVBaseURL` and `WithTVHTTPClient`.
 - Library reads are `Sections`, `SectionItems`, `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `Metadata`, `Children`, `AllLeaves`, `ItemsByFile`, `ItemsByGUID`, `ShowForEpisodeGUID` and `CountSectionItems`.
 - Activity and server reads are `Sessions`, `History`, `WalkHistory`, `Activities`, `UpdateStatus`, `Identity`, `Accounts`, `AdminAccount`, `Providers`, `StatisticsResources` and `StatisticsBandwidth`.
-- Writes are `SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles` and `RefreshMetadata`. `NewTV(token).SharedServers(machineID)` lists a server's shared users from plex.tv.
+- Writes are `SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles` and `RefreshMetadata`. `NewTV(token)` builds the plex.tv client, whose `SharedServers(machineID)` lists a server's shared users from plex.tv.
 - `WalkSectionItems` and `WalkHistory` read a large listing one `Page` at a time, `SectionItems` reads a whole section out through pages, and `UpdatedSince` reads only what changed. `RecentlyAdded` and `History` are the two listing reads that stay a single capped answer and report no completeness. No capture measures an order `RecentlyAdded`'s offsets would compose under, and `History` answers one window rather than a listing. Page history with `WalkHistory` where a short answer has to be told from a whole one.
 - A walk that ends with no error handed over every row its own answers advertised at or past its `page.Start`, each exactly once, while the listing held still. Any error ends it incomplete, so the `err` arm of the range loop is the whole signal. `WalkHistory` weighs no count, so from offset 0 it ends with no error only where its first answer listed no row under a `totalSize` of its own counting zero rows or more. [Walking a large listing](docs/walks.md) covers the ends and what a complete walk is and is not evidence of.
 - `FlexInt64` and `FlexBool` read fields Plex sends in more than one form.
