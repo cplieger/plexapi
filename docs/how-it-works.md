@@ -4,7 +4,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 
 ## Building a client
 
-`New(baseURL, token, ...Option)` checks that the base URL uses `http` or `https` and names a host, then builds the transport. The token is a `masked.Secret` from `github.com/cplieger/go/masked`, so passing the token and the URL in the wrong order is a compile error, and no printer shows it: `fmt`, `log/slog` and `encoding/json` render a `masked.Secret` as `[redacted]`, and a printed client shows no part of its token. `ForToken` and `NewTV` take a `masked.Secret` too. The client reveals the token only into the `X-Plex-Token` header.
+`New(baseURL, token, ...Option)` checks that the base URL uses `http` or `https` and names a host, then builds the transport. A path on the base URL is a prefix for every request, so `https://proxy.example/plex` reaches Plex behind a reverse proxy at `/plex`. A trailing slash on it changes nothing, and escaped characters in it and in a route are sent as written. The token is a `masked.Secret` from `github.com/cplieger/go/masked`, so passing the token and the URL in the wrong order is a compile error, and no printer shows it: `fmt`, `log/slog` and `encoding/json` render a `masked.Secret` as `[redacted]`, and a printed client shows no part of its token. `ForToken` and `NewTV` take a `masked.Secret` too. The client reveals the token only into the `X-Plex-Token` header.
 
 | Option | Default | What it sets |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 
 `ForToken(token)` returns a client for the same server and connection pool with a different token. Use it for track changes, which Plex records against the user whose token sent the request.
 
-`BaseURL()` returns a copy of the server URL, so changing it never retargets the client. `Token()` returns the token as a `masked.Secret`, for comparing tokens with `Equal`, building the plex.tv client or authenticating your own WebSocket dial with `Token().Reveal()` in its `X-Plex-Token` header. Never put the revealed text in a URL.
+`BaseURL()` returns a copy of the server URL, so changing it never retargets the client. To build your own URL from it, such as a WebSocket address, add the route with `JoinPath`. Resolving an absolute path against it with `ResolveReference` drops the path prefix. `Token()` returns the token as a `masked.Secret`, for comparing tokens with `Equal`, building the plex.tv client or authenticating your own WebSocket dial with `Token().Reveal()` in its `X-Plex-Token` header. Never put the revealed text in a URL.
 
 `BaseTransport()` returns an independent copy of the hardened transport, with the same CA trust, proxy and per-attempt header timeout and without the retry layer. `RedirectPolicy()` returns the redirect function. Together they let your own WebSocket dialer keep the CA pin and refuse redirects. `BaseTransport()` returns nil under `WithHTTPClient`, and `RedirectPolicy()` returns nil when that client sets none.
 
