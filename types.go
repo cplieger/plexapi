@@ -352,6 +352,9 @@ type Stream struct {
 	VisualImpaired       bool       `json:"visualImpaired"`
 }
 
+// IsVideo reports whether the stream is a video track.
+func (s *Stream) IsVideo() bool { return s.StreamType == StreamTypeVideo }
+
 // IsAudio reports whether the stream is an audio track.
 func (s *Stream) IsAudio() bool { return s.StreamType == StreamTypeAudio }
 
