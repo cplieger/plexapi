@@ -10,7 +10,9 @@
 //
 //   - The token is a [github.com/cplieger/go/masked.Secret] wherever the
 //     package holds one, so no printer shows it, and it is revealed only
-//     into the X-Plex-Token header, never a query string.
+//     into the X-Plex-Token header, never a query string. A caller's retry
+//     hook ([WithOnRetry]) and proxy function ([WithProxy], [WithTVProxy])
+//     see a copy of the request without it.
 //   - Redirects are never followed, because Go forwards custom headers on a
 //     cross-origin redirect.
 //   - Every request path must be server-relative. An absolute or

@@ -899,6 +899,134 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 	}
 }
 
+// requestCarriesCredential reports whether req, or the request its response
+// points back to, holds credentialToken in a header, a trailer, its URL
+// (userinfo and query included) or a basic-auth Authorization header.
+func requestCarriesCredential(req *http.Request, resp *http.Response) bool {
+	reqs := []*http.Request{req}
+	if resp != nil {
+		reqs = append(reqs, resp.Request)
+	}
+	for _, r := range reqs {
+		if r == nil {
+			continue
+		}
+		if strings.Contains(fmt.Sprint(r.Header, r.Trailer, r.URL.String()), credentialToken) {
+			return true
+		}
+		if _, pass, ok := r.BasicAuth(); ok && pass == credentialToken {
+			return true
+		}
+	}
+	return false
+}
+
+// credentialServer answers its first fails attempts with a 502 and the rest
+// with a 200 carrying body. It counts the attempts carrying credentialToken
+// in the X-Plex-Token header, the X-Plex-Token query parameter and the
+// basic-auth password.
+type credentialServer struct {
+	srv                         *httptest.Server
+	calls, header, query, basic atomic.Int32
+}
+
+func newCredentialServer(t *testing.T, fails int32, body string) *credentialServer {
+	t.Helper()
+	s := &credentialServer{}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Plex-Token") == credentialToken {
+			s.header.Add(1)
+		}
+		if r.URL.Query().Get("X-Plex-Token") == credentialToken {
+			s.query.Add(1)
+		}
+		if _, pass, ok := r.BasicAuth(); ok && pass == credentialToken {
+			s.basic.Add(1)
+		}
+		if s.calls.Add(1) <= fails {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+// TestCallerHooksSeeNoCredential pins that a caller's function handed a
+// request, the retry hook and the proxy function, never sees the credential
+// in it, while every attempt the server receives still carries it.
+func TestCallerHooksSeeNoCredential(t *testing.T) {
+	const credentialPath = "/x?X-Plex-Token=" + credentialToken
+	withLogin := func(srv *httptest.Server) string {
+		return "http://user:" + credentialToken + "@" + strings.TrimPrefix(srv.URL, "http://")
+	}
+
+	t.Run("retry hook", func(t *testing.T) {
+		s := newCredentialServer(t, 2, `{}`)
+		var hookCalls atomic.Int32
+		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken), WithBaseDelay(time.Millisecond),
+			WithOnRetry(func(_ int, req *http.Request, resp *http.Response, _ error) {
+				hookCalls.Add(1)
+				if requestCarriesCredential(req, resp) {
+					t.Errorf("retry hook saw the credential: %v %v", req.Header, req.URL)
+				}
+			}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(t.Context(), credentialPath, nil); err != nil {
+			t.Fatal(err)
+		}
+		if hookCalls.Load() != 2 {
+			t.Errorf("retry hook fired %d times, want 2", hookCalls.Load())
+		}
+		for name, n := range map[string]int32{"header": s.header.Load(), "query": s.query.Load(), "basic auth": s.basic.Load()} {
+			if n != 3 {
+				t.Errorf("%d of 3 attempts carried the %s credential, want 3", n, name)
+			}
+		}
+	})
+
+	t.Run("server proxy", func(t *testing.T) {
+		s := newCredentialServer(t, 0, `{}`)
+		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken),
+			WithProxy(func(req *http.Request) (*url.URL, error) {
+				if requestCarriesCredential(req, nil) {
+					t.Errorf("proxy function saw the credential: %v %v", req.Header, req.URL)
+				}
+				return nil, nil
+			}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(t.Context(), credentialPath, nil); err != nil {
+			t.Fatal(err)
+		}
+		if s.header.Load() != 1 || s.query.Load() != 1 || s.basic.Load() != 1 {
+			t.Errorf("request carried header %d, query %d, basic auth %d credentials, want 1 each",
+				s.header.Load(), s.query.Load(), s.basic.Load())
+		}
+	})
+
+	t.Run("plex.tv proxy", func(t *testing.T) {
+		s := newCredentialServer(t, 0, `<MediaContainer/>`)
+		tv := mustTV(t, masked.NewSecret(credentialToken), WithTVBaseURL(s.srv.URL),
+			WithTVProxy(func(req *http.Request) (*url.URL, error) {
+				if requestCarriesCredential(req, nil) {
+					t.Errorf("proxy function saw the credential: %v %v", req.Header, req.URL)
+				}
+				return nil, nil
+			}))
+		if _, err := tv.SharedServers(t.Context(), "machine"); err != nil {
+			t.Fatal(err)
+		}
+		if s.header.Load() != 1 {
+			t.Errorf("%d requests carried the token header, want 1", s.header.Load())
+		}
+	})
+}
+
 // rawServer answers every request with response, written byte for byte, so a
 // case controls the status line, the headers and the framing that httptest
 // always writes itself.
