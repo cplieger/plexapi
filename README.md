@@ -66,10 +66,11 @@ tv, err := plexapi.NewTV(client.Token())
 shared, err := tv.SharedServers(ctx, machineID)
 ```
 
-A rating key is the number Plex gives each library item, and a GUID is an item's external ID such as `imdb://tt0903747`. For a server behind a self-signed certificate, pin its CA with `WithCACertPEM`. Verification stays on, and your code reads the PEM file:
+A rating key is the number Plex gives each library item, and a GUID is an item's external ID such as `imdb://tt0903747`. For a server behind a self-signed certificate, pin its CA with `WithCACertPEM`. Verification stays on, and your code reads the PEM file. httpclient's `ReadCAFile` reads it with errors that name your setting and never the path:
 
 ```go
-pem, _ := os.ReadFile(caPath) // the caller owns file I/O
+// github.com/cplieger/go/httpclient/v2
+pem, err := httpclient.ReadCAFile("PLEX_CA_FILE", caPath)
 client, err := plexapi.New(serverURL, masked.NewSecret(token), plexapi.WithCACertPEM(pem))
 ```
 
@@ -88,7 +89,7 @@ tv, err := plexapi.NewTV(client.Token(), plexapi.WithTVProxy(proxy))
 ## API
 
 - `New(baseURL, token, ...Option)` builds a server client. The base URL can carry a path prefix, such as `https://proxy.example/plex` for Plex behind a reverse proxy at a sub-path, and every request goes under it, with or without a trailing slash. `ForToken` gives the same server and connection pool another user's token.
-- Options are `WithCACertPEM`, `WithProxy`, `WithMaxAttempts`, `WithBaseDelay`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxListBodyBytes`, `WithMaxListRows`, `WithLogger`, `WithOnRetry` and `WithHTTPClient`. `NewTV` takes `WithTVProxy`, `WithTVBaseURL` and `WithTVHTTPClient`.
+- Options are `WithCACertPEM`, `WithProxy`, `WithMaxAttempts`, `WithBaseDelay`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxListBodyBytes`, `WithMaxListRows`, `WithLogger`, `WithObserver` and `WithHTTPClient`. `NewTV` takes `WithTVProxy`, `WithTVBaseURL` and `WithTVHTTPClient`.
 - Library reads are `Sections`, `SectionItems`, `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `Metadata`, `Children`, `AllLeaves`, `ItemsByFile`, `ItemsByGUID`, `ShowForEpisodeGUID` and `CountSectionItems`.
 - Activity and server reads are `Sessions`, `History`, `WalkHistory`, `Activities`, `UpdateStatus`, `Identity`, `Accounts`, `AdminAccount`, `Providers`, `StatisticsResources` and `StatisticsBandwidth`.
 - Writes are `SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles` and `RefreshMetadata`. `NewTV(token)` builds the plex.tv client, whose `SharedServers(machineID)` lists a server's shared users from plex.tv.
@@ -106,7 +107,7 @@ The token grants full access to the server, so the client defends it on every re
 
 - The token goes in the `X-Plex-Token` header only, never in a query string, so a logged URL cannot leak it.
 - The token is a `masked.Secret` everywhere the library holds one: the clients, `Token()` and each `SharedServer.AccessToken`. No `fmt`, `log/slog` or `encoding/json` output of any of them, or of a struct of yours that holds them, shows the token: a `masked.Secret` itself prints `[redacted]`, or nothing when it is empty, and a printed client shows an address where its token sits, or `{}` in JSON. The library reveals the text only into the `X-Plex-Token` header.
-- The `WithOnRetry` hook and the `WithProxy` and `WithTVProxy` functions get a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them and the query string. The path is kept as written. The request sent keeps every credential.
+- The `WithProxy` and `WithTVProxy` functions get a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them and the query string. The path is kept as written. The request sent keeps every credential. A `WithObserver` observer gets records that hold no request or URL.
 - Redirects are refused. Go forwards custom headers on a cross-origin redirect, so a hostile 302 would hand the token to another host. The Plex API issues no redirects.
 - A request path must be relative to the server. An absolute or scheme-relative path, which would point the request at another host, is rejected before any request is built.
 - Rating keys are checked to be a decimal from 1 to the int64 maximum, with no sign and no leading zero, before they go into a URL.

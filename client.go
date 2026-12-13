@@ -68,7 +68,7 @@ type Option func(*options)
 type options struct {
 	httpClient  *http.Client
 	logger      *slog.Logger
-	onRetry     httpclient.OnRetry
+	observer    httpclient.Observer
 	proxy       func(*http.Request) (*url.URL, error)
 	caPEM       []byte
 	timeout     time.Duration
@@ -92,9 +92,9 @@ func WithHTTPClient(hc *http.Client) Option {
 // WithProxy sets the proxy the built-in transport asks before each request,
 // the CA-pinned one included: a nil URL dials direct. Without it, or with a
 // nil fn, every request dials direct, whatever the process environment holds.
-// fn is asked with a copy of the request without the credentials WithOnRetry
-// lists. httpclient.ProxyFunc builds fn from an app's proxy
-// settings. New refuses a non-nil fn beside WithHTTPClient, whose client
+// fn is asked with a copy of the request without the X-Plex-Token header, the
+// URL userinfo, the Authorization header and the query; the path is kept as
+// written. httpclient.ProxyFunc builds fn from an app's proxy settings. New refuses a non-nil fn beside WithHTTPClient, whose client
 // brings its own transport.
 func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
 	return func(o *options) { o.proxy = fn }
@@ -102,8 +102,9 @@ func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
 
 // WithCACertPEM pins the CA(s) in pem as the sole TLS trust anchors, for a
 // Plex behind a self-signed or private CA. The caller owns reading the PEM
-// (the library does no file I/O); an empty pem, or pinning beside
-// WithHTTPClient, is an error at construction.
+// (the library does no file I/O): httpclient.ReadCAFile(setting, path) reads a
+// CA file with errors that name the setting and never the path. An empty pem,
+// or pinning beside WithHTTPClient, is an error at construction.
 func WithCACertPEM(pem []byte) Option {
 	return func(o *options) { o.caPEM, o.caSet = pem, true }
 }
@@ -126,13 +127,13 @@ func WithTimeout(d time.Duration) Option {
 	return func(o *options) { o.timeout = d }
 }
 
-// WithOnRetry installs a hook the built-in transport calls before each retry
-// with the retry number and the failed attempt's response or error. Its
-// request, and the response's Request, is a copy without the X-Plex-Token
-// header, the URL userinfo, the Authorization header and the query; the path
-// is kept as written. The request sent is unchanged.
-func WithOnRetry(fn func(attempt int, req *http.Request, resp *http.Response, err error)) Option {
-	return func(o *options) { o.onRetry = fn }
+// WithObserver reports each request the built-in transport sends to o as
+// httpclient's transport reports a round trip: one httpclient.Attempt per try,
+// with the Wait before the next one, then one httpclient.Outcome. No record
+// holds the request or its URL; a nil func and the zero Observer report
+// nothing. WithHTTPClient's client replaces the transport that reports.
+func WithObserver(o httpclient.Observer) Option {
+	return func(opt *options) { opt.observer = o }
 }
 
 // WithLogger sets the slog.Logger for the client's own diagnostics (the
@@ -298,19 +299,12 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	var base *http.Transport
 	if o.caSet {
 		tr, err := httpclient.CATransport(o.caPEM, httpclient.WithProxy(redactedProxy(o.proxy)))
-		if errors.Is(err, httpclient.ErrNoCertsInPEM) {
-			return nil, nil, refuse("pinning Plex CA: %w", err)
-		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("pinning Plex CA: %w", err)
+			return nil, nil, refuse("pinning Plex CA: %w", err)
 		}
 		base = tr
 	} else {
-		dt, err := httpclient.CloneDefaultTransport(httpclient.WithProxy(redactedProxy(o.proxy)))
-		if err != nil {
-			return nil, nil, fmt.Errorf("building base transport: %w", err)
-		}
-		base = dt
+		base = httpclient.Transport(httpclient.WithProxy(redactedProxy(o.proxy)))
 	}
 	base.ResponseHeaderTimeout = perAttemptHeaderTimeout
 
@@ -324,7 +318,7 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	return httpclient.NewRetry(base, httpclient.RefuseAllRedirects, httpclient.TransportConfig{
 		MaxAttempts: attempts,
 		BaseDelay:   o.baseDelay,
-		OnRetry:     redactedOnRetry(o.onRetry),
+		Observer:    o.observer,
 	}), base, nil
 }
 
@@ -339,23 +333,6 @@ func redactedRequest(req *http.Request) *http.Request {
 	r.URL.User = nil
 	r.URL.RawQuery = ""
 	return r
-}
-
-// redactedOnRetry wraps fn so it sees redactedRequest's copy, which
-// resp.Request points back to as well: resp.Request is the attempt as sent.
-func redactedOnRetry(fn httpclient.OnRetry) httpclient.OnRetry {
-	if fn == nil {
-		return nil
-	}
-	return func(attempt int, req *http.Request, resp *http.Response, err error) {
-		safe := redactedRequest(req)
-		if resp != nil {
-			shown := *resp
-			shown.Request = safe
-			resp = &shown
-		}
-		fn(attempt, safe, resp, err)
-	}
 }
 
 // redactedProxy wraps fn so it is asked with redactedRequest's copy: net/http
@@ -565,13 +542,15 @@ func errEmptyPath(method string) error {
 // as a refused connection or a TLS fault, so this says a lookup failed. It
 // names the host from baseURL, the value the caller handed New, only when the
 // DNSError's Name is that host (case-folded, RFC 4343): a WithHTTPClient
-// dialer can look up another name. The Name is compared, never rendered.
+// dialer can look up another name. The Name is compared, never rendered. A
+// proxy's own failed lookup, WithProxy's or a WithHTTPClient transport's,
+// says the proxy name did not resolve.
 func (c *Client) transportError(err error) error {
 	reduced := httpclient.LogSafeError(err)
 	if httpclient.CauseOf(err) != httpclient.CauseDNS {
 		return reduced
 	}
-	if proxyDialFailure(err) {
+	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
 		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
 	}
 	host := c.baseURL.Hostname()
@@ -579,15 +558,6 @@ func (c *Client) transportError(err error) error {
 		return fmt.Errorf("%s did not resolve: %w", host, reduced)
 	}
 	return fmt.Errorf("a name did not resolve: %w", reduced)
-}
-
-// proxyDialFailure reports whether the dial that failed was of a proxy rather
-// than of the host this client was configured with: WithProxy's proxy, or one a
-// WithHTTPClient transport uses. net/http reports a proxy's own dial as
-// *net.OpError with Op "proxyconnect" (net/http/transport.go, dialConn).
-func proxyDialFailure(err error) bool {
-	op, ok := errors.AsType[*net.OpError](err)
-	return ok && op.Op == "proxyconnect"
 }
 
 // do issues one authenticated request and decodes the JSON body into result
