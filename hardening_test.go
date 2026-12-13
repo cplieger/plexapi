@@ -1799,10 +1799,11 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 		Net: "tcp",
 		Err: &net.DNSError{Err: "no such host", Name: "proxy.example.invalid", IsNotFound: true},
 	}}
-	// The second case is the chain httpclient's retry transport hands back, a
-	// *ProxyConnectError boxing the cause. A release that gave it another
-	// reason, or hid the DNS failure under it from CauseOf, would make every
-	// proxy lookup borrow the configured host, and only this case would notice.
+	// The second case is the chain httpclient's retry client hands back: the
+	// caller's *url.Error inside another *url.Error, which ProxyConnectErrorOf
+	// still reads as proxy_lookup_failed. A release that hid the DNS failure
+	// under that wrap from CauseOf, or stopped ProxyConnectErrorOf reaching it,
+	// would make every proxy lookup borrow the configured host.
 	boxed := func(t *testing.T) error {
 		t.Helper()
 		rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {

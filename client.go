@@ -94,8 +94,9 @@ func WithHTTPClient(hc *http.Client) Option {
 // nil fn, every request dials direct, whatever the process environment holds.
 // fn is asked with a copy of the request without the X-Plex-Token header, the
 // URL userinfo, the Authorization header and the query; the path is kept as
-// written. httpclient.ProxyFunc builds fn from an app's proxy settings. New refuses a non-nil fn beside WithHTTPClient, whose client
-// brings its own transport.
+// written. httpclient.ProxyFunc builds fn from an app's proxy settings. New
+// refuses a non-nil fn beside WithHTTPClient, whose client brings its own
+// transport.
 func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
 	return func(o *options) { o.proxy = fn }
 }

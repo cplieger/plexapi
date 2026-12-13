@@ -17,7 +17,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 | `WithMaxListBodyBytes(n)` | 40 MB | The read cap for full section listings. A value of 0 or less is ignored |
 | `WithMaxListRows(n)` | 200,000 (`DefaultMaxListRows`) | The rows one paged listing read may go on accumulating, counted from its own `page.Start`. A value of 0 or less is ignored |
 | `WithLogger(l)` | `slog.Default()` | Where the client's own warnings go, the plain-HTTP warning and the over-cap warning |
-| `WithObserver(o)` | none | An `httpclient.Observer` the built-in transport reports each request to: one `Attempt` per try, whose `Wait` is the backoff before the next try, then one `Outcome`. Count retries as attempts with a `Wait` above zero. The records hold no request or URL, see [Protecting the token](#protecting-the-token) |
+| `WithObserver(o)` | none | An `httpclient.Observer` the built-in transport reports each request to: one `Attempt` per try, whose `Wait` is the wait before the next try, the backoff or the server's `Retry-After`, then one `Outcome`. Count retries as attempts with a `Wait` above zero. The records hold no request or URL, see [Protecting the token](#protecting-the-token) |
 | `WithHTTPClient(hc)` | the built-in transport | Your own `*http.Client`, which replaces the retries, the CA pin, the proxy and the redirect policy entirely, so `WithCACertPEM` and a non-nil `WithProxy` beside it are refused. Meant for tests |
 
 `ForToken(token)` returns a client for the same server and connection pool with a different token. Use it for track changes, which Plex records against the user whose token sent the request.
