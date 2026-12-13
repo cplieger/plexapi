@@ -92,8 +92,8 @@ func WithHTTPClient(hc *http.Client) Option {
 // WithProxy sets the proxy the built-in transport asks before each request,
 // the CA-pinned one included: a nil URL dials direct. Without it, or with a
 // nil fn, every request dials direct, whatever the process environment holds.
-// fn is asked with a copy of the request carrying no credential, as
-// WithOnRetry describes. httpclient.ProxyFunc builds fn from an app's proxy
+// fn is asked with a copy of the request without the credentials WithOnRetry
+// lists. httpclient.ProxyFunc builds fn from an app's proxy
 // settings. New refuses a non-nil fn beside WithHTTPClient, whose client
 // brings its own transport.
 func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
@@ -128,9 +128,9 @@ func WithTimeout(d time.Duration) Option {
 
 // WithOnRetry installs a hook the built-in transport calls before each retry
 // with the retry number and the failed attempt's response or error. Its
-// request, and the response's Request, is a copy carrying no credential: no
-// X-Plex-Token header, no URL userinfo or Authorization header, and no query.
-// The request sent is unchanged.
+// request, and the response's Request, is a copy without the X-Plex-Token
+// header, the URL userinfo, the Authorization header and the query; the path
+// is kept as written. The request sent is unchanged.
 func WithOnRetry(fn func(attempt int, req *http.Request, resp *http.Response, err error)) Option {
 	return func(o *options) { o.onRetry = fn }
 }
@@ -338,7 +338,6 @@ func redactedRequest(req *http.Request) *http.Request {
 	r.Header.Del("Authorization")
 	r.URL.User = nil
 	r.URL.RawQuery = ""
-	r.URL.ForceQuery = false
 	return r
 }
 

@@ -17,7 +17,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 | `WithMaxListBodyBytes(n)` | 40 MB | The read cap for full section listings. A value of 0 or less is ignored |
 | `WithMaxListRows(n)` | 200,000 (`DefaultMaxListRows`) | The rows one paged listing read may go on accumulating, counted from its own `page.Start`. A value of 0 or less is ignored |
 | `WithLogger(l)` | `slog.Default()` | Where the client's own warnings go, the plain-HTTP warning and the over-cap warning |
-| `WithOnRetry(fn)` | none | A hook called before each retry, for a retry counter. It gets a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them or its query string |
+| `WithOnRetry(fn)` | none | A hook called before each retry, for a retry counter. It gets a redacted copy of the request, see [Protecting the token](#protecting-the-token) |
 | `WithHTTPClient(hc)` | the built-in transport | Your own `*http.Client`, which replaces the retries, the CA pin, the proxy and the redirect policy entirely, so `WithCACertPEM` and a non-nil `WithProxy` beside it are refused. Meant for tests |
 
 `ForToken(token)` returns a client for the same server and connection pool with a different token. Use it for track changes, which Plex records against the user whose token sent the request.
@@ -36,7 +36,7 @@ The token grants full access to the server. On every request the client applies 
 - It reduces a transport error to its cause, so error text never holds a full request URL.
 - It names the rule a refused address or path broke and renders no part of it, and the path an error does name is the route alone, with the query string stripped. The query is all that is stripped: a path a caller builds is rendered as written, so a credential pasted into one of its route segments still reaches the error, while the one route the library builds from an argument, `TV.SharedServers`, names a placeholder for that segment. Plex accepts the token as a query parameter too, so a base URL, a hand-built path or a key you pass can carry the credential, and this text reaches your logs.
 
-The built-in transport also refuses every redirect, because Go forwards custom headers on a cross-origin redirect. It hands the `WithOnRetry` hook and the `WithProxy` and `WithTVProxy` functions a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them or its query string, so a hook that logs the request logs no credential. The request sent keeps them.
+The built-in transport also refuses every redirect, because Go forwards custom headers on a cross-origin redirect. It hands the `WithOnRetry` hook and the `WithProxy` and `WithTVProxy` functions a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them or its query string. The path is kept as written, so a credential pasted into a route segment still reaches them. The request sent keeps every credential.
 
 With a pinned CA, TLS verification stays on, trusts only the CA you supply and requires TLS 1.2 or later. The built-in transport has no option that turns verification off.
 

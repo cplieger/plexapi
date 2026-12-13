@@ -921,36 +921,64 @@ func requestCarriesCredential(req *http.Request, resp *http.Response) bool {
 	return false
 }
 
-// credentialServer answers its first fails attempts with a 502 and the rest
-// with a 200 carrying body. It counts the attempts carrying credentialToken
-// in the X-Plex-Token header, the X-Plex-Token query parameter and the
-// basic-auth password.
+// credentialServer drops the connection on its first drops attempts, answers
+// the next fails attempts with a 502 and the rest with a 200 carrying body. It
+// counts the attempts carrying credentialToken in the X-Plex-Token header, the
+// X-Plex-Token query parameter and the basic-auth password.
 type credentialServer struct {
 	srv                         *httptest.Server
+	body                        string
+	drops, fails                int32
 	calls, header, query, basic atomic.Int32
+}
+
+func (s *credentialServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Plex-Token") == credentialToken {
+		s.header.Add(1)
+	}
+	if r.URL.Query().Get("X-Plex-Token") == credentialToken {
+		s.query.Add(1)
+	}
+	if _, pass, ok := r.BasicAuth(); ok && pass == credentialToken {
+		s.basic.Add(1)
+	}
+	n := s.calls.Add(1)
+	if n <= s.drops {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+		return
+	}
+	if n <= s.drops+s.fails {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	_, _ = w.Write([]byte(s.body))
+}
+
+// startCredentialServer starts s with start, httptest.NewServer or
+// httptest.NewTLSServer, and closes it when the test ends.
+func startCredentialServer(t *testing.T, s *credentialServer, start func(http.Handler) *httptest.Server) *credentialServer {
+	t.Helper()
+	s.srv = start(s)
+	t.Cleanup(s.srv.Close)
+	return s
 }
 
 func newCredentialServer(t *testing.T, fails int32, body string) *credentialServer {
 	t.Helper()
-	s := &credentialServer{}
-	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Plex-Token") == credentialToken {
-			s.header.Add(1)
+	return startCredentialServer(t, &credentialServer{fails: fails, body: body}, httptest.NewServer)
+}
+
+// wantEveryAttemptCarried fails the test unless each of the want attempts s
+// received carried the credential in the header, the query and basic auth.
+func (s *credentialServer) wantEveryAttemptCarried(t *testing.T, want int32) {
+	t.Helper()
+	for name, n := range map[string]int32{"header": s.header.Load(), "query": s.query.Load(), "basic auth": s.basic.Load()} {
+		if n != want {
+			t.Errorf("%d of %d attempts carried the %s credential, want %d", n, want, name, want)
 		}
-		if r.URL.Query().Get("X-Plex-Token") == credentialToken {
-			s.query.Add(1)
-		}
-		if _, pass, ok := r.BasicAuth(); ok && pass == credentialToken {
-			s.basic.Add(1)
-		}
-		if s.calls.Add(1) <= fails {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(s.srv.Close)
-	return s
+	}
 }
 
 // TestCallerHooksSeeNoCredential pins that a caller's function handed a
@@ -959,7 +987,20 @@ func newCredentialServer(t *testing.T, fails int32, body string) *credentialServ
 func TestCallerHooksSeeNoCredential(t *testing.T) {
 	const credentialPath = "/x?X-Plex-Token=" + credentialToken
 	withLogin := func(srv *httptest.Server) string {
-		return "http://user:" + credentialToken + "@" + strings.TrimPrefix(srv.URL, "http://")
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.User = url.UserPassword("user", credentialToken)
+		return u.String()
+	}
+	proxyChecker := func(t *testing.T) func(*http.Request) (*url.URL, error) {
+		return func(req *http.Request) (*url.URL, error) {
+			if requestCarriesCredential(req, nil) {
+				t.Errorf("proxy function saw the credential: %v %v", req.Header, req.URL)
+			}
+			return nil, nil
+		}
 	}
 
 	t.Run("retry hook", func(t *testing.T) {
@@ -981,21 +1022,21 @@ func TestCallerHooksSeeNoCredential(t *testing.T) {
 		if hookCalls.Load() != 2 {
 			t.Errorf("retry hook fired %d times, want 2", hookCalls.Load())
 		}
-		for name, n := range map[string]int32{"header": s.header.Load(), "query": s.query.Load(), "basic auth": s.basic.Load()} {
-			if n != 3 {
-				t.Errorf("%d of 3 attempts carried the %s credential, want 3", n, name)
-			}
-		}
+		s.wantEveryAttemptCarried(t, 3)
 	})
 
-	t.Run("server proxy", func(t *testing.T) {
-		s := newCredentialServer(t, 0, `{}`)
-		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken),
-			WithProxy(func(req *http.Request) (*url.URL, error) {
-				if requestCarriesCredential(req, nil) {
-					t.Errorf("proxy function saw the credential: %v %v", req.Header, req.URL)
+	t.Run("retry hook after a transport error", func(t *testing.T) {
+		s := startCredentialServer(t, &credentialServer{drops: 1, body: `{}`}, httptest.NewServer)
+		var hookCalls atomic.Int32
+		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken), WithBaseDelay(time.Millisecond),
+			WithOnRetry(func(_ int, req *http.Request, resp *http.Response, hookErr error) {
+				hookCalls.Add(1)
+				if resp != nil || hookErr == nil {
+					t.Errorf("retry hook got resp %v, err %v, want a nil resp and an error", resp, hookErr)
 				}
-				return nil, nil
+				if requestCarriesCredential(req, resp) {
+					t.Errorf("retry hook saw the credential: %v %v", req.Header, req.URL)
+				}
 			}))
 		if err != nil {
 			t.Fatal(err)
@@ -1003,21 +1044,41 @@ func TestCallerHooksSeeNoCredential(t *testing.T) {
 		if err := c.Get(t.Context(), credentialPath, nil); err != nil {
 			t.Fatal(err)
 		}
-		if s.header.Load() != 1 || s.query.Load() != 1 || s.basic.Load() != 1 {
-			t.Errorf("request carried header %d, query %d, basic auth %d credentials, want 1 each",
-				s.header.Load(), s.query.Load(), s.basic.Load())
+		if hookCalls.Load() != 1 {
+			t.Errorf("retry hook fired %d times, want 1", hookCalls.Load())
 		}
+		s.wantEveryAttemptCarried(t, 2)
+	})
+
+	t.Run("server proxy", func(t *testing.T) {
+		s := newCredentialServer(t, 0, `{}`)
+		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken), WithProxy(proxyChecker(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(t.Context(), credentialPath, nil); err != nil {
+			t.Fatal(err)
+		}
+		s.wantEveryAttemptCarried(t, 1)
+	})
+
+	t.Run("server proxy, CA pinned", func(t *testing.T) {
+		s := startCredentialServer(t, &credentialServer{body: `{}`}, httptest.NewTLSServer)
+		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.srv.Certificate().Raw})
+		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken),
+			WithCACertPEM(pemBytes), WithProxy(proxyChecker(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(t.Context(), credentialPath, nil); err != nil {
+			t.Fatal(err)
+		}
+		s.wantEveryAttemptCarried(t, 1)
 	})
 
 	t.Run("plex.tv proxy", func(t *testing.T) {
 		s := newCredentialServer(t, 0, `<MediaContainer/>`)
-		tv := mustTV(t, masked.NewSecret(credentialToken), WithTVBaseURL(s.srv.URL),
-			WithTVProxy(func(req *http.Request) (*url.URL, error) {
-				if requestCarriesCredential(req, nil) {
-					t.Errorf("proxy function saw the credential: %v %v", req.Header, req.URL)
-				}
-				return nil, nil
-			}))
+		tv := mustTV(t, masked.NewSecret(credentialToken), WithTVBaseURL(s.srv.URL), WithTVProxy(proxyChecker(t)))
 		if _, err := tv.SharedServers(t.Context(), "machine"); err != nil {
 			t.Fatal(err)
 		}
