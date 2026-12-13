@@ -132,10 +132,11 @@ func (e *UnknownAnswerError) Error() string {
 			return fmt.Sprintf("plex %s %s: Plex answered a file search with a row carrying no media "+
 				"part that names a file, so the row cannot be matched against the file asked for: Plex "+
 				"sends every part of a row its section search matched", e.Method, e.Path)
+		default:
+			return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
+				"asked for, so whether this server holds that key is unknown: another Plex server "+
+				"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
 		}
-		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
-			"asked for, so whether this server holds that key is unknown: another Plex server "+
-			"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
 	}
 	meaning := "does not hold or does not serve what the request named, which no builder " +
 		"classified, so whether that is an object or a route is unknown too"
