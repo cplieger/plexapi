@@ -106,6 +106,7 @@ The token grants full access to the server, so the client defends it on every re
 
 - The token goes in the `X-Plex-Token` header only, never in a query string, so a logged URL cannot leak it.
 - The token is a `masked.Secret` everywhere the library holds one: the clients, `Token()` and each `SharedServer.AccessToken`. No `fmt`, `log/slog` or `encoding/json` output of any of them, or of a struct of yours that holds them, shows the token: a `masked.Secret` itself prints `[redacted]`, or nothing when it is empty, and a printed client shows an address where its token sits, or `{}` in JSON. The library reveals the text only into the `X-Plex-Token` header.
+- The `WithOnRetry` hook and the `WithProxy` and `WithTVProxy` functions get a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them and the query string. The path is kept as written. The request sent keeps every credential.
 - Redirects are refused. Go forwards custom headers on a cross-origin redirect, so a hostile 302 would hand the token to another host. The Plex API issues no redirects.
 - A request path must be relative to the server. An absolute or scheme-relative path, which would point the request at another host, is rejected before any request is built.
 - Rating keys are checked to be a decimal from 1 to the int64 maximum, with no sign and no leading zero, before they go into a URL.

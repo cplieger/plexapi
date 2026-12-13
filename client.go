@@ -92,8 +92,10 @@ func WithHTTPClient(hc *http.Client) Option {
 // WithProxy sets the proxy the built-in transport asks before each request,
 // the CA-pinned one included: a nil URL dials direct. Without it, or with a
 // nil fn, every request dials direct, whatever the process environment holds.
-// httpclient.ProxyFunc builds fn from an app's proxy settings. New refuses a
-// non-nil fn beside WithHTTPClient, whose client brings its own transport.
+// fn is asked with a copy of the request without the credentials WithOnRetry
+// lists. httpclient.ProxyFunc builds fn from an app's proxy
+// settings. New refuses a non-nil fn beside WithHTTPClient, whose client
+// brings its own transport.
 func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
 	return func(o *options) { o.proxy = fn }
 }
@@ -124,8 +126,11 @@ func WithTimeout(d time.Duration) Option {
 	return func(o *options) { o.timeout = d }
 }
 
-// WithOnRetry installs a per-retry observability hook (attempt number,
-// request, response, error), forwarded to the underlying round-tripper.
+// WithOnRetry installs a hook the built-in transport calls before each retry
+// with the retry number and the failed attempt's response or error. Its
+// request, and the response's Request, is a copy without the X-Plex-Token
+// header, the URL userinfo, the Authorization header and the query; the path
+// is kept as written. The request sent is unchanged.
 func WithOnRetry(fn func(attempt int, req *http.Request, resp *http.Response, err error)) Option {
 	return func(o *options) { o.onRetry = fn }
 }
@@ -292,7 +297,7 @@ func (c *Client) BaseTransport() *http.Transport {
 func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	var base *http.Transport
 	if o.caSet {
-		tr, err := httpclient.CATransport(o.caPEM, httpclient.WithProxy(o.proxy))
+		tr, err := httpclient.CATransport(o.caPEM, httpclient.WithProxy(redactedProxy(o.proxy)))
 		if errors.Is(err, httpclient.ErrNoCertsInPEM) {
 			return nil, nil, refuse("pinning Plex CA: %w", err)
 		}
@@ -301,7 +306,7 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 		}
 		base = tr
 	} else {
-		dt, err := httpclient.CloneDefaultTransport(httpclient.WithProxy(o.proxy))
+		dt, err := httpclient.CloneDefaultTransport(httpclient.WithProxy(redactedProxy(o.proxy)))
 		if err != nil {
 			return nil, nil, fmt.Errorf("building base transport: %w", err)
 		}
@@ -319,8 +324,47 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	return httpclient.NewRetry(base, httpclient.RefuseAllRedirects, httpclient.TransportConfig{
 		MaxAttempts: attempts,
 		BaseDelay:   o.baseDelay,
-		OnRetry:     o.onRetry,
+		OnRetry:     redactedOnRetry(o.onRetry),
 	}), base, nil
+}
+
+// redactedRequest returns a clone of req without the credentials a Plex
+// request can hold: the X-Plex-Token header, the URL's userinfo and the
+// Authorization header http.Client builds from it, and the query, where Plex
+// also accepts the token and a caller-built path can put it.
+func redactedRequest(req *http.Request) *http.Request {
+	r := req.Clone(req.Context())
+	r.Header.Del("X-Plex-Token")
+	r.Header.Del("Authorization")
+	r.URL.User = nil
+	r.URL.RawQuery = ""
+	return r
+}
+
+// redactedOnRetry wraps fn so it sees redactedRequest's copy, which
+// resp.Request points back to as well: resp.Request is the attempt as sent.
+func redactedOnRetry(fn httpclient.OnRetry) httpclient.OnRetry {
+	if fn == nil {
+		return nil
+	}
+	return func(attempt int, req *http.Request, resp *http.Response, err error) {
+		safe := redactedRequest(req)
+		if resp != nil {
+			shown := *resp
+			shown.Request = safe
+			resp = &shown
+		}
+		fn(attempt, safe, resp, err)
+	}
+}
+
+// redactedProxy wraps fn so it is asked with redactedRequest's copy: net/http
+// hands Transport.Proxy the request as sent.
+func redactedProxy(fn func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	if fn == nil {
+		return nil
+	}
+	return func(req *http.Request) (*url.URL, error) { return fn(redactedRequest(req)) }
 }
 
 // warnIfPlaintextURL emits one construction-time warning when the server
