@@ -3,6 +3,20 @@
 One section per release, newest first. Each entry names what to change before the upgrade compiles
 and behaves.
 
+## v4.0.0-dev.17 to v4.0.0-dev.18
+
+- `WithOnRetry` is gone. Pass an `httpclient.Observer` with `WithObserver`, which the built-in
+  transport reports each try and each request's outcome to. A retry counter becomes
+  `plexapi.WithObserver(httpclient.Observer{Attempt: func(a httpclient.Attempt) { if a.Wait > 0 { n.Add(1) } }})`.
+  An `Attempt` carries the try's `Number`, `Status` and `Err` in place of the hook's request,
+  response and error, and holds no request.
+- `New` and `NewTV` no longer read `http.DefaultTransport`, so a field you set on that global, or a
+  transport a test put there, no longer reaches either client. Pass your own client with
+  `WithHTTPClient` or `WithTVHTTPClient` instead.
+- plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.12. If your own code calls
+  httpclient's `CloneDefaultTransport`, rename it to `Transport`, which returns only the transport,
+  and delete its error branch.
+
 ## v4.0.0-dev.6 to v4.0.0-dev.7
 
 - `NewTV` returns `(*TV, error)`. Handle the error: it is an `*InputError` for `WithTVProxy`

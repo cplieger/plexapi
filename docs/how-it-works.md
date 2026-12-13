@@ -8,7 +8,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 
 | Option | Default | What it sets |
 | --- | --- | --- |
-| `WithCACertPEM(pem)` | the OS trust store | The CA certificates to trust, for a server behind a self-signed or private CA. Your code reads the PEM file. Refused beside `WithHTTPClient` |
+| `WithCACertPEM(pem)` | the OS trust store | The CA certificates to trust, for a server behind a self-signed or private CA. Your code reads the PEM file, with `httpclient.ReadCAFile(setting, path)` for errors that name your setting and never the path. Refused beside `WithHTTPClient` |
 | `WithProxy(fn)` | direct | The proxy the built-in transport asks before each request, the CA-pinned one included. A nil URL from `fn` dials direct. The environment is never read, so build `fn` with `envx.Proxy(httpclient.ProxyFunc)` to honor `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. A non-nil `fn` beside `WithHTTPClient` is refused |
 | `WithMaxAttempts(n)` | 3 | Total attempts per GET, the first one included. 1 turns retries off |
 | `WithBaseDelay(d)` | 200 ms | The first retry backoff |
@@ -17,7 +17,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 | `WithMaxListBodyBytes(n)` | 40 MB | The read cap for full section listings. A value of 0 or less is ignored |
 | `WithMaxListRows(n)` | 200,000 (`DefaultMaxListRows`) | The rows one paged listing read may go on accumulating, counted from its own `page.Start`. A value of 0 or less is ignored |
 | `WithLogger(l)` | `slog.Default()` | Where the client's own warnings go, the plain-HTTP warning and the over-cap warning |
-| `WithOnRetry(fn)` | none | A hook called before each retry, for a retry counter. It gets a redacted copy of the request, see [Protecting the token](#protecting-the-token) |
+| `WithObserver(o)` | none | An `httpclient.Observer` the built-in transport reports each request to: one `Attempt` per try, whose `Wait` is the wait before the next try, the backoff or the server's `Retry-After`, then one `Outcome`. Count retries as attempts with a `Wait` above zero. The records hold no request or URL, see [Protecting the token](#protecting-the-token) |
 | `WithHTTPClient(hc)` | the built-in transport | Your own `*http.Client`, which replaces the retries, the CA pin, the proxy and the redirect policy entirely, so `WithCACertPEM` and a non-nil `WithProxy` beside it are refused. Meant for tests |
 
 `ForToken(token)` returns a client for the same server and connection pool with a different token. Use it for track changes, which Plex records against the user whose token sent the request.
@@ -36,7 +36,7 @@ The token grants full access to the server. On every request the client applies 
 - It reduces a transport error to its cause, so error text never holds a full request URL.
 - It names the rule a refused address or path broke and renders no part of it, and the path an error does name is the route alone, with the query string stripped. The query is all that is stripped: a path a caller builds is rendered as written, so a credential pasted into one of its route segments still reaches the error, while the one route the library builds from an argument, `TV.SharedServers`, names a placeholder for that segment. Plex accepts the token as a query parameter too, so a base URL, a hand-built path or a key you pass can carry the credential, and this text reaches your logs.
 
-The built-in transport also refuses every redirect, because Go forwards custom headers on a cross-origin redirect. It hands the `WithOnRetry` hook and the `WithProxy` and `WithTVProxy` functions a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them or its query string. The path is kept as written, so a credential pasted into a route segment still reaches them. The request sent keeps every credential.
+The built-in transport also refuses every redirect, because Go forwards custom headers on a cross-origin redirect. It hands the `WithProxy` and `WithTVProxy` functions a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them or its query string. The path is kept as written, so a credential pasted into a route segment still reaches them. The request sent keeps every credential. A `WithObserver` observer gets no request at all: its records carry the attempt's number, timing, status and error, the error as httpclient's `LogSafeError` renders it.
 
 With a pinned CA, TLS verification stays on, trusts only the CA you supply and requires TLS 1.2 or later. The built-in transport has no option that turns verification off.
 
@@ -96,7 +96,7 @@ Plex stores track selection per user. A track change is recorded against the use
 
 ## The plex.tv client
 
-`NewTV(token)` returns a client for plex.tv, or an error when it cannot build its transport, and `SharedServers(machineID)` lists the users a server is shared with, each with a user-scoped access token held as a `masked.Secret`, which `ForToken` takes as it is. Its built-in HTTP client has a 30-second timeout, refuses redirects, verifies TLS against the OS trust store, does not retry and dials direct unless `WithTVProxy(fn)` passes a proxy, which works as `WithProxy` does for `New`.
+`NewTV(token)` returns a client for plex.tv, or an `*InputError` for `WithTVProxy` beside `WithTVHTTPClient`, and `SharedServers(machineID)` lists the users a server is shared with, each with a user-scoped access token held as a `masked.Secret`, which `ForToken` takes as it is. Its built-in HTTP client has a 30-second timeout, refuses redirects, verifies TLS against the OS trust store, does not retry and dials direct unless `WithTVProxy(fn)` passes a proxy, which works as `WithProxy` does for `New`.
 
 The answer is XML, read under the 10 MB cap and checked by xmlx against fixed size and depth limits before it is parsed. An empty body returns zero servers rather than an error, because plex.tv answers one in place of an empty `<MediaContainer/>`. The envelope check the Errors section below describes does not reach it: that check follows the `MC` envelope the JSON reads decode through, and this answer is XML, so nothing in it says an envelope was asked for. `WithTVHTTPClient` and `WithTVBaseURL` replace the client and the address, for tests, and `NewTV` refuses a non-nil `WithTVProxy` beside `WithTVHTTPClient`. A client passed with `WithTVHTTPClient` must set its own timeout and refuse redirects itself.
 

@@ -423,9 +423,9 @@ func TestPutNeverRetried(t *testing.T) {
 	}
 }
 
-func TestOnRetryHook(t *testing.T) {
+func TestObserverCountsRetries(t *testing.T) {
 	var calls atomic.Int32
-	var hookCalls atomic.Int32
+	var retries atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if calls.Add(1) < 3 {
 			w.WriteHeader(http.StatusBadGateway)
@@ -434,14 +434,16 @@ func TestOnRetryHook(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	defer srv.Close()
-	c := newTestClient(t, srv, WithOnRetry(func(int, *http.Request, *http.Response, error) {
-		hookCalls.Add(1)
-	}))
+	c := newTestClient(t, srv, WithObserver(httpclient.Observer{Attempt: func(a httpclient.Attempt) {
+		if a.Wait > 0 {
+			retries.Add(1)
+		}
+	}}))
 	if err := c.Get(t.Context(), "/x", nil); err != nil {
 		t.Fatal(err)
 	}
-	if hookCalls.Load() != 2 {
-		t.Errorf("retry hook fired %d times, want 2", hookCalls.Load())
+	if retries.Load() != 2 {
+		t.Errorf("observer counted %d retries, want 2", retries.Load())
 	}
 }
 

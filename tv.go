@@ -78,7 +78,7 @@ func WithTVHTTPClient(hc *http.Client) TVOption {
 // WithTVProxy sets the proxy the built-in client asks before each request: a
 // nil URL dials direct. Without it, or with a nil fn, it dials plex.tv direct,
 // whatever the process environment holds. fn is asked with a copy of the
-// request without the credentials WithOnRetry lists. NewTV refuses a non-nil
+// request without the credentials WithProxy lists. NewTV refuses a non-nil
 // fn beside WithTVHTTPClient, whose client brings its own transport.
 func WithTVProxy(fn func(*http.Request) (*url.URL, error)) TVOption {
 	return func(t *TV) { t.proxy = fn }
@@ -90,8 +90,7 @@ func WithTVBaseURL(base string) TVOption {
 }
 
 // NewTV returns a plex.tv client authenticated with the given token. It
-// returns an *InputError for WithTVProxy beside WithTVHTTPClient, and an
-// error when http.DefaultTransport is not an *http.Transport to clone.
+// returns an *InputError for WithTVProxy beside WithTVHTTPClient.
 func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 	t := &TV{token: token, base: plexTVBase}
 	for _, opt := range opts {
@@ -103,12 +102,8 @@ func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 		}
 		return t, nil
 	}
-	tr, err := httpclient.CloneDefaultTransport(httpclient.WithProxy(redactedProxy(t.proxy)))
-	if err != nil {
-		return nil, fmt.Errorf("building plex.tv transport: %w", err)
-	}
 	t.httpClient = &http.Client{
-		Transport:     tr,
+		Transport:     httpclient.Transport(httpclient.WithProxy(redactedProxy(t.proxy))),
 		Timeout:       30 * time.Second,
 		CheckRedirect: httpclient.RefuseAllRedirects,
 	}

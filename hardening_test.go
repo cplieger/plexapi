@@ -899,26 +899,15 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 	}
 }
 
-// requestCarriesCredential reports whether req, or the request its response
-// points back to, holds credentialToken in a header, a trailer, its URL
-// (userinfo and query included) or a basic-auth Authorization header.
-func requestCarriesCredential(req *http.Request, resp *http.Response) bool {
-	reqs := []*http.Request{req}
-	if resp != nil {
-		reqs = append(reqs, resp.Request)
+// requestCarriesCredential reports whether req holds credentialToken in a
+// header, a trailer, its URL (userinfo and query included) or a basic-auth
+// Authorization header.
+func requestCarriesCredential(req *http.Request) bool {
+	if strings.Contains(fmt.Sprint(req.Header, req.Trailer, req.URL.String()), credentialToken) {
+		return true
 	}
-	for _, r := range reqs {
-		if r == nil {
-			continue
-		}
-		if strings.Contains(fmt.Sprint(r.Header, r.Trailer, r.URL.String()), credentialToken) {
-			return true
-		}
-		if _, pass, ok := r.BasicAuth(); ok && pass == credentialToken {
-			return true
-		}
-	}
-	return false
+	_, pass, ok := req.BasicAuth()
+	return ok && pass == credentialToken
 }
 
 // credentialServer drops the connection on its first drops attempts, answers
@@ -981,9 +970,9 @@ func (s *credentialServer) wantEveryAttemptCarried(t *testing.T, want int32) {
 	}
 }
 
-// TestCallerHooksSeeNoCredential pins that a caller's function handed a
-// request, the retry hook and the proxy function, never sees the credential
-// in it, while every attempt the server receives still carries it.
+// TestCallerHooksSeeNoCredential pins that a caller's observer and proxy
+// function never see the credential, while every attempt the server receives
+// still carries it.
 func TestCallerHooksSeeNoCredential(t *testing.T) {
 	const credentialPath = "/x?X-Plex-Token=" + credentialToken
 	withLogin := func(srv *httptest.Server) string {
@@ -996,59 +985,60 @@ func TestCallerHooksSeeNoCredential(t *testing.T) {
 	}
 	proxyChecker := func(t *testing.T) func(*http.Request) (*url.URL, error) {
 		return func(req *http.Request) (*url.URL, error) {
-			if requestCarriesCredential(req, nil) {
+			if requestCarriesCredential(req) {
 				t.Errorf("proxy function saw the credential: %v %v", req.Header, req.URL)
 			}
 			return nil, nil
 		}
 	}
 
-	t.Run("retry hook", func(t *testing.T) {
-		s := newCredentialServer(t, 2, `{}`)
-		var hookCalls atomic.Int32
-		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken), WithBaseDelay(time.Millisecond),
-			WithOnRetry(func(_ int, req *http.Request, resp *http.Response, _ error) {
-				hookCalls.Add(1)
-				if requestCarriesCredential(req, resp) {
-					t.Errorf("retry hook saw the credential: %v %v", req.Header, req.URL)
+	// observed returns an observer recording each Attempt and Outcome as %+v
+	// renders it, every error's text included.
+	observed := func(records *[]string, retries *int) httpclient.Observer {
+		return httpclient.Observer{
+			Attempt: func(a httpclient.Attempt) {
+				*records = append(*records, fmt.Sprintf("%+v", a))
+				if a.Wait > 0 {
+					*retries++
 				}
-			}))
-		if err != nil {
-			t.Fatal(err)
+			},
+			Outcome: func(o httpclient.Outcome) { *records = append(*records, fmt.Sprintf("%+v", o)) },
 		}
-		if err := c.Get(t.Context(), credentialPath, nil); err != nil {
-			t.Fatal(err)
-		}
-		if hookCalls.Load() != 2 {
-			t.Errorf("retry hook fired %d times, want 2", hookCalls.Load())
-		}
-		s.wantEveryAttemptCarried(t, 3)
-	})
-
-	t.Run("retry hook after a transport error", func(t *testing.T) {
-		s := startCredentialServer(t, &credentialServer{drops: 1, body: `{}`}, httptest.NewServer)
-		var hookCalls atomic.Int32
-		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken), WithBaseDelay(time.Millisecond),
-			WithOnRetry(func(_ int, req *http.Request, resp *http.Response, hookErr error) {
-				hookCalls.Add(1)
-				if resp != nil || hookErr == nil {
-					t.Errorf("retry hook got resp %v, err %v, want a nil resp and an error", resp, hookErr)
+	}
+	for _, tc := range []struct {
+		server      *credentialServer
+		name        string
+		wantRetries int
+	}{
+		{name: "observer after a 502", server: &credentialServer{fails: 2, body: `{}`}, wantRetries: 2},
+		{name: "observer after a transport error", server: &credentialServer{drops: 1, body: `{}`}, wantRetries: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startCredentialServer(t, tc.server, httptest.NewServer)
+			var records []string
+			var retries int
+			c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken), WithBaseDelay(time.Millisecond),
+				WithObserver(observed(&records, &retries)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(t.Context(), credentialPath, nil); err != nil {
+				t.Fatal(err)
+			}
+			if retries != tc.wantRetries {
+				t.Errorf("observer counted %d retries, want %d", retries, tc.wantRetries)
+			}
+			if want := tc.wantRetries + 2; len(records) != want {
+				t.Errorf("observer got %d records, want %d attempts and one outcome", len(records), want)
+			}
+			for _, r := range records {
+				if strings.Contains(r, credentialToken) {
+					t.Errorf("observer record carries the credential: %s", r)
 				}
-				if requestCarriesCredential(req, resp) {
-					t.Errorf("retry hook saw the credential: %v %v", req.Header, req.URL)
-				}
-			}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := c.Get(t.Context(), credentialPath, nil); err != nil {
-			t.Fatal(err)
-		}
-		if hookCalls.Load() != 1 {
-			t.Errorf("retry hook fired %d times, want 1", hookCalls.Load())
-		}
-		s.wantEveryAttemptCarried(t, 2)
-	})
+			}
+			s.wantEveryAttemptCarried(t, int32(tc.wantRetries)+1)
+		})
+	}
 
 	t.Run("server proxy", func(t *testing.T) {
 		s := newCredentialServer(t, 0, `{}`)
@@ -1809,10 +1799,11 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 		Net: "tcp",
 		Err: &net.DNSError{Err: "no such host", Name: "proxy.example.invalid", IsNotFound: true},
 	}}
-	// The second case is the chain httpclient's own Do hands back, which boxes
-	// the cause. proxyDialFailure reads it through errors.As, so a release that
-	// stopped forwarding As to the boxed cause would make every proxy dial
-	// borrow the configured host, and only this case would notice.
+	// The second case is the chain httpclient's retry client hands back: the
+	// caller's *url.Error inside another *url.Error, which ProxyConnectErrorOf
+	// still reads as proxy_lookup_failed. A release that hid the DNS failure
+	// under that wrap from CauseOf, or stopped ProxyConnectErrorOf reaching it,
+	// would make every proxy lookup borrow the configured host.
 	boxed := func(t *testing.T) error {
 		t.Helper()
 		rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {
