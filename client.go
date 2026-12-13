@@ -846,8 +846,10 @@ func reaches(t, want reflect.Type, seen map[reflect.Type]bool) bool {
 				return true
 			}
 		}
+		return false
+	default:
+		return false
 	}
-	return false
 }
 
 // jsonKindWord returns the leading word of an UnmarshalTypeError's Value when
