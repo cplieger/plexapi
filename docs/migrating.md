@@ -1,7 +1,9 @@
 # Upgrading
 
-One section per release, newest first. Each entry names what to change before the upgrade compiles
-and behaves.
+Each section names what to change before the upgrade compiles and behaves, newest first. Older
+sections are named by the two versions they span, newer ones by their change. To list the steps
+between the version you pin and the one you are moving to, run
+`git diff <old tag>..<new tag> -- docs/migrating.md`.
 
 ## v4.0.0-dev.17 to v4.0.0-dev.18
 
@@ -62,7 +64,7 @@ so coming from v3.0.0, apply every v3.1.0 section below as well.
   direct, and from v4.0.0-dev.7 so does the plex.tv client. The v4.0.0-dev.6 to v4.0.0-dev.7
   section above gives the step to pass a proxy.
 
-## v3.1.0-dev.5 to v3.1.0-dev.6
+## Errors come from httpclient/v2 and name only their class
 
 The library moved to the v2 module of the HTTP client it uses, `github.com/cplieger/go/httpclient/v2`.
 
