@@ -2,7 +2,6 @@ package plexapi
 
 import (
 	"bufio"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"math"
 	"math/big"
@@ -25,7 +23,6 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -35,74 +32,22 @@ import (
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/masked/maskedtest"
+	"github.com/cplieger/go/slogx/capture"
 )
 
-// warnRecorder captures slog warnings for assertion: msgs holds each message
-// and lines each message with its attributes, which is what a log pipeline
-// ships and so what a credential assertion has to read.
-type warnRecorder struct {
-	mu    sync.Mutex
-	msgs  []string
-	lines []string
-}
-
-func (*warnRecorder) Enabled(context.Context, slog.Level) bool { return true }
-func (r *warnRecorder) Handle(_ context.Context, rec slog.Record) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	line := rec.Message
-	rec.Attrs(func(a slog.Attr) bool {
-		line += " " + a.Key + "=" + a.Value.String()
-		return true
-	})
-	r.msgs = append(r.msgs, rec.Message)
-	r.lines = append(r.lines, line)
-	return nil
-}
-func (r *warnRecorder) WithAttrs([]slog.Attr) slog.Handler { return r }
-func (r *warnRecorder) WithGroup(string) slog.Handler      { return r }
-
-// captureLog makes a recorder slog's default handler for the test's duration.
-// Callers must be serial (no t.Parallel): the default logger is a process
-// global. slog.SetDefault also redirects the standard log package and skips
-// that redirect when it installs a logger carrying slog's own default handler,
-// so reinstalling the previous logger does not undo it: the writer and flags
-// are saved and restored explicitly, and slog goes back first because a
-// handler that is not slog's default re-runs the redirect and would overwrite
-// a log restore done before it.
-func captureLog(t *testing.T) *warnRecorder {
+// logLines renders each captured record with its inherited and grouped
+// attributes, so a credential check reads every value a record carries.
+func logLines(t *testing.T, rec *capture.Recorder) []string {
 	t.Helper()
-	rec := &warnRecorder{}
-	prev, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(rec))
-	t.Cleanup(func() {
-		slog.SetDefault(prev)
-		log.SetOutput(prevWriter)
-		log.SetFlags(prevFlags)
-	})
-	return rec
-}
-
-// TestCaptureLogRestoresLogGlobals pins the restore in captureLog: the swap
-// redirects the standard log package's writer and zeroes its flags, and the
-// cleanup must put both back. Without it, one test silences slog for the rest of
-// the package, because slog's own default handler writes through log.Output.
-func TestCaptureLogRestoresLogGlobals(t *testing.T) {
-	wantWriter, wantFlags := log.Writer(), log.Flags()
-
-	t.Run("swap", func(t *testing.T) {
-		captureLog(t)
-		if log.Writer() == wantWriter {
-			t.Fatal("captureLog did not redirect log.Writer(); the restore under test would guard nothing")
+	var lines []string
+	for _, r := range rec.Records() {
+		var b strings.Builder
+		if err := slog.NewTextHandler(&b, nil).Handle(t.Context(), r); err != nil {
+			t.Fatal(err)
 		}
-	})
-
-	if got := log.Writer(); got != wantWriter {
-		t.Errorf("log.Writer() after captureLog cleanup = %T(%p), want the original %T(%p)", got, got, wantWriter, wantWriter)
+		lines = append(lines, b.String())
 	}
-	if got := log.Flags(); got != wantFlags {
-		t.Errorf("log.Flags() after captureLog cleanup = %d, want %d", got, wantFlags)
-	}
+	return lines
 }
 
 func TestWarnIfPlaintextURL(t *testing.T) {
@@ -121,18 +66,12 @@ func TestWarnIfPlaintextURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := captureLog(t)
+			rec := capture.Default(t)
 			if _, err := New(tt.url, masked.NewSecret("tok")); err != nil {
 				t.Fatal(err)
 			}
-			warned := false
-			for _, m := range rec.msgs {
-				if strings.Contains(m, "unencrypted") {
-					warned = true
-				}
-			}
-			if warned != tt.wantWarn {
-				t.Errorf("warned = %v, want %v (msgs %v)", warned, tt.wantWarn, rec.msgs)
+			if warned := rec.Contains("unencrypted"); warned != tt.wantWarn {
+				t.Errorf("warned = %v, want %v (msgs %v)", warned, tt.wantWarn, rec.Messages())
 			}
 		})
 	}
@@ -296,31 +235,20 @@ func TestBaseURLCloneImmutable(t *testing.T) {
 // sites route through the configured logger, so a consumer can quiet or
 // redirect them.
 func TestWithLoggerRoutesDiagnostics(t *testing.T) {
-	rec := &warnRecorder{}
-	custom := slog.New(rec)
+	custom, rec := capture.New()
 
 	// Construction-time plaintext warning goes to the custom logger, not
 	// the (recording) default.
-	def := captureLog(t)
+	def := capture.Default(t)
 	c, err := New("http://plex.example.com:32400", masked.NewSecret("tok"), WithLogger(custom))
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	rec.mu.Lock()
-	for _, m := range rec.msgs {
-		if strings.Contains(m, "unencrypted") {
-			found = true
-		}
-	}
-	rec.mu.Unlock()
-	if !found {
+	if !rec.Contains("unencrypted") {
 		t.Error("plaintext warning did not reach the configured logger")
 	}
-	for _, m := range def.msgs {
-		if strings.Contains(m, "unencrypted") {
-			t.Error("plaintext warning leaked to slog.Default despite WithLogger")
-		}
+	if def.Contains("unencrypted") {
+		t.Error("plaintext warning leaked to slog.Default despite WithLogger")
 	}
 
 	// Over-cap warning goes to the same configured logger.
@@ -335,15 +263,7 @@ func TestWithLoggerRoutesDiagnostics(t *testing.T) {
 	if err := c2.Get(t.Context(), "/x", &struct{}{}); err == nil {
 		t.Fatal("over-cap Get returned nil error")
 	}
-	capWarn := false
-	rec.mu.Lock()
-	for _, m := range rec.msgs {
-		if strings.Contains(m, "read cap") {
-			capWarn = true
-		}
-	}
-	rec.mu.Unlock()
-	if !capWarn {
+	if !rec.Contains("read cap") {
 		t.Error("over-cap warning did not reach the configured logger")
 	}
 	_ = c
@@ -594,27 +514,20 @@ func TestAddressErrorsNameTheRuleAndRenderNoAddress(t *testing.T) {
 // itself: a base URL carrying the token in its query reaches it, so the
 // warning names the rule and no part of the address.
 func TestPlaintextWarningRendersNoAddress(t *testing.T) {
-	rec := captureLog(t)
+	rec := capture.Default(t)
 	if _, err := New("http://plex.example.com:32400?X-Plex-Token="+credentialToken, masked.NewSecret("tok")); err != nil {
 		t.Fatal(err)
 	}
-	warned := false
-	rec.mu.Lock()
-	lines := append([]string(nil), rec.lines...)
-	rec.mu.Unlock()
-	for _, line := range lines {
-		if strings.Contains(line, "unencrypted") {
-			warned = true
-		}
+	if !rec.Contains("unencrypted") {
+		t.Errorf("no plaintext warning in %v", rec.Messages())
+	}
+	for _, line := range logLines(t, rec) {
 		if strings.Contains(line, credentialToken) {
 			t.Errorf("log line %q renders the credential", line)
 		}
 		if strings.Contains(line, "plex.example.com") {
 			t.Errorf("log line %q renders the address", line)
 		}
-	}
-	if !warned {
-		t.Errorf("no plaintext warning in %v", lines)
 	}
 }
 
@@ -730,7 +643,7 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	rec := captureLog(t)
+	rec := capture.Default(t)
 	c := newTestClient(t, srv, WithMaxAttempts(1), WithMaxBodyBytes(128))
 
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -805,20 +718,13 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 			}
 		})
 	}
-	rec.mu.Lock()
-	lines := append([]string(nil), rec.lines...)
-	rec.mu.Unlock()
-	capped := false
-	for _, line := range lines {
-		if strings.Contains(line, "read cap") {
-			capped = true
-		}
+	if !rec.Contains("read cap") {
+		t.Errorf("no over-cap warning in %v, so its log line went unchecked", rec.Messages())
+	}
+	for _, line := range logLines(t, rec) {
 		if strings.Contains(line, credentialToken) {
 			t.Errorf("log line %q renders the credential", line)
 		}
-	}
-	if !capped {
-		t.Errorf("no over-cap warning in %v, so its log line went unchecked", lines)
 	}
 }
 
@@ -1444,7 +1350,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := captureLog(t)
+			rec := capture.Default(t)
 			err := tt.call(t)
 			switch {
 			case tt.decodes && err != nil:
@@ -1467,9 +1373,7 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			for _, e := range chain {
 				rendered = append(rendered, e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e))
 			}
-			rec.mu.Lock()
-			rendered = append(rendered, rec.lines...)
-			rec.mu.Unlock()
+			rendered = append(rendered, logLines(t, rec)...)
 			for _, r := range rendered {
 				if strings.Contains(strings.ToLower(r), strings.ToLower(tok)) {
 					t.Errorf("%q renders the planted token", r)
