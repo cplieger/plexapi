@@ -1,10 +1,12 @@
 package plexapi
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -119,6 +121,52 @@ func TestStatusErrorTransient(t *testing.T) {
 				t.Errorf("httpclient.IsTransient(StatusError %d) = %v, want %v", code, got, want)
 			}
 		})
+	}
+}
+
+func TestStatusErrorIsMatchesHTTPClient(t *testing.T) {
+	sentinels := []error{
+		httpclient.ErrUnauthorized, httpclient.ErrForbidden, httpclient.ErrRateLimited, httpclient.ErrServerError,
+		ErrRouteNotServed, fs.ErrNotExist, context.DeadlineExceeded,
+	}
+	for code := 100; code <= 699; code++ {
+		se := &StatusError{Method: http.MethodGet, Path: "/library/sections", Code: code}
+		for _, target := range sentinels {
+			want := errors.Is(httpclient.NewStatusError(code, 0), target)
+			if got := errors.Is(se, target); got != want {
+				t.Errorf("HTTP %d: errors.Is(%v) = %v, want %v", code, target, got, want)
+			}
+			if got := errors.Is(fmt.Errorf("wrapped: %w", se), target); got != want {
+				t.Errorf("HTTP %d wrapped: errors.Is(%v) = %v, want %v", code, target, got, want)
+			}
+		}
+	}
+	if errors.Is(&StatusError{Code: http.StatusUnauthorized}, errors.New("unauthorized")) {
+		t.Error("errors.Is matched a sentinel that is not httpclient's")
+	}
+}
+
+func TestReturnedStatusErrorsMatchHTTPClient(t *testing.T) {
+	sentinels := []error{httpclient.ErrUnauthorized, httpclient.ErrForbidden, httpclient.ErrRateLimited, httpclient.ErrServerError}
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+		}))
+		pmsErr := newTestClient(t, srv, WithMaxAttempts(1)).Get(t.Context(), "/x", nil)
+		_, tvErr := mustTV(t, masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+		srv.Close()
+		for client, err := range map[string]error{"Get": pmsErr, "SharedServers": tvErr} {
+			if se, ok := errors.AsType[*StatusError](err); !ok || se.Code != code {
+				t.Errorf("%s on HTTP %d = %v, want a *StatusError with that code", client, code, err)
+				continue
+			}
+			for _, target := range sentinels {
+				want := errors.Is(httpclient.NewStatusError(code, 0), target)
+				if got := errors.Is(err, target); got != want {
+					t.Errorf("%s on HTTP %d: errors.Is(%v) = %v, want %v", client, code, target, got, want)
+				}
+			}
+		}
 	}
 }
 

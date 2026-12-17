@@ -230,6 +230,15 @@ func (e *StatusError) Error() string {
 
 var _ httpclient.Transient = (*StatusError)(nil)
 
+// Is reports what [httpclient.StatusError.Is] reports for Code, so errors.Is
+// matches [httpclient.ErrUnauthorized] for 401, [httpclient.ErrForbidden] for
+// 403, [httpclient.ErrRateLimited] for 429 and [httpclient.ErrServerError] for
+// 500 and above.
+func (e *StatusError) Is(target error) bool {
+	se := httpclient.StatusError{Code: e.Code}
+	return se.Is(target)
+}
+
 // IsTransient reports whether [httpclient.Do] retries e by default:
 // [httpclient.IsRetryableStatus] less 429, which only a rate-limit option
 // retries.
