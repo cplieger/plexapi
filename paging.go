@@ -538,7 +538,8 @@ type updatedRead struct {
 // a bound, ascending by UpdatedAt, reading every page from offset 0 with room
 // for size new rows and yielding at most size of them. It never skips by
 // offset: a row is new unless it sits at the bound with a key already yielded
-// there, so a row that moves, goes or arrives mid-walk cannot hide an unread one.
+// there, so a row that moves, goes or arrives mid-walk cannot hide an unread
+// one.
 func walkUpdated(ctx context.Context, r updatedRead) iter.Seq2[Item, error] {
 	return func(yield func(Item, error) bool) {
 		if r.size <= 0 {

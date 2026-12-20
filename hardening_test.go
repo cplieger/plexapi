@@ -1742,6 +1742,15 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 	t.Run("a proxy lookup joined with a TLS failure", func(t *testing.T) {
 		exact(t, errors.Join(proxyLookup, x509.UnknownAuthorityError{}), "the proxy name did not resolve: ")
 	})
+	directDial := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	for name, join := range map[string]error{
+		"a direct dial failure joined before a proxy lookup": errors.Join(directDial, proxyLookup),
+		"a direct dial failure joined after a proxy lookup":  errors.Join(proxyLookup, directDial),
+	} {
+		t.Run(name, func(t *testing.T) {
+			exact(t, join, "the proxy name did not resolve: ")
+		})
+	}
 	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: proxyLookup}
 	rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, proxyChain
