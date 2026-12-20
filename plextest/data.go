@@ -9,8 +9,9 @@ import (
 // SetIdentity sets the answer to GET / to a copy of *id. Before it, the
 // identity is plexapi.ServerIdentity{MachineIdentifier: "plextest"}.
 func (s *Server) SetIdentity(id *plexapi.ServerIdentity) {
+	v := *id
 	s.mu.Lock()
-	s.identity = *id
+	s.identity = v
 	s.mu.Unlock()
 }
 
@@ -59,8 +60,8 @@ func (s *Server) SetHistory(rows ...plexapi.HistoryEntry) {
 }
 
 // SetPageCap bounds every listing and history page served from data to n
-// rows, a page asked with no window included; 0 serves every page as
-// asked. Scripted answers are sent as given.
+// rows, a page asked with no window included; 0 or less removes the cap.
+// Scripted answers are sent as given.
 func (s *Server) SetPageCap(n int) {
 	s.mu.Lock()
 	s.pageCap = max(n, 0)

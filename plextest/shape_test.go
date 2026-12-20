@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,7 +20,17 @@ import (
 // the fake with the recording decoded into plexapi's types, asks the
 // recorded request, and compares every field plexapi models: a field the
 // recording carries must come back with its kind and value, and a field it
-// lacks may come back only as a zero the type cannot tell from absent.
+// lacks may come back only as a zero named in zeroWritten.
+
+// zeroWritten are the fields plexapi's types write as a zero the type
+// cannot tell from absent, so the fake writes them where Plex leaves them
+// out (docs/testing.md: a numeric zero is written).
+var zeroWritten = []string{"channels", "index", "librarySectionID", "parentIndex", "year"}
+
+// recorded are wire names every recorded row carries and plexapi reads: a
+// tag that stops matching one drops it from the seed and the model alike,
+// so the comparison would no longer see it.
+var recorded = []string{"ratingKey", "key", "type", "title", "addedAt", "updatedAt", "Media"}
 
 func decodeNumbers(t *testing.T, b []byte, v any) {
 	t.Helper()
@@ -94,7 +106,7 @@ func same(t *testing.T, path string, m, got, want any) {
 			switch {
 			case inWant && !inGot:
 				t.Errorf("%s.%s: absent, recorded %v", path, k, wv)
-			case !inWant && inGot && !zero(gv):
+			case !inWant && inGot && (!zero(gv) || !slices.Contains(zeroWritten, k)):
 				t.Errorf("%s.%s = %v, recorded absent", path, k, gv)
 			case inWant:
 				same(t, path+"."+k, mv, gv, wv)
@@ -130,6 +142,9 @@ func zero(v any) bool {
 // every row over plexapi's model of it.
 func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
 	t.Helper()
+	if got.status != http.StatusOK || got.header.Get("X-Plex-Protocol") != "1.0" {
+		t.Fatalf("%s = %d %v, want a marked 200", name, got.status, got.header)
+	}
 	var g, w struct{ MediaContainer map[string]any }
 	decodeNumbers(t, []byte(got.body), &g)
 	decodeNumbers(t, want, &w)
@@ -143,6 +158,15 @@ func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
 	m := model(t, typed.MediaContainer.Metadata)
 	if rowsKey == "Directory" {
 		m = model(t, typed.MediaContainer.Directory)
+	} else {
+		rows, _ := m.([]any)
+		for i, row := range rows {
+			for _, k := range recorded {
+				if _, ok := row.(map[string]any)[k]; !ok {
+					t.Errorf("%s[%d]: plexapi's model has no %q, which the recording carries", name, i, k)
+				}
+			}
+		}
 	}
 	same(t, name, m, g.MediaContainer[rowsKey], w.MediaContainer[rowsKey])
 }

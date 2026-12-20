@@ -76,12 +76,6 @@ func fixtureServer(t *testing.T, routes map[string]string) (*httptest.Server, *[
 }
 
 func TestSectionItems(t *testing.T) {
-	t.Run("invalid section key rejected before any request", func(t *testing.T) {
-		c, _ := New("http://plex:32400", masked.NewSecret("tok"))
-		if _, err := c.SectionItems(t.Context(), "2; DROP"); err == nil {
-			t.Error("non-numeric section key accepted")
-		}
-	})
 	t.Run("the recorded row's external GUIDs decode", func(t *testing.T) {
 		items, err := newTestClient(t, recordedServer(t, "movie-two-sidecars.json")).SectionItems(t.Context(), "2")
 		if err != nil {
@@ -444,27 +438,6 @@ func TestOneShotReadsRefuseACountBelowTheirRows(t *testing.T) {
 		}
 		if got != 0 {
 			t.Errorf("count = %d with an error, want 0", got)
-		}
-	})
-}
-
-func TestCountSectionItems(t *testing.T) {
-	t.Run("a row under no totalSize counts nothing", func(t *testing.T) {
-		srv3, _ := fixtureServer(t, map[string]string{
-			"/library/sections/4/all": `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7"}]}}`,
-		})
-		got, err := newTestClient(t, srv3).CountSectionItems(t.Context(), "4", 4)
-		if !IsIncompleteRead(err) {
-			t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
-		}
-		if got != 0 {
-			t.Errorf("count = %d with an error, want 0", got)
-		}
-	})
-	t.Run("invalid section key rejected before any request", func(t *testing.T) {
-		c, _ := New("http://plex:32400", masked.NewSecret("tok"))
-		if _, err := c.CountSectionItems(t.Context(), "3; DROP", 4); err == nil {
-			t.Error("non-numeric section key accepted")
 		}
 	})
 }

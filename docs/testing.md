@@ -11,7 +11,38 @@ plexapi's own tests run on plextest, so the fake answers the way the client expe
 - `URL()` starts a loopback listener on its first call and returns its base URL. Build the client with `plexapi.New(s.URL(), masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1))` when a scripted fault must not be retried.
 - `Transport()` serves the same fake in process, with no socket. Build the client with `plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()})`, which also replaces plexapi's retry transport.
 
-A test in a `testing/synctest` bubble calls `New` inside the bubble, with the bubble's `t`, and uses `Transport()`. A held request then waits on the bubble's clock. The package's `ExampleServer_URL` and `ExampleServer_Transport` show both.
+A test in a `testing/synctest` bubble calls `New` inside the bubble, with the bubble's `t`, and uses `Transport()`. A held request then waits on the bubble's clock.
+
+```go
+func TestSections(t *testing.T) {
+	s := plextest.New(t)
+	s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie, Title: "Movies"})
+	c, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the code under test reads Plex through c
+}
+
+func TestHeldRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := plextest.New(t)
+		s.Hang("GET /status/sessions") // held until cleanup
+		c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token),
+			plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if _, err := c.Sessions(ctx); err == nil {
+			t.Error("a held read returned before its deadline")
+		}
+	})
+}
+```
+
+A `Server` comes only from `New`.
 
 Cleanup releases every held request, then closes the listener if one was started. A request still held at cleanup ends with a broken connection, never an empty answer. A request through the transport after cleanup fails at once with `plextest: server closed`.
 
@@ -47,13 +78,14 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 - `sort` takes one key, `addedAt` or `updatedAt`, with `:asc` or `:desc`. Items that tie keep the order you set them in.
 - `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A show section answers 500 to a file search with no `type`, as Plex does.
 - The window is `X-Plex-Container-Start` and `X-Plex-Container-Size`, read from the query or from the headers. When both are present, the query wins. A missing start is 0, and a missing size means every row from the start.
-- `SetPageCap(n)` caps every listing and history page served from data to n rows, an unwindowed one included. A scripted answer is sent as given.
+- `SetPageCap(n)` caps every listing and history page served from data to n rows, an unwindowed one included. A cap of 0 or less removes it. A scripted answer is sent as given.
 - The envelope: `size` counts the rows sent. A request that asks for a window also gets `totalSize`, which counts every match, and `offset`, which echoes the start asked for. A request that asks for no window gets `size` only.
 
 ### History
 
 - A filter is `viewedAt>=N`. `sort` takes one key, `viewedAt:asc` or `viewedAt:desc`. The window, the page cap and the envelope work as for listings, and `totalSize` counts the filtered rows.
 - A row carries `viewedAt` and `accountID`, plus `ratingKey` and `historyKey` when they are set. The fake does not join a play with the items you set, so a test that needs a play's title scripts its answer.
+- The one recorded history read carries no `ratingKey` on any of its rows. Set one only where the code under test must cope with it.
 
 ### Each endpoint's shape
 
@@ -62,7 +94,7 @@ Each answer is written the way Plex writes that endpoint:
 - Listing and file-search rows carry `Media` and `Part` but no `Stream`, no `Label`, and no `librarySectionID` or `librarySectionTitle`. They carry `Guid` only when the request asks for `includeGuids=1`.
 - The item by key carries its whole `Media`, `Part` and `Stream` graph and its `Guid` and `Label` arrays.
 - Neither carries the session fields, which are `User`, `Player`, `TranscodeSession`, `Session`, `sessionKey` and a part's `decision`. Neither carries the history fields `viewedAt` and `accountID`. So an item you set in both `SetItems` and `SetSessions` shows its transcode decision only on the sessions route.
-- The sessions route quotes each `Media`, `Part`, `Stream` and `User` id, as Plex does there. Every other route writes ids as numbers.
+- The sessions route quotes each `Media`, `Part`, `Stream` and `User` id, as Plex does there. Every other route writes `Media`, `Part` and `Stream` ids as numbers.
 - Every number keeps its exact digits. An empty string, a nil pointer and an empty array are left out, and so are an item's `addedAt` and `updatedAt` at 0 or less. Any other numeric zero is written, so a season 0 survives.
 - A stream's `selected`, `default`, `forced`, `hearingImpaired` and `visualImpaired` are sent only when true.
 - A session's hardware transcode flags are sent as `true` or `false`, and left out when nil. A flag that decoded from no accepted form fails the test at the setter.
@@ -82,7 +114,9 @@ What each one does:
 - `Hang(key)` holds every authenticated matching request until you call the release it returns, or until cleanup. A second `Hang` on a key whose hang is active returns a release of the same hang. A released request takes its answer from the scripts and data as they are at that moment.
 - `Requests()` returns every request line, `METHOD RequestURI`, in arrival order. Queued answers go out in the order requests reach them after any hang, which can differ from that order.
 
-An `Answer` is the input to net/http's framing. Its `Header` is copied with each name canonicalised, so a recording's lower-case names work. `X-Plex-Protocol: 1.0` is added when the header lacks it. `Unmarked: true` sends no `X-Plex-Protocol` at all, which is how a proxy in front of Plex answers. net/http adds `Date` and `Content-Length`. It sniffs a `Content-Type` when none is set, and sends no body for a status that carries none.
+An `Answer` is the input to net/http's framing. Its `Header` is copied with each name canonicalised, so a recording's lower-case names work. `X-Plex-Protocol: 1.0` is set when the header lacks it or holds an empty value. `Unmarked: true` sends no `X-Plex-Protocol` at all, which is how an answer reads when a proxy or another site writes it in Plex's place. A Plex answer a proxy forwards keeps the marker.
+
+net/http then frames the answer by HTTP's rules. It adds `Date` and, where it knows the length, `Content-Length`. It sniffs a `Content-Type` when none is set and the body is not empty, and it sends no body for a status or a method that carries none.
 
 ## Requests that fail your test
 
@@ -92,6 +126,7 @@ Some requests plexapi can send are not modelled by the fake. Such a request fail
 - A listing other than a movie section's with no `type` or `type=1`, or a show section's with no `type` or `type` 2, 3 or 4, so an artist or photo section too.
 - A listing sort other than one `addedAt` or `updatedAt` key, or a history sort other than one `viewedAt` key.
 - A listing filter other than `addedAt>=` or `updatedAt>=`, or a history filter other than `viewedAt>=`.
+- A listing parameter other than `type`, `sort`, `file`, `includeGuids` and the window, or a history parameter other than `sort` and the window, such as Plex's `id=` filter. A `type` sent with no value fails too.
 
 Every other path gets Plex's marked 404 for a route it does not serve, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
 
@@ -101,9 +136,12 @@ No recorded Plex answer measures these behaviours. A test that relies on a diffe
 
 - The token check's 404-before-401 order on by-key paths other than `GET /library/metadata/<key>`.
 - The echo of a nonzero start in `offset` when the start is sent in the query.
-- A `totalSize` on a window that lists no row.
+- A `totalSize` on a listing or history window that lists no row. For a file search this is measured, because a counted miss sends `totalSize` 0.
 - The query form of the window winning over the header form.
 - Listing rows carrying `Guid` only under `includeGuids=1`, and never `Label`.
 - History's `totalSize` counting the filtered rows.
+- History rows carrying `ratingKey` when you set it.
+- The sessions route writing every field of the items you set, beyond the fields the one checked session answer shows.
+- File-search rows carrying `lastViewedAt` and `viewCount`, as the recorded listing rows do.
 - The `forced`, `hearingImpaired` and `visualImpaired` stream flags sent only when true.
 - A home-video section listing as a movie section.

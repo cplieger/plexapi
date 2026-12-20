@@ -69,7 +69,8 @@ func prune(v any) bool {
 var (
 	sessionOnly = []string{"User", "Player", "TranscodeSession", "Session", "sessionKey"}
 	historyOnly = []string{viewedAt, "accountID"}
-	// Plex sends these Stream flags only when true.
+	// Sent only when true: measured for selected and default, a fixture
+	// convention for the other three.
 	trueOnly = []string{"selected", "default", "forced", "hearingImpaired", "visualImpaired"}
 )
 

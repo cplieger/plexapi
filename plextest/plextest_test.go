@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptrace"
 	"reflect"
@@ -146,9 +147,13 @@ func TestTokenOrder(t *testing.T) {
 		{"GET /no/such/route", http.StatusNotFound},
 		{"POST /library/sections", http.StatusNotFound},
 	} {
-		got := do(t, s, tc.line, false)
-		if got.status != tc.want || got.header.Get("X-Plex-Protocol") != "1.0" || got.header.Get("Content-Type") != "text/html" {
-			t.Errorf("%s with no token = %d %v, want a marked text/html %d", tc.line, got.status, got.header, tc.want)
+		for name, header := range map[string][]string{"no token": nil, "a wrong token": {"X-Plex-Token", "wrong"}} {
+			t.Run(name+" "+strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
+				got := do(t, s, tc.line, false, header...)
+				if got.status != tc.want || got.header.Get("X-Plex-Protocol") != "1.0" || got.header.Get("Content-Type") != "text/html" {
+					t.Errorf("%s with %s = %d %v, want a marked text/html %d", tc.line, name, got.status, got.header, tc.want)
+				}
+			})
 		}
 	}
 	if got := do(t, s, "GET /library/metadata/77", true); got.body != "scripted" {
@@ -206,7 +211,13 @@ func TestAnswerHeaders(t *testing.T) {
 	if got := do(t, s, "GET /b", true); got.status != http.StatusNotFound || got.header.Get("X-Plex-Protocol") != "" {
 		t.Errorf("Unmarked = %d %v, want a 404 with no marker", got.status, got.header)
 	}
-	do(t, s, "GET /a", true)
+	s.Answer("GET /c", plextest.Answer{Header: http.Header{"X-Plex-Protocol": nil}, Status: http.StatusNotFound})
+	s.Answer("GET /d", plextest.Answer{Header: http.Header{"X-Plex-Protocol": {""}}, Status: http.StatusNotFound})
+	for _, line := range []string{"GET /c", "GET /d"} {
+		if got := do(t, s, line, true); got.header.Values("X-Plex-Protocol")[0] != "1.0" {
+			t.Errorf("%s with an empty marker = %v, want X-Plex-Protocol 1.0", line, got.header)
+		}
+	}
 	log := s.Requests()
 	log[0] = "changed"
 	if s.Requests()[0] != "GET /a" {
@@ -219,9 +230,7 @@ func TestHang(t *testing.T) {
 		s := plextest.New(t)
 		s.Queue("GET /status/sessions", plextest.Answer{Body: "one"}, plextest.Answer{Body: "two"})
 		release := s.Hang("GET /status/sessions?*")
-		if again := s.Hang("GET /status/sessions?*"); again == nil {
-			t.Fatal("a second Hang returned nil")
-		}
+		again := s.Hang("GET /status/sessions?*")
 		got := make(chan reply, 1)
 		go func() {
 			r, _ := send(t.Context(), s, "GET /status/sessions", true)
@@ -243,13 +252,33 @@ func TestHang(t *testing.T) {
 		}
 		synctest.Wait()
 		s.Queue("GET /status/sessions", plextest.Answer{Body: "three"})
-		release()
+		again()
 		release()
 		if r := <-got; r.body != "one" {
 			t.Errorf("released request = %q, want the first queued answer (the cancelled one consumed nothing)", r.body)
 		}
 		if r := do(t, s, "GET /status/sessions", true); r.body != "two" {
 			t.Errorf("a request after release = %q, want the next queued answer without waiting", r.body)
+		}
+	})
+}
+
+// An answer set while a request is held is the one it gets on release.
+func TestHangClaimsAtRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := plextest.New(t)
+		s.Answer("GET /", plextest.Answer{Body: "before"})
+		release := s.Hang("GET /")
+		got := make(chan reply, 1)
+		go func() {
+			r, _ := send(t.Context(), s, "GET /", true)
+			got <- r
+		}()
+		synctest.Wait()
+		s.Answer("GET /", plextest.Answer{Body: "during"})
+		release()
+		if r := <-got; r.body != "during" {
+			t.Errorf("released request = %q, want the answer set while it was held", r.body)
 		}
 	})
 }
@@ -265,10 +294,18 @@ func TestHeldRequestDeadline(t *testing.T) {
 			_, err := send(ctx, s, "GET /", true)
 			errc <- err
 		}()
+		release := s.Hang("GET /")
 		synctest.Wait()
 		time.Sleep(time.Minute)
 		if err := <-errc; !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("held request = %v, want its deadline", err)
+		}
+		synctest.Wait()
+		s.Queue("GET /", plextest.Answer{Body: "kept"})
+		release()
+		synctest.Wait()
+		if r := do(t, s, "GET /", true); r.body != "kept" {
+			t.Errorf("after the timed-out request's release = %q, want the queue whole", r.body)
 		}
 	})
 }
@@ -300,10 +337,9 @@ func TestCleanupEndsHeldAndLaterRequests(t *testing.T) {
 		io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 		s.Hang("GET /status/sessions")
-		wrote := make(chan struct{})
-		var once sync.Once
-		trace := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
-			once.Do(func() { close(wrote) })
+		reused := make(chan bool, 2)
+		trace := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			reused <- info.Reused
 		}})
 		go func() {
 			resp, err := get(trace, "/status/sessions")
@@ -312,10 +348,19 @@ func TestCleanupEndsHeldAndLaterRequests(t *testing.T) {
 			}
 			errc <- err
 		}()
-		<-wrote
+		for !slices.Contains(s.Requests(), "GET /status/sessions") {
+			select {
+			case <-ctx.Done():
+				t.Fatal("Setup: the request never reached the fake")
+			case <-time.After(time.Millisecond):
+			}
+		}
+		if !<-reused {
+			t.Fatal("Setup: the held request did not reuse the first request's connection")
+		}
 	})
-	if err := <-errc; err == nil || ctx.Err() != nil {
-		t.Errorf("held request at cleanup = %v (deadline %v), want an error before the deadline", err, ctx.Err())
+	if err := <-errc; err == nil || !strings.Contains(err.Error(), "plextest: server closed") || ctx.Err() != nil {
+		t.Errorf("held request at cleanup = %v (deadline %v), want its retry to fail at the closed dial", err, ctx.Err())
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://plex.test/", nil)
 	for name, rt := range map[string]http.RoundTripper{"a retained transport": tr, "a first Transport()": late.Transport()} {
@@ -330,8 +375,14 @@ func TestCleanupEndsHeldAndLaterRequests(t *testing.T) {
 	if got := late.URL(); got != "" {
 		t.Errorf("URL() after cleanup with none opened = %q, want empty", got)
 	}
-	if never.URL() == "" {
-		t.Error("URL() after cleanup = empty, want the URL it opened")
+	u := never.URL()
+	if u == "" {
+		t.Fatal("URL() after cleanup = empty, want the URL it opened")
+	}
+	resp, err := http.Get(u + "/")
+	if err == nil {
+		resp.Body.Close()
+		t.Errorf("the socket after cleanup answered %d, want it closed", resp.StatusCode)
 	}
 }
 
@@ -371,14 +422,25 @@ func TestUnmodelled(t *testing.T) {
 		"GET /library/sections/1/all?sort=updatedAt:asc,id:asc",
 		"GET /library/sections/1/all?sort=notafield:asc",
 		"GET /library/sections/1/all?viewedAt>=5",
+		"GET /library/sections/1/all?type=1&id=11,12",
+		"GET /library/sections/1/all?type=",
 		"GET /status/sessions/history/all?sort=viewedAt:asc,id:asc",
+		"GET /status/sessions/history/all?accountID=7",
+		"GET /status/sessions/history/all?addedAt>=5",
+		"GET /library/sections/1/all?sort=secretvalue:asc",
 	} {
-		r := &recorder{TB: t}
-		s := movieServer(r)
-		got := do(t, s, line, true)
-		if errs := r.errors(); len(errs) != 1 || !strings.Contains(errs[0], "is not modelled") || got.status != http.StatusInternalServerError {
-			t.Errorf("%s = %d, errors %q; want a marked 500 and one test failure", line, got.status, errs)
-		}
+		t.Run(strings.ReplaceAll(line, "/", "_"), func(t *testing.T) {
+			r := &recorder{TB: t}
+			s := movieServer(r)
+			got := do(t, s, line, true)
+			errs := r.errors()
+			if len(errs) != 1 || !strings.Contains(errs[0], "is not modelled") || got.status != http.StatusInternalServerError || got.header.Get("X-Plex-Protocol") != "1.0" {
+				t.Errorf("%s = %d %v, errors %q; want a marked 500 and one test failure", line, got.status, got.header, errs)
+			}
+			if len(errs) == 1 && strings.Contains(errs[0], "secretvalue") {
+				t.Errorf("the verdict %q echoes a query value", errs[0])
+			}
+		})
 	}
 	r := &recorder{TB: t}
 	s := movieServer(r)
@@ -459,6 +521,10 @@ func TestWindow(t *testing.T) {
 			t.Errorf("%s %v = envelope %s rows %v, want %s rows %v", tc.line, tc.header, e, keys(t, got), tc.want, tc.keys)
 		}
 	}
+	s.SetPageCap(math.MaxInt)
+	if got := do(t, s, "GET /library/sections/1/all?X-Plex-Container-Start=1", true); envelope(got) != "2 3 1" {
+		t.Errorf("a start under the largest cap = %s, want the rows after it", envelope(got))
+	}
 	s.SetPageCap(2)
 	if got := do(t, s, "GET /library/sections/1/all", true); envelope(got) != "2 <nil> <nil>" {
 		t.Errorf("an unwindowed read under a cap = %s, want 2 rows and no count", envelope(got))
@@ -504,6 +570,9 @@ func TestByKeyAndRefresh(t *testing.T) {
 		if got := do(t, s, tc.line, true); got.status != tc.want || got.header.Get("X-Plex-Protocol") != "1.0" {
 			t.Errorf("%s = %d %v, want a marked %d", tc.line, got.status, got.header, tc.want)
 		}
+	}
+	if got := do(t, s, "PUT /library/metadata/11/refresh", true); got.body != "" {
+		t.Errorf("refresh body = %q, want empty", got.body)
 	}
 }
 
@@ -565,6 +634,19 @@ func TestProjections(t *testing.T) {
 	got, err := c.Sessions(t.Context())
 	if err != nil || len(got) != 1 || got[0].User == nil || got[0].User.ID != 7 || *got[0].Media[0].Part[0].Size != size {
 		t.Errorf("Sessions() = %+v, %v; want the seeded session back", got, err)
+	}
+}
+
+// A setter that panics on a nil argument holds no lock, so the fake still
+// serves and its cleanup still runs.
+func TestSetterPanicLeavesTheFakeUsable(t *testing.T) {
+	s := movieServer(t)
+	func() {
+		defer func() { _ = recover() }()
+		s.SetIdentity(nil)
+	}()
+	if got := do(t, s, "GET /library/sections", true); got.status != http.StatusOK {
+		t.Errorf("after a setter panic = %d, want the sections", got.status)
 	}
 }
 

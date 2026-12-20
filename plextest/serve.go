@@ -36,7 +36,6 @@ const (
 )
 
 type route struct {
-	// key is the section key, rating key or part id the path names.
 	key string
 	// template names a script-only route.
 	template string
@@ -175,7 +174,6 @@ func (s *Server) unmodelled(what string) Answer {
 	return status(http.StatusInternalServerError)
 }
 
-// data answers an authenticated request no script answers.
 func (s *Server) data(rt route, r *http.Request) Answer {
 	switch rt.kind {
 	case identityRoute:
@@ -239,22 +237,27 @@ func readWindow(r *http.Request, q query) window {
 	return w
 }
 
-// page cuts rows to the window and the page cap and returns the envelope:
-// with no window asked it carries only size, as Plex sends.
-func (s *Server) page(rows []any, w window, key string) map[string]any {
-	start := min(w.start, len(rows))
-	end := len(rows)
+// span is the part of n matches the window and the page cap send.
+func (s *Server) span(n int, w window) (start, end int) {
+	start = min(w.start, n)
+	end = n
 	if w.sized {
-		end = start + min(w.size, len(rows)-start)
+		end = start + min(w.size, n-start)
 	}
 	if s.pageCap > 0 {
-		end = min(end, start+s.pageCap)
+		end = start + min(end-start, s.pageCap)
 	}
+	return start, end
+}
+
+// page is the envelope of a window's rows out of n matches: with no window
+// asked it carries only size, as Plex sends.
+func page(rows []any, n int, w window) map[string]any {
 	var env map[string]any
 	if w.asked {
-		env = map[string]any{"totalSize": len(rows), "offset": w.start}
+		env = map[string]any{"totalSize": n, "offset": w.start}
 	}
-	return container(rows[start:end], key, env)
+	return container(rows, "Metadata", env)
 }
 
 func container(rows []any, key string, env map[string]any) map[string]any {
@@ -275,6 +278,23 @@ type query struct {
 
 var filterToken = regexp.MustCompile(`^([A-Za-z]+)>=(-?\d+)$`)
 
+// The parameters each data route reads; any other is a query term the fake
+// does not model.
+var (
+	windowParams  = []string{"X-Plex-Container-Start", "X-Plex-Container-Size"}
+	listingParams = slices.Concat(windowParams, []string{"type", "sort", "file", "includeGuids"})
+	historyParams = slices.Concat(windowParams, []string{"sort"})
+)
+
+func (q query) unknown(known []string) (string, bool) {
+	for _, name := range slices.Sorted(maps.Keys(q.values)) {
+		if !slices.Contains(known, name) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
 func parseQuery(raw string) query {
 	q := query{values: map[string]string{}, filters: map[string]int64{}}
 	for tok := range strings.SplitSeq(raw, "&") {
@@ -288,7 +308,8 @@ func parseQuery(raw string) query {
 		name, value, _ := strings.Cut(tok, "=")
 		name, err1 := url.QueryUnescape(name)
 		value, err2 := url.QueryUnescape(value)
-		if err1 == nil && err2 == nil && name != "" {
+		// An encoded or doubled ">=" is a filter Plex ignores.
+		if err1 == nil && err2 == nil && name != "" && !strings.HasSuffix(name, ">") {
 			q.values[name] = value
 		}
 	}
@@ -297,9 +318,6 @@ func parseQuery(raw string) query {
 
 var typeWords = map[string]string{"1": "movie", "2": "show", "3": "season", "4": plexapi.TypeEpisode}
 
-// modelled reports whether a listing of this section kind and type is one
-// the fake models: a movie section with no type or type 1, a show section
-// with no type or type 2, 3 or 4.
 func modelled(kind, typ string) bool {
 	switch kind {
 	case plexapi.SectionTypeMovie:
@@ -310,8 +328,6 @@ func modelled(kind, typ string) bool {
 	return false
 }
 
-// sortKey reads a one-key sort on one of the named fields; ok is false
-// for any other sort.
 func sortKey(v string, fields ...string) (field string, desc, ok bool) {
 	field, dir, found := strings.Cut(v, ":")
 	if !found || !slices.Contains(fields, field) || dir != "asc" && dir != "desc" {
@@ -339,29 +355,34 @@ func (s *Server) listing(key string, r *http.Request) Answer {
 		sortItems(items, v)
 	}
 	guids := q.values["includeGuids"] == "1"
-	rows := make([]any, len(items))
-	for i, it := range items {
-		rows[i] = catalogRow(it, false, guids)
+	w := readWindow(r, q)
+	start, end := s.span(len(items), w)
+	rows := make([]any, 0, end-start)
+	for _, it := range items[start:end] {
+		rows = append(rows, catalogRow(it, false, guids))
 	}
-	return s.encode(s.page(rows, readWindow(r, q), "Metadata"))
+	return s.encode(page(rows, len(items), w))
 }
 
 // checkListing answers a listing the fake does not serve from data: an
 // unmodelled one fails the test, and a show section's file search with no
-// type gets Plex's 500.
+// type gets Plex's 500. A verdict names the parameter, never its value.
 func (s *Server) checkListing(kind string, q query) (Answer, bool) {
-	typ := q.values["type"]
-	if !modelled(kind, typ) {
-		return s.unmodelled(fmt.Sprintf("a listing of type %q in a %q section", typ, kind)), false
+	if name, ok := q.unknown(listingParams); ok {
+		return s.unmodelled("the listing parameter " + strconv.Quote(name)), false
+	}
+	typ, typed := q.values["type"]
+	if typed && typ == "" || !modelled(kind, typ) {
+		return s.unmodelled(fmt.Sprintf("a listing of that type in a %q section", kind)), false
 	}
 	for name := range q.filters {
 		if name != addedAt && name != updatedAt {
-			return s.unmodelled("the listing filter " + name + ">="), false
+			return s.unmodelled("the listing filter " + strconv.Quote(name+">=")), false
 		}
 	}
 	if v, ok := q.values["sort"]; ok {
 		if _, _, ok := sortKey(v, addedAt, updatedAt); !ok {
-			return s.unmodelled("the listing sort " + strconv.Quote(v)), false
+			return s.unmodelled("a listing sort other than one addedAt or updatedAt key"), false
 		}
 	}
 	if _, search := q.values["file"]; search && typ == "" && kind == plexapi.SectionTypeShow {
@@ -385,8 +406,6 @@ func sortItems(items []*plexapi.Item, v string) {
 	})
 }
 
-// selectItems lists the section's items of one type that pass the query's
-// file search and filters, in fixture order.
 func (s *Server) selectItems(key, word string, q query) []*plexapi.Item {
 	file, search := q.values["file"]
 	var out []*plexapi.Item
@@ -419,18 +438,32 @@ func holdsFile(it *plexapi.Item, file string) bool {
 	return false
 }
 
-func (s *Server) historyPage(r *http.Request) Answer {
-	q := parseQuery(r.URL.RawQuery)
+// checkHistory answers a history read the fake does not model, and reads
+// its sort.
+func (s *Server) checkHistory(q query) (desc, sorted bool, a Answer, ok bool) {
+	if name, unknown := q.unknown(historyParams); unknown {
+		return false, false, s.unmodelled("the history parameter " + strconv.Quote(name)), false
+	}
 	for name := range q.filters {
 		if name != viewedAt {
-			return s.unmodelled("the history filter " + name + ">=")
+			return false, false, s.unmodelled("the history filter " + strconv.Quote(name+">=")), false
 		}
 	}
-	desc, sorted := false, false
-	if v, ok := q.values["sort"]; ok {
-		if _, desc, sorted = sortKey(v, viewedAt); !sorted {
-			return s.unmodelled("the history sort " + strconv.Quote(v))
-		}
+	v, given := q.values["sort"]
+	if !given {
+		return false, false, Answer{}, true
+	}
+	if _, desc, sorted = sortKey(v, viewedAt); !sorted {
+		return false, false, s.unmodelled("a history sort other than one viewedAt key"), false
+	}
+	return desc, true, Answer{}, true
+}
+
+func (s *Server) historyPage(r *http.Request) Answer {
+	q := parseQuery(r.URL.RawQuery)
+	desc, sorted, a, ok := s.checkHistory(q)
+	if !ok {
+		return a
 	}
 	var rows []plexapi.HistoryEntry
 	for _, h := range s.history {
@@ -447,9 +480,11 @@ func (s *Server) historyPage(r *http.Request) Answer {
 			return cmp.Compare(a.ViewedAt, b.ViewedAt)
 		})
 	}
-	out := make([]any, len(rows))
-	for i, h := range rows {
-		out[i] = historyRow(h)
+	w := readWindow(r, q)
+	start, end := s.span(len(rows), w)
+	out := make([]any, 0, end-start)
+	for _, h := range rows[start:end] {
+		out = append(out, historyRow(h))
 	}
-	return s.encode(s.page(out, readWindow(r, q), "Metadata"))
+	return s.encode(page(out, len(rows), w))
 }

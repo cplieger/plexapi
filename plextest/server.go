@@ -30,18 +30,18 @@ var errClosed = errors.New("plextest: server closed")
 // the body is not empty, and sends no body for a status that carries none.
 type Answer struct {
 	// Header is copied with each name canonicalised. X-Plex-Protocol: 1.0 is
-	// added when it is absent.
+	// set when it is absent or empty.
 	Header http.Header
 	Body   string
 	// Status 0 is 200.
 	Status int
-	// Unmarked sends no X-Plex-Protocol, even if Header sets it: the answer
-	// of a proxy in front of Plex.
+	// Unmarked sends no X-Plex-Protocol, even if Header sets it: an answer
+	// a proxy or another site writes in Plex's place.
 	Unmarked bool
 }
 
-// Server is a fake Plex Media Server. Its methods are safe for concurrent
-// use.
+// Server is a fake Plex Media Server, built by New. Its methods are safe
+// for concurrent use.
 type Server struct {
 	tb  testing.TB
 	mem *httptest.Server
@@ -262,7 +262,7 @@ func prepare(a Answer) Answer {
 	}
 	if a.Unmarked {
 		h.Del(protocolHeader)
-	} else if _, ok := h[protocolHeader]; !ok {
+	} else if h.Get(protocolHeader) == "" {
 		h.Set(protocolHeader, protocolVersion)
 	}
 	a.Header = h
@@ -271,48 +271,65 @@ func prepare(a Answer) Answer {
 
 // serve runs each request through the log, the token check, a hang, then
 // a scripted answer or the data. Claims follow the order requests take
-// the lock after their hang, which can differ from the log's order.
+// the lock after their hang, which can differ from the log's order. Every
+// locked step unlocks on return, so a panic in one cannot wedge cleanup.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	line := r.Method + " " + r.URL.RequestURI()
 	route := r.Method + " " + r.URL.EscapedPath() + "?*"
 	rt := classify(r.Method, r.URL.Path)
-	s.mu.Lock()
-	s.log = append(s.log, line)
-	if r.Header.Get("X-Plex-Token") != Token {
-		a := s.refusal(rt)
-		s.mu.Unlock()
-		write(w, a)
+	h, refusal, ok := s.admit(line, route, rt, r.Header.Get("X-Plex-Token") == Token)
+	if !ok {
+		write(w, refusal)
 		return
 	}
-	h := s.hangs[line]
-	if h == nil {
-		h = s.hangs[route]
-	}
-	s.mu.Unlock()
 	if h != nil {
 		select {
 		case <-h.ch:
 		case <-s.done:
-			panic(http.ErrAbortHandler)
 		case <-r.Context().Done():
-			return
-		}
-		select {
-		case <-s.done:
-			panic(http.ErrAbortHandler)
-		default:
-		}
-		if r.Context().Err() != nil {
-			return
 		}
 	}
-	s.mu.Lock()
-	a, ok := s.claim(line, route)
-	if !ok {
-		a = s.data(rt, r)
+	a, err := s.respond(line, route, rt, r)
+	switch {
+	case errors.Is(err, errClosed):
+		panic(http.ErrAbortHandler)
+	case err != nil:
+		return // the client is gone
 	}
-	s.mu.Unlock()
 	write(w, a)
+}
+
+// admit logs the request and returns its hang, or the refusal of a bad
+// token.
+func (s *Server) admit(line, route string, rt route, token bool) (*hang, Answer, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = append(s.log, line)
+	if !token {
+		return nil, s.refusal(rt), false
+	}
+	if h := s.hangs[line]; h != nil {
+		return h, Answer{}, true
+	}
+	return s.hangs[route], Answer{}, true
+}
+
+// respond claims a script or builds the answer from the data. It rechecks
+// shutdown and the request's context under the lock, so a request released
+// as its client or the fake goes away consumes nothing.
+func (s *Server) respond(line, route string, rt route, r *http.Request) (Answer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.shut {
+		return Answer{}, errClosed
+	}
+	if err := r.Context().Err(); err != nil {
+		return Answer{}, err
+	}
+	if a, ok := s.claim(line, route); ok {
+		return a, nil
+	}
+	return s.data(rt, r), nil
 }
 
 func (s *Server) claim(line, route string) (Answer, bool) {
@@ -340,6 +357,7 @@ func write(w http.ResponseWriter, a Answer) {
 		code = http.StatusOK
 	}
 	w.WriteHeader(code)
-	// A failed write means the client is gone; nothing is left to tell.
+	// A gone client or a status that carries no body fails the write; the
+	// answer is already decided.
 	_, _ = io.WriteString(w, a.Body)
 }
