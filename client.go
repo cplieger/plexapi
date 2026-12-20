@@ -536,22 +536,16 @@ func errEmptyPath(method string) error {
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
-// transportError renders what a failed round trip tells an operator. A failed
-// lookup says so, and it names the host the caller handed New only when the
-// transport New built failed its own dial: that transport dials only
-// baseURL's host or WithProxy's proxy, whose lookup reads apart, and follows
-// no redirect. A proxy callback's or a context's error is no dial, and a
-// WithHTTPClient transport can look up any name.
-func (c *Client) transportError(err error) error {
+// transportError renders what a failed round trip tells an operator: a failed
+// lookup says so, and a proxy's own failed lookup says that, by class alone.
+// The caller holds the host it configured and adds it where it logs.
+func transportError(err error) error {
 	reduced := httpclient.LogSafeError(err)
 	if httpclient.CauseOf(err) != httpclient.CauseDNS {
 		return reduced
 	}
 	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
 		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
-	}
-	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "dial" && c.baseTransport != nil {
-		return fmt.Errorf("%s did not resolve: %w", c.baseURL.Hostname(), reduced)
 	}
 	return fmt.Errorf("a name did not resolve: %w", reduced)
 }
@@ -586,7 +580,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("plex %s %s: %w", method, route, c.transportError(err))
+		return fmt.Errorf("plex %s %s: %w", method, route, transportError(err))
 	}
 	defer resp.Body.Close()
 

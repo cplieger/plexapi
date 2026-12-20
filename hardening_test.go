@@ -2,7 +2,6 @@ package plexapi
 
 import (
 	"bufio"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -1660,43 +1659,56 @@ func TestTransportRefusalsRenderNoServerBytes(t *testing.T) {
 	}
 }
 
-// TestDNSLookupFailureNamesTheHost pins what a name that does not resolve
-// tells an operator: the host handed to New and the fact that it did not
-// resolve, so the failure is not the one opaque class httpclient renders over
-// a refused connection, a TLS fault and this alike. The host comes from
-// baseURL, so no text a resolver chose reaches the message, and a proxy's own
-// failed lookup borrows neither the host nor the claim.
-func TestDNSLookupFailureNamesTheHost(t *testing.T) {
+// TestDNSLookupFailureNamesNoHost pins what a name that does not resolve
+// tells an operator: that a lookup failed, and whether it was the proxy's own,
+// with no name and no text the resolver wrote, whatever the error carries.
+func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 	const host = credentialToken + ".invalid"
-	c, err := New("http://"+host, masked.NewSecret("tok"), WithMaxAttempts(1), WithBaseDelay(time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
+	const other = "sidecar-relay.invalid"
+	lookup := func(name string) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}}
 	}
-	_, lookupErr := c.Identity(t.Context())
-	if lookupErr == nil {
-		t.Fatal("nil error for a host that does not resolve")
-	}
-	if !strings.Contains(lookupErr.Error(), host) {
-		t.Errorf("err = %q does not name the host it was configured with", lookupErr)
-	}
-	if !strings.Contains(lookupErr.Error(), "did not resolve") {
-		t.Errorf("err = %q does not say the name did not resolve", lookupErr)
-	}
-	for _, resolverText := range []string{"lookup", "no such host", "server misbehaving"} {
-		if strings.Contains(lookupErr.Error(), resolverText) {
-			t.Errorf("err = %q renders the resolver's own text %q", lookupErr, resolverText)
+	want := func(t *testing.T, err error, class string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), class) {
+			t.Fatalf("err = %v, want %q", err, class)
+		}
+		for _, text := range []string{host, other, "proxy.example.invalid", "lookup ", "no such host", "server misbehaving"} {
+			if strings.Contains(err.Error(), text) {
+				t.Errorf("err = %q renders %q", err, text)
+			}
 		}
 	}
-	t.Run("through WithProxy", func(t *testing.T) {
-		proxied, err := New("http://"+host, masked.NewSecret("tok"), WithMaxAttempts(1),
-			WithProxy(http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example.invalid:3128"})))
+	identity := func(t *testing.T, opts ...Option) error {
+		t.Helper()
+		c, err := New("http://"+host, masked.NewSecret("tok"), append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, proxyErr := proxied.Identity(t.Context())
-		if proxyErr == nil || strings.Contains(proxyErr.Error(), host) || strings.Contains(proxyErr.Error(), "proxy.example.invalid") ||
-			!strings.Contains(proxyErr.Error(), "the proxy name did not resolve") {
-			t.Errorf("err = %v, want the proxy name's failed lookup without the configured host", proxyErr)
+		_, err = c.Identity(t.Context())
+		return err
+	}
+	t.Run("a real lookup", func(t *testing.T) {
+		want(t, identity(t), "plex GET /: a name did not resolve")
+	})
+	t.Run("through WithProxy", func(t *testing.T) {
+		err := identity(t, WithProxy(http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example.invalid:3128"})))
+		want(t, err, "the proxy name did not resolve")
+	})
+	t.Run("a proxy callback's lookup", func(t *testing.T) {
+		err := identity(t, WithProxy(func(*http.Request) (*url.URL, error) { return nil, lookup(other) }))
+		want(t, err, "a name did not resolve")
+	})
+	t.Run("through WithHTTPClient", func(t *testing.T) {
+		for _, name := range []string{host, other} {
+			c, err := New("http://"+host, masked.NewSecret("tok"), WithHTTPClient(&http.Client{
+				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, lookup(name) }),
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Identity(t.Context())
+			want(t, err, "a name did not resolve")
 		}
 	})
 	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
@@ -1704,89 +1716,22 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 		Net: "tcp",
 		Err: &net.DNSError{Err: "no such host", Name: "proxy.example.invalid", IsNotFound: true},
 	}}
-	boxed := func(t *testing.T) error {
-		t.Helper()
-		rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {
-			return nil, proxyChain
-		}), httpclient.RefuseAllRedirects, httpclient.TransportConfig{MaxAttempts: -1})
-		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+"/identity", nil)
-		if reqErr != nil {
-			t.Fatal(reqErr)
-		}
-		resp, doErr := rt.Do(req)
-		if resp != nil {
-			resp.Body.Close()
-		}
-		if doErr == nil {
-			t.Fatal("nil error from a round tripper that refused")
-		}
-		return doErr
+	rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, proxyChain
+	}), httpclient.RefuseAllRedirects, httpclient.TransportConfig{MaxAttempts: -1})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+"/identity", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, chain := range map[string]error{"as built": proxyChain, "as httpclient hands it back": boxed(t)} {
+	resp, boxed := rt.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	for name, chain := range map[string]error{"a proxy chain as built": proxyChain, "a proxy chain as httpclient hands it back": boxed} {
 		t.Run(name, func(t *testing.T) {
-			proxyErr := c.transportError(chain)
-			if strings.Contains(proxyErr.Error(), host) {
-				t.Errorf("err = %q names the configured host for a proxy's own failed lookup", proxyErr)
-			}
-			if !strings.Contains(proxyErr.Error(), "the proxy name did not resolve") {
-				t.Errorf("err = %q does not say the proxy name is the one that did not resolve", proxyErr)
-			}
+			want(t, transportError(chain), "the proxy name did not resolve")
 		})
 	}
-	// The name a lookup error carries is never read: the client New built
-	// names its configured host, and a WithHTTPClient transport, which can
-	// look up any name, names none.
-	const other = "sidecar-relay.invalid"
-	dialChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
-		Op:  "dial",
-		Net: "tcp",
-		Err: &net.DNSError{Err: "no such host", Name: other, IsNotFound: true},
-	}}
-	t.Run("the name in the error", func(t *testing.T) {
-		got := c.transportError(dialChain).Error()
-		if strings.Contains(got, other) || !strings.Contains(got, host+" did not resolve") {
-			t.Errorf("err = %q, want the configured host and not the name in the error", got)
-		}
-	})
-	noName := func(t *testing.T, err error) {
-		t.Helper()
-		if err == nil || strings.Contains(err.Error(), host) || strings.Contains(err.Error(), other) ||
-			!strings.Contains(err.Error(), "a name did not resolve") {
-			t.Errorf("err = %v, want a name did not resolve, with no name", err)
-		}
-	}
-	t.Run("through WithHTTPClient", func(t *testing.T) {
-		for _, name := range []string{host, other} {
-			own, err := New("http://"+host, masked.NewSecret("tok"), WithHTTPClient(&http.Client{
-				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}}
-				}),
-			}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, lookupErr := own.Identity(t.Context())
-			noName(t, lookupErr)
-		}
-	})
-	t.Run("a proxy callback's lookup", func(t *testing.T) {
-		proxied, err := New("http://"+host, masked.NewSecret("tok"), WithMaxAttempts(1), WithProxy(func(*http.Request) (*url.URL, error) {
-			return nil, &net.DNSError{Err: "no such host", Name: other, IsNotFound: true}
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, proxyErr := proxied.Identity(t.Context())
-		noName(t, proxyErr)
-	})
-	t.Run("a context's cause", func(t *testing.T) {
-		ctx, cancel := context.WithCancelCause(t.Context())
-		cancel(&net.DNSError{Err: "no such host", Name: other, IsNotFound: true})
-		_, ctxErr := c.Identity(ctx)
-		if ctxErr == nil || strings.Contains(ctxErr.Error(), host) || strings.Contains(ctxErr.Error(), other) {
-			t.Errorf("err = %v, want no name", ctxErr)
-		}
-	})
 }
 
 // roundTripFunc is a http.RoundTripper built from a function, so a test can

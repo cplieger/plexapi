@@ -5,12 +5,12 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
-## A transport failure renders its class alone, and a lookup through WithHTTPClient names no host
+## A transport failure renders its class alone, and a failed lookup names no host
 
 - plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.21. A failed round trip renders the class its error type names, or `transport failure`, and no text the standard library wrote.
-- A malformed status code, version or `Content-Length` reads `transport failure`. The label `malformed HTTP response` is gone, so an alert or a test that matched it matches `transport failure`.
-- `errors.As` on a returned transport error no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` that hold no address or name. Read the server's host from `Client.BaseURL`.
-- Through a client you pass with `WithHTTPClient`, a failed lookup of the proxy's own name still reads `the proxy name did not resolve`, and any other failed lookup reads `a name did not resolve`. The client `New` builds still reads `<host> did not resolve` when its dial to the host you handed `New` fails its lookup. The host comes from the base URL alone, never from the error, and the message holds no port, user, path or query.
+- Over HTTP/1, a malformed status code, version or `Content-Length` reads `transport failure`. The label `malformed HTTP response` is gone, so an alert or a test that matched it matches `transport failure`.
+- `errors.As` on a returned transport error no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` that hold no address or name. Other errors, such as an `x509.HostnameError`, keep their value.
+- A failed lookup no longer names the host: since httpclient/v2 v2.0.0-dev.20 it reads `a name did not resolve`, and a failed lookup of the proxy's own name reads `the proxy name did not resolve`. Log your configured URL's host yourself, read from `Client.BaseURL`.
 
 ## v4.0.0-dev.17 to v4.0.0-dev.18
 
@@ -79,10 +79,10 @@ The library moved to the v2 module of the HTTP client it uses, `github.com/cplie
 
 A transport error no longer renders the standard library's text beneath it, which a server, a proxy or a certificate could fill with a credential. Code that matched that text should match the class instead.
 
-- A malformed status code, version or `Content-Length` reads `transport failure`, and a header line or trailer key that Go's header parser refuses reads `malformed response header`. Before httpclient/v2 v2.0.0-dev.20 the first read `malformed HTTP response`.
+- Over HTTP/1, a malformed status code, version or `Content-Length` reads `transport failure`, and a header line or trailer key that Go's `net/textproto` parser refuses reads `malformed response header`. Before httpclient/v2 v2.0.0-dev.20 the first read `malformed HTTP response`.
 - A certificate that fails verification names the rule it broke rather than the hosts it was issued for.
-- A lookup of the host you handed `New` that fails through the client `New` builds reads `<host> did not resolve`, and a proxy's own name that fails reads `the proxy name did not resolve`. No text the resolver wrote reaches the message.
-- `errors.As` no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` with no address or name. Before httpclient/v2 v2.0.0-dev.20 it reached the originals.
+- A failed lookup reads `a name did not resolve`, and a proxy's own name that fails reads `the proxy name did not resolve`. No text the resolver wrote reaches the message. Before httpclient/v2 v2.0.0-dev.20, a failed lookup of the host you handed `New` read `<host> did not resolve`.
+- `errors.As` no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` with no address or name, and other errors keep their value. Before httpclient/v2 v2.0.0-dev.20 it reached the originals.
 
 ## v3.1.0-dev.4 to v3.1.0-dev.5
 
