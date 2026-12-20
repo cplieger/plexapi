@@ -329,7 +329,7 @@ const (
 // Stream is a single video/audio/subtitle stream on a Part. ID is FlexInt for
 // the reason given on Media. Key is "/library/streams/<id>" for a stream
 // read from a sidecar file and empty for a track inside the media file;
-// Plex names no sidecar's path. Selected is the token's user's selection on a
+// Stream does not decode the sidecar's path. Selected is the token's user's selection on a
 // library read, and the playing user's (Item.User) on a session item. Plex
 // sends Selected and Default only when true, and one part can mark several
 // subtitle streams Default.
@@ -369,11 +369,11 @@ type SessionUser struct {
 
 // Player is the Player element on a session item.
 type Player struct {
-	Device            string `json:"device"`
-	Product           string `json:"product"`
-	State             string `json:"state"`
-	MachineIdentifier string `json:"machineIdentifier"`
-	Local             bool   `json:"local"`
+	Device            string      `json:"device"`
+	Product           string      `json:"product"`
+	State             PlayerState `json:"state"`
+	MachineIdentifier string      `json:"machineIdentifier"`
+	Local             bool        `json:"local"`
 }
 
 // SessionBandwidth is the Session element on a session item.

@@ -242,12 +242,11 @@ func (e *StatusError) IsTransient() bool {
 	return se.IsTransient()
 }
 
-// IsConfigError reports whether err is a 4xx StatusError that
-// [httpclient.IsRetryableStatus] does not retry, a configuration or
-// authorization problem that will not fix itself.
+// IsConfigError reports whether err holds a non-nil *StatusError with a 4xx
+// code that [httpclient.IsRetryableStatus] does not retry.
 func IsConfigError(err error) bool {
 	se, ok := errors.AsType[*StatusError](err)
-	if !ok {
+	if !ok || se == nil {
 		return false
 	}
 	return se.Code >= 400 && se.Code < 500 && !httpclient.IsRetryableStatus(se.Code)

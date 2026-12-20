@@ -5,12 +5,17 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## Player states and subtitle codec words are typed
+
+- `Player.State` is a `PlayerState`, a named string type with the constants `PlayerPlaying`, `PlayerPaused`, `PlayerBuffering` and `PlayerStopped`. A comparison with a string constant still compiles. Where your code needs a `string`, convert with `string(p.State)`. A word outside the four decodes as sent, and `Known` reports whether it is one of them.
+- `Stream.SubtitleCodec` returns a subtitle stream's codec word with its ASCII letters lowercased, as a `SubtitleCodec`, and `""` for any other stream. Its constants cover the eleven words recorded from Plex Media Server, which `testdata/README.md` lists, and `Kind` reads each as `SubtitleText`, `SubtitleStyled` (ASS and SSA) or `SubtitleImage`. Any other word reads `SubtitleUnknown`. The recordings show `srt`, `vobsub` and `pgs` where ffmpeg names `subrip`, `dvd_subtitle` and `hdmv_pgs_subtitle`. `Stream.Codec` keeps the word as sent.
+
 ## A transport failure renders its class alone, and a failed lookup names no host
 
-- plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.21. A failed round trip renders the class its error type names, its reduced causes, or `transport failure`, and no text the standard library wrote.
-- Over HTTP/1, a status line or `Content-Length` value that Go's own parser refuses reads `transport failure`. The label `malformed HTTP response` is gone, so an alert or a test that matched it matches `transport failure`.
+- plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.21. A failed round trip renders the class its error type names, its reduced causes, a standard sentinel's own text such as `context canceled`, `transport failure`, or `request failed` where nothing more is known, and none of the operand text the standard library wrote.
+- Over HTTP/1, a status line, protocol version, `Content-Length` value or `Trailer` declaration that net/http refuses reads `transport failure`. The label `malformed HTTP response` is gone, so an alert or a test that matched it matches `transport failure`. A header line that `net/textproto` refuses still reads `malformed response header`.
 - `errors.As` on a returned transport error no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` that hold no address or name. Some other errors, such as an `x509.HostnameError`, keep their value.
-- A request whose lookup fails reads `a name did not resolve` and no longer names the host, since httpclient/v2 v2.0.0-dev.20 reduces the error to one that holds no name. When httpclient reports the proxy's own lookup as `proxy_lookup_failed`, it reads `the proxy name did not resolve`. Log your configured host yourself, read from `Client.BaseURL`.
+- A server `Client` request whose lookup fails reads `a name did not resolve`, and one whose proxy's own lookup failed, which httpclient reports as `ProxyLookupFailed`, reads `the proxy name did not resolve`. Neither names a host: httpclient/v2 v2.0.0-dev.20 reduces the lookup error to one that holds no name, and the wording is plexapi's. Log the server host you configured yourself, with `Client.BaseURL().Hostname()`. `TV.SharedServers` renders httpclient's reduction alone after `plex.tv shared_servers:`, so a failed lookup there reads `transport failure`, and a proxy's own failed lookup `httpclient: proxy connect failed: proxy_lookup_failed`.
 
 ## v4.0.0-dev.17 to v4.0.0-dev.18
 
@@ -79,9 +84,9 @@ The library moved to the v2 module of the HTTP client it uses, `github.com/cplie
 
 A transport error no longer renders the standard library's text beneath it, which a server, a proxy or a certificate could fill with a credential. Code that matched that text should match the class instead.
 
-- Over HTTP/1, a status line or `Content-Length` value that Go's own parser refuses reads `transport failure`, and a header line or trailer key that `net/textproto` refuses (a `textproto.ProtocolError`) reads `malformed response header`. Before httpclient/v2 v2.0.0-dev.20 the first read `malformed HTTP response`.
+- Over HTTP/1, a status line, protocol version, `Content-Length` value or `Trailer` declaration that net/http refuses reads `transport failure`, and a header line that `net/textproto` refuses (a `textproto.ProtocolError`) reads `malformed response header`. Before httpclient/v2 v2.0.0-dev.20 a refused status line read `malformed HTTP response`.
 - A certificate that fails verification names the rule it broke rather than the hosts it was issued for.
-- A failed lookup reads `a name did not resolve`, and a proxy's own name that fails reads `the proxy name did not resolve`. No text the resolver wrote reaches the message. Before httpclient/v2 v2.0.0-dev.20, a failed lookup of the host you handed `New` read `<host> did not resolve`.
+- A failed lookup names no host and no text the resolver wrote; the section "A transport failure renders its class alone" above gives the wording. Before httpclient/v2 v2.0.0-dev.20, a failed lookup of the host you handed `New` read `<host> did not resolve`.
 - `errors.As` no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` with no address or name, and some other errors, such as an `x509.HostnameError`, keep their value. Before httpclient/v2 v2.0.0-dev.20 it reached the originals.
 
 ## v3.1.0-dev.4 to v3.1.0-dev.5
@@ -626,6 +631,8 @@ Steps:
   A name that does not resolve is the one transport failure the client `New` builds renders an operand into. The opaque class tells an operator nothing to act on, so when the name that failed is the host you handed `New`, the message names that host and says it did not resolve. The host is read back from the base URL rather than from the resolver's answer, which is compared and never rendered. No other part of the lookup reaches the text. Configure a credential as the host and that is where it appears.
 
   Three failed lookups name no host at all. A proxy whose own name fails says that the proxy name did not resolve, because that name came from the environment rather than from you. Any other name that fails, such as one a dialer you pass with `WithHTTPClient` looks up, says that a name did not resolve. `TV.SharedServers` goes to plex.tv over a client of its own, which renders the class alone, so a lookup that fails there reads `transport failure`.
+
+  Since httpclient/v2 v2.0.0-dev.20 no failed lookup names a host; the section "A transport failure renders its class alone" at the top of this guide gives the current wording.
 
   One rendered number is in neither list: the owner account id `AdminAccount` reports as missing is
   a constant this package owns.

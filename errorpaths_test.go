@@ -93,7 +93,6 @@ func TestKeyedEndpointsRejectInvalidKeys(t *testing.T) {
 	}
 }
 
-// statusCodes are the codes the oracle tests read: 0 to 999 and one past each end.
 func statusCodes() []int {
 	codes := []int{-1, 1000}
 	for code := range 1000 {

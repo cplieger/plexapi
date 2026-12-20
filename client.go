@@ -186,8 +186,8 @@ func WithMaxListRows(n int64) Option {
 
 // New validates baseURL (an http or https URL with a host) and returns a
 // Client. Unless WithHTTPClient replaces it, the transport trusts the OS store
-// or WithCACertPEM's CA, dials direct unless WithProxy names a proxy, bounds
-// each attempt's response headers, retries as httpclient's retry round tripper
+// or WithCACertPEM's CA, dials direct unless WithProxy names a proxy, sets a
+// response-header timeout on each attempt, retries as httpclient's retry round tripper
 // does and refuses every redirect. A path on baseURL, such as a reverse
 // proxy's sub-path, prefixes every request; a trailing slash changes nothing.
 // It warns when baseURL is plain http to a non-local host. token is revealed
@@ -536,9 +536,9 @@ func errEmptyPath(method string) error {
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
-// transportError renders what a failed round trip tells an operator: a failed
-// lookup says so, and a proxy's own failed lookup says that, by class alone.
-// The caller holds the host it configured and adds it where it logs.
+// transportError reads the proxy's reason before CauseOf, because a proxy
+// lookup joined with a failure CauseOf ranks above DNS (a TLS error) must still
+// read as the proxy's.
 func transportError(err error) error {
 	reduced := httpclient.LogSafeError(err)
 	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce != nil && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {

@@ -498,18 +498,18 @@ func TestWithTimeoutDefaultOnlyWithoutCallerDeadline(t *testing.T) {
 }
 
 func TestIsConfigError(t *testing.T) {
-	for code := 400; code <= 499; code++ {
-		want := !httpclient.IsRetryableStatus(code)
+	for _, code := range statusCodes() {
+		want := code >= 400 && code < 500 && !httpclient.IsRetryableStatus(code)
 		if got := IsConfigError(fmt.Errorf("wrapped: %w", &StatusError{Code: code})); got != want {
 			t.Errorf("HTTP %d: IsConfigError = %v, want %v", code, got, want)
 		}
 	}
-	for _, code := range []int{-1, 0, 100, 200, 399, 500, 501, 503, 505, 511, 599, 999} {
-		if IsConfigError(&StatusError{Code: code}) {
-			t.Errorf("HTTP %d: IsConfigError = true outside 4xx", code)
-		}
-	}
-	for name, err := range map[string]error{"nil": nil, "a transport failure": errors.New("dial tcp: refused")} {
+	for name, err := range map[string]error{
+		"nil":                  nil,
+		"a nil *StatusError":   (*StatusError)(nil),
+		"a transport failure":  errors.New("dial tcp: refused"),
+		"a wrapped nil status": fmt.Errorf("wrapped: %w", (*StatusError)(nil)),
+	} {
 		if IsConfigError(err) {
 			t.Errorf("%s: IsConfigError = true", name)
 		}
