@@ -623,7 +623,7 @@ func TestSessionsDecodesSessionGraph(t *testing.T) {
 	if s.User == nil || s.User.Title != "alice" || int(s.User.ID) != 7 {
 		t.Errorf("User = %+v", s.User)
 	}
-	if s.Player == nil || !s.Player.Local || s.Player.MachineIdentifier != "m1" {
+	if s.Player == nil || !s.Player.Local || s.Player.MachineIdentifier != "m1" || s.Player.State != PlayerPlaying {
 		t.Errorf("Player = %+v", s.Player)
 	}
 	if s.TranscodeSession == nil || s.TranscodeSession.VideoDecision != "transcode" {

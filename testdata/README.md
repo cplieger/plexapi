@@ -50,6 +50,23 @@ Recorded by subflux for this library and published in `cplieger/subflux` under `
 | `answer-file-search-two-episode-file-item-12.json` | 1.43.7.11114-4b588ea35 | `GET /library/metadata/12` | Item 12 by key, its part naming the same file |
 | `answer-file-search-multipart-item-2.json` | 1.43.7.11114-4b588ea35 | `GET /library/metadata/2` | Item 2 by key: both parts, in the order its search row lists them |
 
+## Subtitle codec answers, in `answers/`
+
+Recorded on 2026-12-20 against Plex Media Server 1.43.6.11212-fa660d0cd, a fresh unclaimed server with no network, reached on its own loopback, so no request carried a token. Its one movie section (key 1, at `/data/movies`) held eight two-second movies made for the capture: seven with one subtitle track inside the file and one with six sidecar subtitle files. Each answer is `GET /library/metadata/<key>` with `Accept: application/json`, one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`, scrubbed as below. They pin the `codec` word Plex sends for each subtitle format, which the `SubtitleCodec` constants and `Kind` are held to by `TestSubtitleCodecsMatchRecordedAnswers`.
+
+| File | Subtitle source | `codec` |
+| --- | --- | --- |
+| `answer-subtitle-codec-subrip.json` | SubRip inside an MKV | `srt` |
+| `answer-subtitle-codec-ass.json` | ASS inside an MKV | `ass` |
+| `answer-subtitle-codec-ssa.json` | SSA inside an MKV | `ass` |
+| `answer-subtitle-codec-webvtt.json` | WebVTT inside an MKV | `webvtt` |
+| `answer-subtitle-codec-movtext.json` | mov_text (tx3g) inside an MP4 | `mov_text` |
+| `answer-subtitle-codec-vobsub.json` | a DVD subtitle inside an MKV | `vobsub` |
+| `answer-subtitle-codec-dvbsub.json` | a DVB subtitle inside an MKV | `dvb_subtitle` |
+| `answer-subtitle-codec-sidecars.json` | six sidecar files beside one MKV: `.srt`, `.ass`, `.ssa`, `.vtt`, `.smi` and an `.idx` and `.sub` pair | `srt`, `ass`, `ssa`, `vtt`, `smi`, `idx` |
+
+`pgs` comes from `answer-item-present.json` in the next table. No recording here carries a closed-caption track (`eia_608`), `xsub`, `ttml` or a plain `.txt` sidecar, so no constant names them and `Kind` reads them as `SubtitleUnknown`.
+
 ## Whole answers, in `answers/`
 
 Recorded on 2026-12-01, each as one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`. Every direct 404 below is byte-identical: a missing key, an unserved route, a refresh of a missing key, a stream write against a part the server does not hold, and a by-key read with no token or a wrong one all produce one answer, which is why no answer in this library reports that an item is gone. A credential fault does not produce it: Plex answers the existence question first, so a key the server holds answers 401 without a usable token while a key it does not hold answers 404 whatever token is sent. The two rows that came through the reverse proxy in front of Plex arrived over HTTP/2, which lowercases header names and drops `Content-Length`. The last row came through a local Caddy over HTTP/1.1, configured to add `X-Plex-Protocol` to an origin that is not Plex.

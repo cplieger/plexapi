@@ -134,6 +134,8 @@ The four are generic methods, which Go 1.27 added, and Go does not allow a gener
 - `RatingKey` is an item or section key, checked to be a decimal from 1 to the int64 maximum, with no sign and no leading zero.
 - `Page` selects one page of a paged listing. `Start` is the offset of the first row and `Size` the number of rows, more than 0.
 - `Media`, `Part` and `Stream` are an item's media files, their parts and their audio, video and subtitle tracks. `Part.File` is the file's path as the server sees it, and two episodes stored in one file share it. `Stream.Key` is `/library/streams/<id>` for a subtitle Plex read from a sidecar file and empty for a track inside the media file. Plex gives no sidecar's path.
+- `Player.State` is a `PlayerState`: `playing`, `paused`, `buffering` or `stopped`, and any other word kept as sent with `Known` false.
+- `Stream.SubtitleCodec` returns a subtitle stream's codec word with its ASCII letters lowercased, as a `SubtitleCodec`. `Kind` reads it as text (`srt`, `smi`, `vtt`, `webvtt`, `mov_text`), styled text (`ass`, `ssa`), images (`pgs`, `vobsub`, `idx`, `dvb_subtitle`) or `SubtitleUnknown`. Plex sends `vtt`, `ssa` and `idx` for sidecar files where a track inside the media file reads `webvtt`, `ass` and `vobsub`. The words come from the recorded answers `testdata/README.md` lists.
 - `Section`, `ServerIdentity`, `Account`, `SharedServer` and the statistics types match their calls above.
 
 Every `id` on `Media`, `Part` and `Stream` is a `FlexInt`, because `/status/sessions` sends those IDs quoted while the library endpoints send them bare. Convert with `int(part.ID)` to build a `StreamSelection`. `testdata/README.md` names the server version each recorded answer came from.

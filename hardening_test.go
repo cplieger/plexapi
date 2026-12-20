@@ -1660,14 +1660,19 @@ func TestTransportRefusalsRenderNoServerBytes(t *testing.T) {
 	}
 }
 
-// TestDNSLookupFailureNamesNoHost pins what a name that does not resolve
-// tells an operator: that a lookup failed, and whether it was the proxy's own,
-// with no name and no text the resolver wrote, whatever the error carries.
 func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 	const host = credentialToken + ".invalid"
 	const other = "sidecar-relay.invalid"
 	lookup := func(name string) error {
 		return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}}
+	}
+	rendersNone := func(t *testing.T, err error) {
+		t.Helper()
+		for _, text := range []string{host, other, "proxy.example.invalid", "lookup ", "no such host", "server misbehaving"} {
+			if strings.Contains(err.Error(), text) {
+				t.Errorf("err = %q renders %q", err, text)
+			}
+		}
 	}
 	want := func(t *testing.T, err error, class string) {
 		t.Helper()
@@ -1677,11 +1682,7 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 		if strings.Count(err.Error(), "did not resolve") != 1 {
 			t.Errorf("err = %q, want one lookup class", err)
 		}
-		for _, text := range []string{host, other, "proxy.example.invalid", "lookup ", "no such host", "server misbehaving"} {
-			if strings.Contains(err.Error(), text) {
-				t.Errorf("err = %q renders %q", err, text)
-			}
-		}
+		rendersNone(t, err)
 	}
 	identity := func(t *testing.T, opts ...Option) error {
 		t.Helper()
@@ -1714,22 +1715,34 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 		_, err = c.Identity(t.Context())
 		return err
 	}
+	exact := func(t *testing.T, fail error, class string) {
+		t.Helper()
+		err := through(t, fail)
+		wantText := "plex GET /: " + class + httpclient.LogSafeError(&url.Error{Op: "Get", URL: "http://" + host + "/", Err: fail}).Error()
+		if err == nil || err.Error() != wantText {
+			t.Fatalf("err = %v, want %q", err, wantText)
+		}
+		rendersNone(t, err)
+	}
 	t.Run("through WithHTTPClient", func(t *testing.T) {
 		for _, name := range []string{host, other} {
-			want(t, through(t, lookup(name)), "plex GET /: a name did not resolve: ")
+			exact(t, lookup(name), "a name did not resolve: ")
 		}
 	})
 	t.Run("a refused connection", func(t *testing.T) {
-		err := through(t, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)})
-		if err == nil || strings.Contains(err.Error(), "did not resolve") {
-			t.Errorf("err = %v, want no lookup class for a refused connection", err)
-		}
+		exact(t, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, "")
 	})
-	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
-		Op:  "proxyconnect",
-		Net: "tcp",
-		Err: &net.DNSError{Err: "no such host", Name: "proxy.example.invalid", IsNotFound: true},
-	}}
+	proxyLookup := &net.OpError{Op: "proxyconnect", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "proxy.example.invalid", IsNotFound: true}}
+	t.Run("a proxy that was not reached", func(t *testing.T) {
+		exact(t, &net.OpError{Op: "proxyconnect", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, "")
+	})
+	t.Run("a typed-nil proxy error", func(t *testing.T) {
+		exact(t, (*httpclient.ProxyConnectError)(nil), "")
+	})
+	t.Run("a proxy lookup joined with a TLS failure", func(t *testing.T) {
+		exact(t, errors.Join(proxyLookup, x509.UnknownAuthorityError{}), "the proxy name did not resolve: ")
+	})
+	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: proxyLookup}
 	rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, proxyChain
 	}), httpclient.RefuseAllRedirects, httpclient.TransportConfig{MaxAttempts: -1})
@@ -1743,7 +1756,7 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 	}
 	for name, chain := range map[string]error{"a proxy chain as built": proxyChain, "a proxy chain as httpclient hands it back": boxed} {
 		t.Run(name, func(t *testing.T) {
-			want(t, through(t, chain), "plex GET /: the proxy name did not resolve: ")
+			exact(t, chain, "the proxy name did not resolve: ")
 		})
 	}
 }

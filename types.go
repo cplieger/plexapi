@@ -369,11 +369,11 @@ type SessionUser struct {
 
 // Player is the Player element on a session item.
 type Player struct {
-	Device            string `json:"device"`
-	Product           string `json:"product"`
-	State             string `json:"state"`
-	MachineIdentifier string `json:"machineIdentifier"`
-	Local             bool   `json:"local"`
+	Device            string      `json:"device"`
+	Product           string      `json:"product"`
+	State             PlayerState `json:"state"`
+	MachineIdentifier string      `json:"machineIdentifier"`
+	Local             bool        `json:"local"`
 }
 
 // SessionBandwidth is the Session element on a session item.
