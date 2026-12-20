@@ -93,23 +93,17 @@ func TestKeyedEndpointsRejectInvalidKeys(t *testing.T) {
 	}
 }
 
-// statusCodes are the codes the oracle tests read: 0 and every code Go's
-// net/http accepts on a status line, 100 to 999.
-func statusCodes() iter.Seq[int] {
-	return func(yield func(int) bool) {
-		if !yield(0) {
-			return
-		}
-		for code := 100; code <= 999; code++ {
-			if !yield(code) {
-				return
-			}
-		}
+// statusCodes are the codes the oracle tests read: 0 to 999 and one past each end.
+func statusCodes() []int {
+	codes := []int{-1, 1000}
+	for code := 0; code <= 999; code++ {
+		codes = append(codes, code)
 	}
+	return codes
 }
 
 func TestStatusErrorTransient(t *testing.T) {
-	for code := range statusCodes() {
+	for _, code := range statusCodes() {
 		want := httpclient.NewStatusError(code, 0).IsTransient()
 		e := &StatusError{Method: http.MethodGet, Path: "/x", Code: code}
 		if got := e.IsTransient(); got != want {
@@ -126,7 +120,7 @@ func TestStatusErrorIsMatchesHTTPClient(t *testing.T) {
 		httpclient.ErrUnauthorized, httpclient.ErrForbidden, httpclient.ErrRateLimited, httpclient.ErrServerError,
 		ErrRouteNotServed, fs.ErrNotExist, context.DeadlineExceeded,
 	}
-	for code := range statusCodes() {
+	for _, code := range statusCodes() {
 		se := &StatusError{Method: http.MethodGet, Path: "/library/sections", Code: code}
 		for _, target := range sentinels {
 			want := errors.Is(httpclient.NewStatusError(code, 0), target)

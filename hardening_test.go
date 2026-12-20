@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -1693,7 +1694,7 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, proxyErr := proxied.Identity(t.Context())
-		if proxyErr == nil || strings.Contains(proxyErr.Error(), host) ||
+		if proxyErr == nil || strings.Contains(proxyErr.Error(), host) || strings.Contains(proxyErr.Error(), "proxy.example.invalid") ||
 			!strings.Contains(proxyErr.Error(), "the proxy name did not resolve") {
 			t.Errorf("err = %v, want the proxy name's failed lookup without the configured host", proxyErr)
 		}
@@ -1703,11 +1704,6 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 		Net: "tcp",
 		Err: &net.DNSError{Err: "no such host", Name: "proxy.example.invalid", IsNotFound: true},
 	}}
-	// The second case is the chain httpclient's retry client hands back: the
-	// caller's *url.Error inside another *url.Error, which ProxyConnectErrorOf
-	// still reads as proxy_lookup_failed. A release that hid the DNS failure
-	// under that wrap from CauseOf, or stopped ProxyConnectErrorOf reaching it,
-	// would make every proxy lookup borrow the configured host.
 	boxed := func(t *testing.T) error {
 		t.Helper()
 		rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -1752,17 +1748,43 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 			t.Errorf("err = %q, want the configured host and not the name in the error", got)
 		}
 	})
+	noName := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil || strings.Contains(err.Error(), host) || strings.Contains(err.Error(), other) ||
+			!strings.Contains(err.Error(), "a name did not resolve") {
+			t.Errorf("err = %v, want a name did not resolve, with no name", err)
+		}
+	}
 	t.Run("through WithHTTPClient", func(t *testing.T) {
-		own, err := New("http://"+host, masked.NewSecret("tok"), WithHTTPClient(&http.Client{}))
+		for _, name := range []string{host, other} {
+			own, err := New("http://"+host, masked.NewSecret("tok"), WithHTTPClient(&http.Client{
+				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}}
+				}),
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, lookupErr := own.Identity(t.Context())
+			noName(t, lookupErr)
+		}
+	})
+	t.Run("a proxy callback's lookup", func(t *testing.T) {
+		proxied, err := New("http://"+host, masked.NewSecret("tok"), WithMaxAttempts(1), WithProxy(func(*http.Request) (*url.URL, error) {
+			return nil, &net.DNSError{Err: "no such host", Name: other, IsNotFound: true}
+		}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, lookupErr := own.Identity(t.Context())
-		for name, got := range map[string]error{"a real lookup": lookupErr, "a chain naming another name": own.transportError(dialChain)} {
-			if got == nil || strings.Contains(got.Error(), host) || strings.Contains(got.Error(), other) ||
-				!strings.Contains(got.Error(), "a name did not resolve") {
-				t.Errorf("%s: err = %v, want a name did not resolve, with no name", name, got)
-			}
+		_, proxyErr := proxied.Identity(t.Context())
+		noName(t, proxyErr)
+	})
+	t.Run("a context's cause", func(t *testing.T) {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(&net.DNSError{Err: "no such host", Name: other, IsNotFound: true})
+		_, ctxErr := c.Identity(ctx)
+		if ctxErr == nil || strings.Contains(ctxErr.Error(), host) || strings.Contains(ctxErr.Error(), other) {
+			t.Errorf("err = %v, want no name", ctxErr)
 		}
 	})
 }
