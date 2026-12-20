@@ -1,0 +1,244 @@
+package plextest_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/cplieger/plexapi/v4"
+	"github.com/cplieger/plexapi/v4/plextest"
+)
+
+// The fake's own oracle: plexapi's recorded Plex answers. Each test seeds
+// the fake with the recording decoded into plexapi's types, asks the
+// recorded request, and compares every field plexapi models: a field the
+// recording carries must come back with its kind and value, and a field it
+// lacks may come back only as a zero the type cannot tell from absent.
+
+func decodeNumbers(t *testing.T, b []byte, v any) {
+	t.Helper()
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if err := d.Decode(v); err != nil {
+		t.Fatalf("Setup: decode: %v", err)
+	}
+}
+
+type recording struct {
+	line string
+	body []byte
+}
+
+// readAnswer reads a testdata/answers file: its request line and body.
+func readAnswer(t *testing.T, name string) recording {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "testdata", "answers", name))
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	var a struct {
+		Request string
+		Body    string
+	}
+	if err := json.Unmarshal(b, &a); err != nil {
+		t.Fatalf("Setup: %s: %v", name, err)
+	}
+	line, _, _ := strings.Cut(a.Request, ": ")
+	line, _, _ = strings.Cut(line, ", ")
+	return recording{line: line, body: []byte(a.Body)}
+}
+
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "testdata", name))
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	return b
+}
+
+type envelope struct {
+	MediaContainer struct {
+		Metadata  []plexapi.Item
+		Directory []plexapi.Section
+	}
+}
+
+// model is v as plexapi's type marshals it: the fields plexapi models.
+func model(t *testing.T, v any) any {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	var m any
+	decodeNumbers(t, b, &m)
+	return m
+}
+
+// same compares got with the recording want over the fields of m.
+func same(t *testing.T, path string, m, got, want any) {
+	t.Helper()
+	switch mt := m.(type) {
+	case map[string]any:
+		g, _ := got.(map[string]any)
+		w, _ := want.(map[string]any)
+		for k, mv := range mt {
+			gv, inGot := g[k]
+			wv, inWant := w[k]
+			switch {
+			case inWant && !inGot:
+				t.Errorf("%s.%s: absent, recorded %v", path, k, wv)
+			case !inWant && inGot && !zero(gv):
+				t.Errorf("%s.%s = %v, recorded absent", path, k, gv)
+			case inWant:
+				same(t, path+"."+k, mv, gv, wv)
+			}
+		}
+		for k := range g {
+			if _, ok := mt[k]; !ok {
+				t.Errorf("%s.%s: written, but plexapi models no such field", path, k)
+			}
+		}
+	case []any:
+		g, _ := got.([]any)
+		w, _ := want.([]any)
+		if len(g) != len(w) || len(mt) != len(w) {
+			t.Errorf("%s: %d entries, recorded %d", path, len(g), len(w))
+			return
+		}
+		for i := range w {
+			same(t, fmt.Sprintf("%s[%d]", path, i), mt[i], g[i], w[i])
+		}
+	default:
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v, recorded %#v", path, got, want)
+		}
+	}
+}
+
+func zero(v any) bool {
+	return v == json.Number("0") || v == false
+}
+
+// shape compares an answer with its recording: the envelope's counts and
+// every row over plexapi's model of it.
+func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
+	t.Helper()
+	var g, w struct{ MediaContainer map[string]any }
+	decodeNumbers(t, []byte(got.body), &g)
+	decodeNumbers(t, want, &w)
+	for _, k := range []string{"size", "totalSize", "offset"} {
+		if gv, wv := g.MediaContainer[k], w.MediaContainer[k]; !reflect.DeepEqual(gv, wv) {
+			t.Errorf("%s: MediaContainer.%s = %v, recorded %v", name, k, gv, wv)
+		}
+	}
+	var typed envelope
+	decodeNumbers(t, want, &typed)
+	m := model(t, typed.MediaContainer.Metadata)
+	if rowsKey == "Directory" {
+		m = model(t, typed.MediaContainer.Directory)
+	}
+	same(t, name, m, g.MediaContainer[rowsKey], w.MediaContainer[rowsKey])
+}
+
+func TestShapeUpdatedSince(t *testing.T) {
+	want := readFixture(t, "updated-since.json")
+	var typed envelope
+	decodeNumbers(t, want, &typed)
+	s := plextest.New(t)
+	s.SetSections(plexapi.Section{Key: "2", Type: "show"})
+	s.SetItems("2", typed.MediaContainer.Metadata...)
+	got := do(t, s, "GET /library/sections/2/all?type=4&sort=updatedAt:asc&updatedAt>=1792200404&X-Plex-Container-Start=0&X-Plex-Container-Size=50", true)
+	shape(t, "updated-since", got, want, "Metadata")
+}
+
+func TestShapeSections(t *testing.T) {
+	want := readFixture(t, "sections.json")
+	var typed envelope
+	decodeNumbers(t, want, &typed)
+	s := plextest.New(t)
+	s.SetSections(typed.MediaContainer.Directory...)
+	shape(t, "sections", do(t, s, "GET /library/sections", true), want, "Directory")
+}
+
+func TestShapeItemByKey(t *testing.T) {
+	rec := readAnswer(t, "answer-item-present.json")
+	var typed envelope
+	decodeNumbers(t, rec.body, &typed)
+	s := plextest.New(t)
+	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
+	s.SetItems("1", typed.MediaContainer.Metadata...)
+	shape(t, "item-present", do(t, s, rec.line, true), rec.body, "Metadata")
+}
+
+// Each recorded file search, seeded with the by-key answers of the items
+// it lists: the search answer has no streams, the by-key answers do.
+func TestShapeFileSearches(t *testing.T) {
+	for _, tc := range []struct {
+		search, kind, section string
+		items                 []string
+	}{
+		{"answer-file-search-movie-hit.json", "movie", "1", []string{"answer-file-search-movie-hit-item-3.json"}},
+		{"answer-file-search-show-hit.json", "show", "2", []string{"answer-file-search-show-hit-item-9.json"}},
+		{"answer-file-search-multipart.json", "movie", "1", []string{"answer-file-search-multipart-item-2.json"}},
+		{"answer-file-search-two-episode-file.json", "show", "2", []string{"answer-file-search-two-episode-file-item-11.json", "answer-file-search-two-episode-file-item-12.json"}},
+	} {
+		t.Run(tc.search, func(t *testing.T) {
+			s := plextest.New(t)
+			s.SetSections(plexapi.Section{Key: tc.section, Type: tc.kind})
+			var seeded []plexapi.Item
+			var byKey []recording
+			for _, name := range tc.items {
+				rec := readAnswer(t, name)
+				var typed envelope
+				decodeNumbers(t, rec.body, &typed)
+				seeded = append(seeded, typed.MediaContainer.Metadata...)
+				byKey = append(byKey, rec)
+			}
+			s.SetItems(tc.section, seeded...)
+			search := readAnswer(t, tc.search)
+			shape(t, tc.search, do(t, s, search.line, true), search.body, "Metadata")
+			for i, rec := range byKey {
+				shape(t, tc.items[i], do(t, s, rec.line, true), rec.body, "Metadata")
+			}
+		})
+	}
+}
+
+// The live-checked session graph (endpoints_test.go,
+// TestSessionsDecodesSessionGraph), with the size every MediaContainer
+// carries: the quoted ids and the session fields.
+func TestShapeSession(t *testing.T) {
+	want := []byte(`{"MediaContainer":{"size":1,"Metadata":[
+		{"ratingKey":"1","sessionKey":"3","title":"Movie",
+		 "User":{"id":"7","title":"alice"},
+		 "Player":{"device":"TV","product":"Plex for LG","state":"playing","machineIdentifier":"m1","local":true},
+		 "Session":{"location":"lan","bandwidth":20000},
+		 "TranscodeSession":{"videoDecision":"transcode","audioDecision":"copy"},
+		 "Media":[{"id":"55","videoResolution":"1080","bitrate":8000,
+			"Part":[{"id":"66","decision":"transcode","Stream":[
+				{"id":"77","streamType":2,"languageCode":"eng","selected":true}]}]}]}]}}`)
+	var typed envelope
+	decodeNumbers(t, want, &typed)
+	s := plextest.New(t)
+	s.SetSessions(typed.MediaContainer.Metadata...)
+	shape(t, "session", do(t, s, "GET /status/sessions", true), want, "Metadata")
+}
+
+func TestListingGUIDsOnlyWhenAsked(t *testing.T) {
+	s := plextest.New(t)
+	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
+	s.SetItems("1", plexapi.Item{RatingKey: "1", Type: "movie", GUIDs: []plexapi.GUID{{ID: "imdb://tt1"}}})
+	if got := do(t, s, "GET /library/sections/1/all?type=1", true).body; strings.Contains(got, "imdb://tt1") {
+		t.Errorf("a listing without includeGuids = %s, want no Guid", got)
+	}
+	if got := do(t, s, "GET /library/sections/1/all?type=1&includeGuids=1", true).body; !strings.Contains(got, `"Guid":[{"id":"imdb://tt1"}]`) {
+		t.Errorf("a listing with includeGuids=1 = %s, want the Guid array", got)
+	}
+}
