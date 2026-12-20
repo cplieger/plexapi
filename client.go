@@ -187,10 +187,9 @@ func WithMaxListRows(n int64) Option {
 // New validates baseURL (an http or https URL with a host) and returns a
 // Client. Unless WithHTTPClient replaces it, the transport trusts the OS store
 // or WithCACertPEM's CA, dials direct unless WithProxy names a proxy, sets a
-// response-header timeout on each attempt, retries as httpclient's retry
-// round tripper does and refuses every redirect. A path on baseURL, such as a
-// reverse proxy's sub-path, prefixes every request; a trailing slash changes
-// nothing.
+// response-header timeout on each attempt, retries as httpclient's retry round
+// tripper does and refuses every redirect. A path on baseURL, such as a reverse
+// proxy's sub-path, prefixes every request; a trailing slash changes nothing.
 // It warns when baseURL is plain http to a non-local host. token is revealed
 // only into the X-Plex-Token header.
 func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
@@ -435,14 +434,13 @@ func requestRoute(path string) string {
 const plexProtocolHeader = "X-Plex-Protocol"
 
 // callKind says what a request addressed, which decides what its 404 may mean
-// and whether that error names a subject. callByObject is a path naming an
-// object the server either holds or does not: one a key-validating builder
-// produced (paths.go), and the stream writes, whose path names a media part.
-// callRoute is stamped by each builder whose path names no object and by
-// Client.Get. callUnclassified is the zero value, so a descriptor nothing
-// classified falls to the unknown answer, the only class that can neither lose
-// data nor claim a feature is unserved, and names no subject. No 404 of any
-// kind reports an object absent.
+// and whether that error names a subject. callByObject names an object: a path
+// a key-validating builder produced, or a stream write's media part. callRoute
+// is stamped by each builder whose path names no object and by Client.Get.
+// callUnclassified is the zero value, so a descriptor nothing classified falls
+// to the unknown answer, the only class that can neither lose data nor claim a
+// feature is unserved, and names no subject. No 404 of any kind reports an
+// object absent.
 type callKind int
 
 const (
@@ -538,9 +536,9 @@ func errEmptyPath(method string) error {
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
-// transportError reads the proxy's reason before CauseOf, because a proxy
-// lookup joined with a failure CauseOf ranks above DNS (a TLS error, or a
-// direct dial a failover tried first) must still read as the proxy's.
+// transportError reads the proxy's reason before CauseOf, so an error holding
+// the proxy's failed lookup reads as the proxy's, whatever else it joins and
+// whichever cause CauseOf ranks first (a TLS failure ranks above DNS).
 func transportError(err error) error {
 	reduced := httpclient.LogSafeError(err)
 	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {

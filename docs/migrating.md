@@ -5,10 +5,10 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
-## A proxy's failed lookup reads as the proxy's beside a direct dial
+## A proxy's failed lookup reads as the proxy's beside a direct connection
 
-- plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.23. If your own code wraps a status the client would not retry alone, such as a 404, in `httpclient.MarkTransient` to have it retried, it is no longer retried: retry it in a bounded loop of your own and return the last attempt's error when the loop gives up (httpclient's `docs/migrating.md`, section "Every status the client would not retry alone refuses the retry, in any branch").
-- A server `Client` request whose error joins a failed direct dial and the proxy's own failed lookup, as a transport you pass with `WithHTTPClient` may report when it falls back, reads `the proxy name did not resolve` in either order. Before, it read as the proxy's only when the proxy's error came first.
+- plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.23. `httpclient.MarkTransient` no longer makes a `*httpclient.StatusError` retryable when `httpclient.IsRetryableStatus` rejects its code, such as a 404. If your own code retries such a status on purpose, retry it in a bounded loop of your own and return the last attempt's error when the loop gives up. httpclient's [upgrade guide](https://github.com/cplieger/go/blob/dev/httpclient/docs/migrating.md#every-status-the-client-would-not-retry-alone-refuses-the-retry-in-any-branch) has the details.
+- A transport you pass with `WithHTTPClient` may join a failed direct connection and the proxy's own failed lookup when it falls back. A server `Client` request with that error reads `the proxy name did not resolve` in either order. Before, a join of the raw network errors read as the proxy's only when the proxy's error came first.
 
 ## Player states and subtitle codec words are typed
 

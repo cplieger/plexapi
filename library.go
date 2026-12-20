@@ -174,8 +174,8 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 		rowCap: c.maxListRows,
 		size:   size,
 		fetch: func(ctx context.Context, since int64, size int) ([]Item, *int64, error) {
-			// UpdatedSincePath validated the arguments; a later bound is a
-			// checked row's, at or above sinceUnix.
+			// UpdatedSincePath validated the arguments; a later
+			// bound is a checked row's, at or above sinceUnix.
 			rows, env, err := c.listPage(ctx, updatedSincePagePath(section, metadataType, since, size))
 			return rows, env.total, err
 		},
