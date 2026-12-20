@@ -432,33 +432,35 @@ func (r *recorder) unmodelled() int {
 	return n
 }
 
-// statuses records the status of every answer that passes through it.
-type statuses struct {
+// exchanges checks each answer as it passes: none may be the quiet 404,
+// every one carries the marker, and a 500 comes with its own unmodelled
+// verdict. A walk's requests run one at a time, so the verdict count read
+// around one round trip is that exchange's.
+type exchanges struct {
+	t   *testing.T
 	rt  http.RoundTripper
-	got []int
-	mu  sync.Mutex
+	rec *recorder
 }
 
-func (l *statuses) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := l.rt.RoundTrip(r)
-	if err == nil {
-		l.mu.Lock()
-		l.got = append(l.got, resp.StatusCode)
-		l.mu.Unlock()
+func (x exchanges) RoundTrip(r *http.Request) (*http.Response, error) {
+	before := x.rec.unmodelled()
+	resp, err := x.rt.RoundTrip(r)
+	if err != nil {
+		return resp, err
 	}
-	return resp, err
-}
-
-func (l *statuses) count(code int) int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	n := 0
-	for _, c := range l.got {
-		if c == code {
-			n++
-		}
+	line := r.Method + " " + r.URL.RequestURI()
+	verdicts := x.rec.unmodelled() - before
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		x.t.Errorf("%s fell to the quiet 404", line)
+	case resp.Header.Get("X-Plex-Protocol") != "1.0":
+		x.t.Errorf("%s = %d with no marker", line, resp.StatusCode)
+	case resp.StatusCode == http.StatusInternalServerError && verdicts != 1:
+		x.t.Errorf("%s = 500 with %d unmodelled verdicts, want 1", line, verdicts)
+	case resp.StatusCode != http.StatusInternalServerError && verdicts != 0:
+		x.t.Errorf("%s = %d with %d unmodelled verdicts, want none", line, resp.StatusCode, verdicts)
 	}
-	return n
+	return resp, nil
 }
 
 // first is a walk's first error, nil when it yields none.
@@ -495,11 +497,16 @@ func exported(t *testing.T) (methods, builders []string) {
 				continue
 			}
 			if fd.Recv != nil {
-				if star, ok := fd.Recv.List[0].Type.(*ast.StarExpr); ok {
-					if id, ok := star.X.(*ast.Ident); ok && id.Name == "Client" {
-						methods = append(methods, fd.Name.Name)
-					}
+				recv := fd.Recv.List[0].Type
+				if star, ok := recv.(*ast.StarExpr); ok {
+					recv = star.X
 				}
+				if id, ok := recv.(*ast.Ident); ok && id.Name == "Client" {
+					methods = append(methods, fd.Name.Name)
+				}
+				continue
+			}
+			if fd.Type.Results == nil {
 				continue
 			}
 			for _, r := range fd.Type.Results.List {
@@ -658,23 +665,27 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rec := &recorder{TB: t}
 			s := plextest.New(rec)
+			// Six items and six plays, so every walk reads a second page.
 			s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie})
-			s.SetItems("1", plexapi.Item{
-				RatingKey: "10", Type: "movie", AddedAt: 1, UpdatedAt: 1,
-				Media: []plexapi.Media{{ID: 1, Part: []plexapi.Part{{ID: 11, File: "/m/a.mkv"}}}},
-			})
-			s.SetHistory(plexapi.HistoryEntry{RatingKey: "10", ViewedAt: 1, AccountID: 1})
-			log := &statuses{rt: s.Transport()}
-			c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithHTTPClient(&http.Client{Transport: log}))
+			items := make([]plexapi.Item, 6)
+			plays := make([]plexapi.HistoryEntry, 6)
+			for i := range items {
+				items[i] = plexapi.Item{
+					RatingKey: strconv.Itoa(10 + i), Type: "movie", AddedAt: int64(1 + i), UpdatedAt: int64(1 + i),
+					Media: []plexapi.Media{{ID: plexapi.FlexInt(1 + i), Part: []plexapi.Part{{ID: plexapi.FlexInt(11 + i), File: fmt.Sprintf("/m/%c.mkv", 'a'+i)}}}},
+				}
+				plays[i] = plexapi.HistoryEntry{RatingKey: items[i].RatingKey, ViewedAt: int64(1 + i), AccountID: 1}
+			}
+			s.SetItems("1", items...)
+			s.SetHistory(plays...)
+			c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token),
+				plexapi.WithHTTPClient(&http.Client{Transport: exchanges{t: t, rt: s.Transport(), rec: rec}}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			err = call(t.Context(), c)
-			if n := log.count(http.StatusNotFound); n != 0 {
-				t.Errorf("%d answers fell to the quiet 404 (requests %q)", n, s.Requests())
-			}
-			if served, verdicts := log.count(http.StatusInternalServerError), rec.unmodelled(); served != verdicts {
-				t.Errorf("%d answers were 500 and %d unmodelled verdicts, want one verdict per 500 (requests %q)", served, verdicts, s.Requests())
+			if len(s.Requests()) == 0 {
+				t.Fatal("the call sent nothing")
 			}
 			ir, walkEnd := errors.AsType[*plexapi.IncompleteReadError](err)
 			if err != nil && rec.unmodelled() == 0 && (!walkEnd || ir.Stop != plexapi.StopEndUnconfirmed) {

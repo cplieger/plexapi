@@ -40,8 +40,8 @@ func TestInProcessDoor(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		if _, err := c.Sessions(ctx); err == nil {
-			t.Error("a held read returned before its deadline")
+		if _, err := c.Sessions(ctx); err == nil || ctx.Err() == nil {
+			t.Errorf("held read = %v, want it to end at its deadline", err)
 		}
 	})
 }

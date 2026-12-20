@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"reflect"
@@ -205,7 +206,7 @@ func TestAnswerHeaders(t *testing.T) {
 	s := plextest.New(t)
 	s.Answer("GET /a", plextest.Answer{Header: http.Header{"x-plex-protocol": {"2.0"}, "content-type": {"text/plain"}}, Body: "a"})
 	s.Answer("GET /b", plextest.Answer{Header: http.Header{"X-Plex-Protocol": {"1.0"}}, Unmarked: true, Status: http.StatusNotFound})
-	if got := do(t, s, "GET /a", true); got.header.Values("X-Plex-Protocol")[0] != "2.0" || len(got.header.Values("X-Plex-Protocol")) != 1 || got.header.Get("Content-Type") != "text/plain" {
+	if got := do(t, s, "GET /a", true); !slices.Equal(got.header.Values("X-Plex-Protocol"), []string{"2.0"}) || got.header.Get("Content-Type") != "text/plain" {
 		t.Errorf("lower-case header names = %v, want them canonical and the given marker kept alone", got.header)
 	}
 	if got := do(t, s, "GET /b", true); got.status != http.StatusNotFound || got.header.Get("X-Plex-Protocol") != "" {
@@ -213,8 +214,10 @@ func TestAnswerHeaders(t *testing.T) {
 	}
 	s.Answer("GET /c", plextest.Answer{Header: http.Header{"X-Plex-Protocol": nil}, Status: http.StatusNotFound})
 	s.Answer("GET /d", plextest.Answer{Header: http.Header{"X-Plex-Protocol": {""}}, Status: http.StatusNotFound})
-	for _, line := range []string{"GET /c", "GET /d"} {
-		if got := do(t, s, line, true); got.header.Values("X-Plex-Protocol")[0] != "1.0" {
+	s.Answer("GET /e", plextest.Answer{Header: http.Header{"X-Plex-Protocol": {" "}}, Status: http.StatusNotFound})
+	s.Answer("GET /f", plextest.Answer{Status: http.StatusNotFound})
+	for _, line := range []string{"GET /c", "GET /d", "GET /e", "GET /f"} {
+		if got := do(t, s, line, true); !slices.Equal(got.header.Values("X-Plex-Protocol"), []string{"1.0"}) {
 			t.Errorf("%s with an empty marker = %v, want X-Plex-Protocol 1.0", line, got.header)
 		}
 	}
@@ -253,10 +256,10 @@ func TestHang(t *testing.T) {
 		synctest.Wait()
 		s.Queue("GET /status/sessions", plextest.Answer{Body: "three"})
 		again()
-		release()
 		if r := <-got; r.body != "one" {
 			t.Errorf("released request = %q, want the first queued answer (the cancelled one consumed nothing)", r.body)
 		}
+		release()
 		if r := do(t, s, "GET /status/sessions", true); r.body != "two" {
 			t.Errorf("a request after release = %q, want the next queued answer without waiting", r.body)
 		}
@@ -295,13 +298,13 @@ func TestHeldRequestDeadline(t *testing.T) {
 			errc <- err
 		}()
 		release := s.Hang("GET /")
+		s.Queue("GET /", plextest.Answer{Body: "kept"})
 		synctest.Wait()
 		time.Sleep(time.Minute)
 		if err := <-errc; !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("held request = %v, want its deadline", err)
 		}
 		synctest.Wait()
-		s.Queue("GET /", plextest.Answer{Body: "kept"})
 		release()
 		synctest.Wait()
 		if r := do(t, s, "GET /", true); r.body != "kept" {
@@ -319,10 +322,11 @@ func TestCleanupEndsHeldAndLaterRequests(t *testing.T) {
 	errc := make(chan error, 1)
 	var tr http.RoundTripper
 	var late, never *plextest.Server
+	var addr string
 	t.Run("owner", func(t *testing.T) {
 		s := plextest.New(t)
 		late, never = plextest.New(t), plextest.New(t)
-		never.URL()
+		addr = strings.TrimPrefix(never.URL(), "http://")
 		tr = s.Transport()
 		c := &http.Client{Transport: tr}
 		get := func(ctx context.Context, path string) (*http.Response, error) {
@@ -375,14 +379,12 @@ func TestCleanupEndsHeldAndLaterRequests(t *testing.T) {
 	if got := late.URL(); got != "" {
 		t.Errorf("URL() after cleanup with none opened = %q, want empty", got)
 	}
-	u := never.URL()
-	if u == "" {
-		t.Fatal("URL() after cleanup = empty, want the URL it opened")
+	if got := never.URL(); got != "http://"+addr {
+		t.Errorf("URL() after cleanup = %q, want the URL it opened (%q)", got, addr)
 	}
-	resp, err := http.Get(u + "/")
-	if err == nil {
-		resp.Body.Close()
-		t.Errorf("the socket after cleanup answered %d, want it closed", resp.StatusCode)
+	if conn, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
+		conn.Close()
+		t.Errorf("the socket %s accepted a connection after cleanup, want it closed", addr)
 	}
 }
 
@@ -428,6 +430,9 @@ func TestUnmodelled(t *testing.T) {
 		"GET /status/sessions/history/all?accountID=7",
 		"GET /status/sessions/history/all?addedAt>=5",
 		"GET /library/sections/1/all?sort=secretvalue:asc",
+		"GET /library/sections/1/all?type=&type=1",
+		"GET /library/sections/1/all?type=1&sort=%ZZ",
+		"GET /library/sections/1/all?type=1&odd>=x",
 	} {
 		t.Run(strings.ReplaceAll(line, "/", "_"), func(t *testing.T) {
 			r := &recorder{TB: t}
@@ -479,6 +484,7 @@ func TestListingRules(t *testing.T) {
 		{"GET /library/sections/1/all?type=1&addedAt>=200", []string{"12"}},
 		{"GET /library/sections/1/all?type=1&addedAt%3E=200", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&addedAt>>=200", []string{"11", "12", "13"}},
+		{"GET /library/sections/1/all?type=1&addedAt%3E%3D200", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&updatedAt>=0", []string{"11", "13"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:asc", []string{"11", "13", "12"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:desc", []string{"12", "11", "13"}},

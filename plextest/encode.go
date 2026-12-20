@@ -139,8 +139,8 @@ func historyRow(h plexapi.HistoryEntry) map[string]any {
 }
 
 // itemRules drops the fields plexapi's Item documents as absent at zero
-// (addedAt and updatedAt at or below 0) and the Stream flags Plex sends
-// only when true.
+// (addedAt and updatedAt at or below 0) and the false Stream flags
+// trueOnly names.
 func itemRules(m map[string]any) {
 	for _, k := range []string{addedAt, updatedAt} {
 		if n, ok := m[k].(json.Number); ok {

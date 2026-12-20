@@ -21,7 +21,9 @@ func TestSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the code under test reads Plex through c
+	if sections, err := c.Sections(t.Context()); err != nil || len(sections) != 1 {
+		t.Errorf("Sections() = %v, %v", sections, err)
+	}
 }
 
 func TestHeldRead(t *testing.T) {
@@ -35,8 +37,8 @@ func TestHeldRead(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		if _, err := c.Sessions(ctx); err == nil {
-			t.Error("a held read returned before its deadline")
+		if _, err := c.Sessions(ctx); err == nil || ctx.Err() == nil {
+			t.Errorf("held read = %v, want it to end at its deadline", err)
 		}
 	})
 }
@@ -85,7 +87,7 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 
 - A filter is `viewedAt>=N`. `sort` takes one key, `viewedAt:asc` or `viewedAt:desc`. The window, the page cap and the envelope work as for listings, and `totalSize` counts the filtered rows.
 - A row carries `viewedAt` and `accountID`, plus `ratingKey` and `historyKey` when they are set. The fake does not join a play with the items you set, so a test that needs a play's title scripts its answer.
-- The one recorded history read carries no `ratingKey` on any of its rows. Set one only where the code under test must cope with it.
+- One measured history read, whose answer is not stored here, carried no `ratingKey` on any of its 24,545 rows. Set one only where the code under test must cope with it.
 
 ### Each endpoint's shape
 
@@ -114,9 +116,9 @@ What each one does:
 - `Hang(key)` holds every authenticated matching request until you call the release it returns, or until cleanup. A second `Hang` on a key whose hang is active returns a release of the same hang. A released request takes its answer from the scripts and data as they are at that moment.
 - `Requests()` returns every request line, `METHOD RequestURI`, in arrival order. Queued answers go out in the order requests reach them after any hang, which can differ from that order.
 
-An `Answer` is the input to net/http's framing. Its `Header` is copied with each name canonicalised, so a recording's lower-case names work. `X-Plex-Protocol: 1.0` is set when the header lacks it or holds an empty value. `Unmarked: true` sends no `X-Plex-Protocol` at all, which is how an answer reads when a proxy or another site writes it in Plex's place. A Plex answer a proxy forwards keeps the marker.
+An `Answer` is what the fake hands to net/http. Its `Header` is copied with each name canonicalised, so a recording's lower-case names work. `X-Plex-Protocol: 1.0` is set when the header lacks it or holds an empty value. `Unmarked: true` sends no `X-Plex-Protocol` at all, which is how an answer reads when a proxy or another site writes it in Plex's place. A Plex answer a proxy forwards keeps the marker.
 
-net/http then frames the answer by HTTP's rules. It adds `Date` and, where it knows the length, `Content-Length`. It sniffs a `Content-Type` when none is set and the body is not empty, and it sends no body for a status or a method that carries none.
+net/http then frames it as it frames any handler's answer, so the rules of [http.ResponseWriter](https://pkg.go.dev/net/http#ResponseWriter) decide when `Date`, `Content-Length` and a sniffed `Content-Type` are added, and when no body is sent.
 
 ## Requests that fail your test
 
@@ -126,7 +128,7 @@ Some requests plexapi can send are not modelled by the fake. Such a request fail
 - A listing other than a movie section's with no `type` or `type=1`, or a show section's with no `type` or `type` 2, 3 or 4, so an artist or photo section too.
 - A listing sort other than one `addedAt` or `updatedAt` key, or a history sort other than one `viewedAt` key.
 - A listing filter other than `addedAt>=` or `updatedAt>=`, or a history filter other than `viewedAt>=`.
-- A listing parameter other than `type`, `sort`, `file`, `includeGuids` and the window, or a history parameter other than `sort` and the window, such as Plex's `id=` filter. A `type` sent with no value fails too.
+- A listing parameter other than `type`, `sort`, `file`, `includeGuids` and the window, or a history parameter other than `sort` and the window, such as Plex's `id=` filter. So do a `type` sent with no value, a parameter sent twice and a term that does not decode. The error names the term's position, never its text.
 
 Every other path gets Plex's marked 404 for a route it does not serve, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
 
@@ -140,8 +142,8 @@ No recorded Plex answer measures these behaviours. A test that relies on a diffe
 - The query form of the window winning over the header form.
 - Listing rows carrying `Guid` only under `includeGuids=1`, and never `Label`.
 - History's `totalSize` counting the filtered rows.
-- History rows carrying `ratingKey` when you set it.
-- The sessions route writing every field of the items you set, beyond the fields the one checked session answer shows.
+- History rows carrying `ratingKey` and `historyKey` when you set them.
+- The sessions route writing every field of the items you set except `viewedAt` and `accountID`, under the presence rules above, beyond the fields the one checked session answer shows.
 - File-search rows carrying `lastViewedAt` and `viewCount`, as the recorded listing rows do.
 - The `forced`, `hearingImpaired` and `visualImpaired` stream flags sent only when true.
 - A home-video section listing as a movie section.

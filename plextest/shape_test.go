@@ -22,15 +22,48 @@ import (
 // recording carries must come back with its kind and value, and a field it
 // lacks may come back only as a zero named in zeroWritten.
 
-// zeroWritten are the fields plexapi's types write as a zero the type
+// zeroWritten are the numeric fields plexapi's types write as a 0 the type
 // cannot tell from absent, so the fake writes them where Plex leaves them
 // out (docs/testing.md: a numeric zero is written).
 var zeroWritten = []string{"channels", "index", "librarySectionID", "parentIndex", "year"}
 
-// recorded are wire names every recorded row carries and plexapi reads: a
-// tag that stops matching one drops it from the seed and the model alike,
-// so the comparison would no longer see it.
-var recorded = []string{"ratingKey", "key", "type", "title", "addedAt", "updatedAt", "Media"}
+// reads are wire names plexapi reads, by level. Where a recording carries
+// one, plexapi's model must hold it too: a tag that stops matching drops
+// the field from the seed and the model alike, so the comparison would no
+// longer see it.
+var reads = map[string][]string{
+	"row":    {"ratingKey", "key", "type", "title", "addedAt", "updatedAt", "Media", "Guid", "Label"},
+	"Media":  {"id", "videoResolution", "videoCodec", "bitrate", "Part"},
+	"Part":   {"id", "file", "size", "decision", "Stream"},
+	"Stream": {"id", "streamType", "languageCode", "codec", "selected", "default", "forced", "key"},
+}
+
+// holds checks, level by level, that m models every name reads lists that
+// the recording w carries.
+func holds(t *testing.T, path, level string, m, w any) {
+	t.Helper()
+	switch wt := w.(type) {
+	case []any:
+		ml, _ := m.([]any)
+		for i := range min(len(ml), len(wt)) {
+			holds(t, fmt.Sprintf("%s[%d]", path, i), level, ml[i], wt[i])
+		}
+	case map[string]any:
+		mm, _ := m.(map[string]any)
+		for _, k := range reads[level] {
+			if _, recorded := wt[k]; !recorded {
+				continue
+			}
+			if _, ok := mm[k]; !ok {
+				t.Errorf("%s: plexapi's model has no %q, which the recording carries", path, k)
+				continue
+			}
+			if _, nested := reads[k]; nested {
+				holds(t, path+"."+k, k, mm[k], wt[k])
+			}
+		}
+	}
+}
 
 func decodeNumbers(t *testing.T, b []byte, v any) {
 	t.Helper()
@@ -106,7 +139,7 @@ func same(t *testing.T, path string, m, got, want any) {
 			switch {
 			case inWant && !inGot:
 				t.Errorf("%s.%s: absent, recorded %v", path, k, wv)
-			case !inWant && inGot && (!zero(gv) || !slices.Contains(zeroWritten, k)):
+			case !inWant && inGot && (gv != json.Number("0") || !slices.Contains(zeroWritten, k)):
 				t.Errorf("%s.%s = %v, recorded absent", path, k, gv)
 			case inWant:
 				same(t, path+"."+k, mv, gv, wv)
@@ -134,10 +167,6 @@ func same(t *testing.T, path string, m, got, want any) {
 	}
 }
 
-func zero(v any) bool {
-	return v == json.Number("0") || v == false
-}
-
 // shape compares an answer with its recording: the envelope's counts and
 // every row over plexapi's model of it.
 func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
@@ -159,14 +188,7 @@ func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
 	if rowsKey == "Directory" {
 		m = model(t, typed.MediaContainer.Directory)
 	} else {
-		rows, _ := m.([]any)
-		for i, row := range rows {
-			for _, k := range recorded {
-				if _, ok := row.(map[string]any)[k]; !ok {
-					t.Errorf("%s[%d]: plexapi's model has no %q, which the recording carries", name, i, k)
-				}
-			}
-		}
+		holds(t, name, "row", m, w.MediaContainer[rowsKey])
 	}
 	same(t, name, m, g.MediaContainer[rowsKey], w.MediaContainer[rowsKey])
 }

@@ -25,12 +25,12 @@ const (
 
 var errClosed = errors.New("plextest: server closed")
 
-// Answer is a scripted answer, the input to net/http's framing: net/http
-// adds Date and Content-Length, sniffs a Content-Type when none is set and
-// the body is not empty, and sends no body for a status that carries none.
+// Answer is a scripted answer. net/http frames it as any handler's answer
+// (http.ResponseWriter): it may add Date, Content-Length and a sniffed
+// Content-Type, and sends no body where HTTP allows none.
 type Answer struct {
 	// Header is copied with each name canonicalised. X-Plex-Protocol: 1.0 is
-	// set when it is absent or empty.
+	// set when it is absent or blank.
 	Header http.Header
 	Body   string
 	// Status 0 is 200.
@@ -262,7 +262,7 @@ func prepare(a Answer) Answer {
 	}
 	if a.Unmarked {
 		h.Del(protocolHeader)
-	} else if h.Get(protocolHeader) == "" {
+	} else if strings.TrimSpace(h.Get(protocolHeader)) == "" {
 		h.Set(protocolHeader, protocolVersion)
 	}
 	a.Header = h
@@ -287,6 +287,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		case <-h.ch:
 		case <-s.done:
 		case <-r.Context().Done():
+			return // the client is gone
 		}
 	}
 	a, err := s.respond(line, route, rt, r)
@@ -357,7 +358,6 @@ func write(w http.ResponseWriter, a Answer) {
 		code = http.StatusOK
 	}
 	w.WriteHeader(code)
-	// A gone client or a status that carries no body fails the write; the
-	// answer is already decided.
+	// The answer is decided before the write, so its error changes nothing.
 	_, _ = io.WriteString(w, a.Body)
 }

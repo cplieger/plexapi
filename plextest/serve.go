@@ -271,12 +271,20 @@ func container(rows []any, key string, env map[string]any) map[string]any {
 
 // query is a request's query split into raw & tokens: a filter keeps its
 // literal ">=" spelling, as Plex reads it; every other value is decoded.
+// bad is the position of the first term the fake cannot read as one
+// parameter: undecodable or repeated.
 type query struct {
 	values  map[string]string
 	filters map[string]int64
+	names   []string
+	bad     int
 }
 
-var filterToken = regexp.MustCompile(`^([A-Za-z]+)>=(-?\d+)$`)
+var (
+	filterToken = regexp.MustCompile(`^([A-Za-z]+)>=(-?\d+)$`)
+	// An encoded or doubled comparator, which Plex ignores.
+	ignoredFilter = regexp.MustCompile(`^[A-Za-z]+(>|%3[Ee])+(=|%3[Dd])-?\d+$`)
+)
 
 // The parameters each data route reads; any other is a query term the fake
 // does not model.
@@ -286,34 +294,56 @@ var (
 	historyParams = slices.Concat(windowParams, []string{"sort"})
 )
 
-func (q query) unknown(known []string) (string, bool) {
-	for _, name := range slices.Sorted(maps.Keys(q.values)) {
-		if !slices.Contains(known, name) {
-			return name, true
+// unknown is the position (from 1) of the first term no known parameter
+// or modelled filter reads, 0 if none.
+func (q query) unknown(known []string) int {
+	if q.bad > 0 {
+		return q.bad
+	}
+	for i, name := range q.names {
+		if name != "" && !slices.Contains(known, name) {
+			return i + 1
 		}
 	}
-	return "", false
+	return 0
 }
 
 func parseQuery(raw string) query {
 	q := query{values: map[string]string{}, filters: map[string]int64{}}
+	if raw == "" {
+		return q
+	}
 	for tok := range strings.SplitSeq(raw, "&") {
+		pos := len(q.names) + 1
 		if m := filterToken.FindStringSubmatch(tok); m != nil {
 			n, err := strconv.ParseInt(m[2], 10, 64)
-			if err == nil {
-				q.filters[m[1]] = n
+			if _, seen := q.filters[m[1]]; seen || err != nil {
+				q.flag(pos)
 			}
+			q.filters[m[1]] = n
+			q.names = append(q.names, "")
+			continue
+		}
+		if ignoredFilter.MatchString(tok) {
+			q.names = append(q.names, "")
 			continue
 		}
 		name, value, _ := strings.Cut(tok, "=")
 		name, err1 := url.QueryUnescape(name)
 		value, err2 := url.QueryUnescape(value)
-		// An encoded or doubled ">=" is a filter Plex ignores.
-		if err1 == nil && err2 == nil && name != "" && !strings.HasSuffix(name, ">") {
-			q.values[name] = value
+		if _, seen := q.values[name]; seen || err1 != nil || err2 != nil || name == "" {
+			q.flag(pos)
 		}
+		q.values[name] = value
+		q.names = append(q.names, name)
 	}
 	return q
+}
+
+func (q *query) flag(pos int) {
+	if q.bad == 0 {
+		q.bad = pos
+	}
 }
 
 var typeWords = map[string]string{"1": "movie", "2": "show", "3": "season", "4": plexapi.TypeEpisode}
@@ -368,8 +398,8 @@ func (s *Server) listing(key string, r *http.Request) Answer {
 // unmodelled one fails the test, and a show section's file search with no
 // type gets Plex's 500. A verdict names the parameter, never its value.
 func (s *Server) checkListing(kind string, q query) (Answer, bool) {
-	if name, ok := q.unknown(listingParams); ok {
-		return s.unmodelled("the listing parameter " + strconv.Quote(name)), false
+	if pos := q.unknown(listingParams); pos > 0 {
+		return s.unmodelled(fmt.Sprintf("query term %d of GET /library/sections/<key>/all", pos)), false
 	}
 	typ, typed := q.values["type"]
 	if typed && typ == "" || !modelled(kind, typ) {
@@ -377,7 +407,7 @@ func (s *Server) checkListing(kind string, q query) (Answer, bool) {
 	}
 	for name := range q.filters {
 		if name != addedAt && name != updatedAt {
-			return s.unmodelled("the listing filter " + strconv.Quote(name+">=")), false
+			return s.unmodelled("a listing filter other than addedAt>= or updatedAt>="), false
 		}
 	}
 	if v, ok := q.values["sort"]; ok {
@@ -441,12 +471,12 @@ func holdsFile(it *plexapi.Item, file string) bool {
 // checkHistory answers a history read the fake does not model, and reads
 // its sort.
 func (s *Server) checkHistory(q query) (desc, sorted bool, a Answer, ok bool) {
-	if name, unknown := q.unknown(historyParams); unknown {
-		return false, false, s.unmodelled("the history parameter " + strconv.Quote(name)), false
+	if pos := q.unknown(historyParams); pos > 0 {
+		return false, false, s.unmodelled(fmt.Sprintf("query term %d of GET /status/sessions/history/all", pos)), false
 	}
 	for name := range q.filters {
 		if name != viewedAt {
-			return false, false, s.unmodelled("the history filter " + strconv.Quote(name+">=")), false
+			return false, false, s.unmodelled("a history filter other than viewedAt>="), false
 		}
 	}
 	v, given := q.values["sort"]
