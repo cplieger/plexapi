@@ -54,18 +54,18 @@ Recorded by subflux for this library and published in `cplieger/subflux` under `
 
 Recorded on 2026-12-20 against Plex Media Server 1.43.6.11212-fa660d0cd, a fresh unclaimed server with no network, reached on its own loopback, so no request carried a token. Its one movie section (key 1, at `/data/movies`) held eight two-second movies made for the capture: seven with one subtitle track inside the file and one with six sidecar subtitle files. Each answer is `GET /library/metadata/<key>` with `Accept: application/json`, one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`, scrubbed as below. They pin the `codec` word Plex sends for each subtitle format, which the `SubtitleCodec` constants and `Kind` are held to by `TestSubtitleCodecsMatchRecordedAnswers`.
 
-| File | Subtitle source | `codec` |
-| --- | --- | --- |
-| `answer-subtitle-codec-subrip.json` | SubRip inside an MKV | `srt` |
-| `answer-subtitle-codec-ass.json` | ASS inside an MKV | `ass` |
-| `answer-subtitle-codec-ssa.json` | SSA inside an MKV | `ass` |
-| `answer-subtitle-codec-webvtt.json` | WebVTT inside an MKV | `webvtt` |
-| `answer-subtitle-codec-movtext.json` | mov_text (tx3g) inside an MP4 | `mov_text` |
-| `answer-subtitle-codec-vobsub.json` | a DVD subtitle inside an MKV | `vobsub` |
-| `answer-subtitle-codec-dvbsub.json` | a DVB subtitle inside an MKV | `dvb_subtitle` |
-| `answer-subtitle-codec-sidecars.json` | six sidecar files beside one MKV: `.srt`, `.ass`, `.ssa`, `.vtt`, `.smi` and an `.idx` and `.sub` pair | `srt`, `ass`, `ssa`, `vtt`, `smi`, `idx` |
+| File | Subtitle source | `codec` | `Kind` |
+| --- | --- | --- | --- |
+| `answer-subtitle-codec-subrip.json` | SubRip inside an MKV | `srt` | text |
+| `answer-subtitle-codec-ass.json` | ASS inside an MKV | `ass` | styled |
+| `answer-subtitle-codec-ssa.json` | SSA inside an MKV | `ass` | styled |
+| `answer-subtitle-codec-webvtt.json` | WebVTT inside an MKV | `webvtt` | text |
+| `answer-subtitle-codec-movtext.json` | mov_text (tx3g) inside an MP4 | `mov_text` | text |
+| `answer-subtitle-codec-vobsub.json` | a DVD subtitle inside an MKV | `vobsub` | image |
+| `answer-subtitle-codec-dvbsub.json` | a DVB subtitle inside an MKV | `dvb_subtitle` | image |
+| `answer-subtitle-codec-sidecars.json` | six sidecar streams from seven files beside one MKV: `.srt`, `.ass`, `.ssa`, `.vtt`, `.smi`, and an `.idx` and `.sub` pair read as one stream | `srt`, `ass`, `ssa`, `vtt`, `smi`, `idx` | text, styled, styled, text, text, image |
 
-`pgs` comes from `answer-item-present.json` in the next table. No recording here carries a closed-caption track (`eia_608`), `xsub`, `ttml` or a plain `.txt` sidecar, so no constant names them and `Kind` reads them as `SubtitleUnknown`.
+`pgs` (image) comes from `answer-item-present.json` in the next table. Each sidecar stream also carries the file's path as `file`. No recording here carries a closed-caption track (`eia_608`), `xsub`, `ttml` or a plain `.txt` sidecar, so no constant names them and `Kind` reads them as `SubtitleUnknown`.
 
 ## Whole answers, in `answers/`
 

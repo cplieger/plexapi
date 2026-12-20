@@ -1724,11 +1724,11 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 		}
 		rendersNone(t, err)
 	}
-	t.Run("through WithHTTPClient", func(t *testing.T) {
-		for _, name := range []string{host, other} {
+	for sub, name := range map[string]string{"the base URL's host": host, "another name": other} {
+		t.Run("through WithHTTPClient, "+sub, func(t *testing.T) {
 			exact(t, lookup(name), "a name did not resolve: ")
-		}
-	})
+		})
+	}
 	t.Run("a refused connection", func(t *testing.T) {
 		exact(t, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, "")
 	})

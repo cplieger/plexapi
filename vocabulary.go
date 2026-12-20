@@ -1,7 +1,5 @@
 package plexapi
 
-import "strings"
-
 // PlayerState is the state word Plex sends for a session's [Player]. A word
 // outside the four constants decodes as sent; Known tells them apart.
 type PlayerState string
@@ -43,12 +41,13 @@ const (
 	SubtitleCodecDVB     SubtitleCodec = "dvb_subtitle"
 )
 
-// SubtitleKind is what a subtitle codec carries: plain text, styled text or
-// images.
+// SubtitleKind is what a subtitle codec carries: text, the ASS and SSA family
+// of styled text, or images.
 type SubtitleKind int
 
-// The subtitle kinds. SubtitleUnknown is the kind of a word no codec constant
-// names.
+// The subtitle kinds. SubtitleText is a text format other than ASS and SSA,
+// which can still carry some formatting. SubtitleUnknown is the kind of a
+// word no codec constant names.
 const (
 	SubtitleUnknown SubtitleKind = iota
 	SubtitleText
@@ -75,17 +74,16 @@ var subtitleKinds = map[SubtitleCodec]SubtitleKind{
 func (c SubtitleCodec) Kind() SubtitleKind { return subtitleKinds[c] }
 
 // SubtitleCodec returns the codec word of a subtitle stream with its ASCII
-// letters lowercased, and "" for any other stream.
+// letters lowercased and every other byte kept, and "" for any other stream.
 func (s *Stream) SubtitleCodec() SubtitleCodec {
 	if !s.IsSubtitle() {
 		return ""
 	}
-	return SubtitleCodec(strings.Map(asciiLower, s.Codec))
-}
-
-func asciiLower(r rune) rune {
-	if 'A' <= r && r <= 'Z' {
-		return r + ('a' - 'A')
+	b := []byte(s.Codec)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
 	}
-	return r
+	return SubtitleCodec(b)
 }
