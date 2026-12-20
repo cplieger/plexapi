@@ -70,12 +70,17 @@ func TestSubtitleCodecsMatchRecordedAnswers(t *testing.T) {
 		word string
 		kind SubtitleKind
 	}{
-		{SubtitleCodecSRT, "srt", SubtitleText}, {SubtitleCodecSMI, "smi", SubtitleText},
-		{SubtitleCodecVTT, "vtt", SubtitleText}, {SubtitleCodecWebVTT, "webvtt", SubtitleText},
+		{SubtitleCodecSRT, "srt", SubtitleText},
+		{SubtitleCodecSMI, "smi", SubtitleText},
+		{SubtitleCodecVTT, "vtt", SubtitleText},
+		{SubtitleCodecWebVTT, "webvtt", SubtitleText},
 		{SubtitleCodecMovText, "mov_text", SubtitleText},
-		{SubtitleCodecASS, "ass", SubtitleStyled}, {SubtitleCodecSSA, "ssa", SubtitleStyled},
-		{SubtitleCodecPGS, "pgs", SubtitleImage}, {SubtitleCodecVobSub, "vobsub", SubtitleImage},
-		{SubtitleCodecIDX, "idx", SubtitleImage}, {SubtitleCodecDVB, "dvb_subtitle", SubtitleImage},
+		{SubtitleCodecASS, "ass", SubtitleStyled},
+		{SubtitleCodecSSA, "ssa", SubtitleStyled},
+		{SubtitleCodecPGS, "pgs", SubtitleImage},
+		{SubtitleCodecVobSub, "vobsub", SubtitleImage},
+		{SubtitleCodecIDX, "idx", SubtitleImage},
+		{SubtitleCodecDVB, "dvb_subtitle", SubtitleImage},
 	}
 	if len(subtitleKinds) != len(constants) {
 		t.Errorf("the kind table holds %d words, want the %d constants", len(subtitleKinds), len(constants))
