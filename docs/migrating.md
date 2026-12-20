@@ -5,6 +5,20 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A transport failure renders its class alone, and a lookup through WithHTTPClient names no host
+
+- plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.21. A failed round trip
+  renders the class its error type names, or `transport failure`, and no text the standard
+  library wrote: a malformed status code, version or `Content-Length` reads `transport failure`
+  where it read `malformed HTTP response`. A check that matched that text reads
+  `httpclient.CauseOf` instead.
+- `errors.As` on a returned transport error reaches copies of a `*net.OpError`, a `*net.DNSError`
+  or an `*os.SyscallError` that hold no address or name, and no other error the standard library
+  wrote. Read the server's host from `Client.BaseURL`.
+- A failed lookup through a client you pass with `WithHTTPClient` reads `a name did not resolve`,
+  whichever name failed, since that client can look up names other than the host you handed `New`.
+  The client `New` builds still reads `<host> did not resolve` for that host.
+
 ## v4.0.0-dev.17 to v4.0.0-dev.18
 
 - `WithOnRetry` is gone. Pass an `httpclient.Observer` with `WithObserver`, which the built-in
@@ -72,10 +86,10 @@ The library moved to the v2 module of the HTTP client it uses, `github.com/cplie
 
 A transport error no longer renders the standard library's text beneath it, which a server, a proxy or a certificate could fill with a credential. Code that matched that text should match the class instead.
 
-- A malformed status code, version or `Content-Length` reads `malformed HTTP response`, and a malformed header line or trailer key reads `malformed response header`.
+- A malformed status code, version or `Content-Length` reads `transport failure` (it read `malformed HTTP response` before httpclient/v2 v2.0.0-dev.20), and a malformed header line or trailer key reads `malformed response header`.
 - A certificate that fails verification names the rule it broke rather than the hosts it was issued for.
-- A lookup of the host you handed `New` that fails reads `<host> did not resolve`, and a proxy's own name that fails reads `the proxy name did not resolve`. No text the resolver wrote reaches the message.
-- `errors.As` still reaches the error underneath.
+- A lookup of the host you handed `New` that fails through the client `New` builds reads `<host> did not resolve`, and a proxy's own name that fails reads `the proxy name did not resolve`. No text the resolver wrote reaches the message.
+- `errors.As` reaches copies of the network errors underneath, a `*net.OpError`, a `*net.DNSError` or an `*os.SyscallError`, with no address or name (from httpclient/v2 v2.0.0-dev.20; it reached the originals before).
 
 ## v3.1.0-dev.4 to v3.1.0-dev.5
 

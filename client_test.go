@@ -497,6 +497,15 @@ func TestWithTimeoutDefaultOnlyWithoutCallerDeadline(t *testing.T) {
 	}
 }
 
+func TestIsConfigErrorFollowsTheSharedStatusRule(t *testing.T) {
+	for code := range statusCodes() {
+		want := code >= 400 && code < 500 && !httpclient.IsRetryableStatus(code)
+		if got := IsConfigError(fmt.Errorf("wrapped: %w", &StatusError{Code: code})); got != want {
+			t.Errorf("HTTP %d: IsConfigError = %v, want %v", code, got, want)
+		}
+	}
+}
+
 func TestIsConfigError(t *testing.T) {
 	tests := []struct {
 		name string

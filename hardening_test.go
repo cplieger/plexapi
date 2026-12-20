@@ -1737,31 +1737,32 @@ func TestDNSLookupFailureNamesTheHost(t *testing.T) {
 			}
 		})
 	}
-	// A dialer passed through WithHTTPClient can look up a name other than
-	// the configured host, so the host is named only when the lookup was of it.
-	dialChain := func(name string) error {
-		return &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
-			Op:  "dial",
-			Net: "tcp",
-			Err: &net.DNSError{Err: "no such host", Name: name, IsNotFound: true},
-		}}
-	}
-	t.Run("another name", func(t *testing.T) {
-		const other = "sidecar-relay.invalid"
-		otherErr := c.transportError(dialChain(other))
-		for _, name := range []string{host, other} {
-			if strings.Contains(otherErr.Error(), name) {
-				t.Errorf("err = %q names %q for a lookup of another name", otherErr, name)
-			}
-		}
-		if !strings.Contains(otherErr.Error(), "a name did not resolve") {
-			t.Errorf("err = %q does not say a name did not resolve", otherErr)
+	// The name a lookup error carries is never read: the client New built
+	// names its configured host, and a WithHTTPClient transport, which can
+	// look up any name, names none.
+	const other = "sidecar-relay.invalid"
+	dialChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
+		Op:  "dial",
+		Net: "tcp",
+		Err: &net.DNSError{Err: "no such host", Name: other, IsNotFound: true},
+	}}
+	t.Run("the name in the error", func(t *testing.T) {
+		got := c.transportError(dialChain).Error()
+		if strings.Contains(got, other) || !strings.Contains(got, host+" did not resolve") {
+			t.Errorf("err = %q, want the configured host and not the name in the error", got)
 		}
 	})
-	t.Run("the host in another case", func(t *testing.T) {
-		foldErr := c.transportError(dialChain(strings.ToLower(host)))
-		if !strings.Contains(foldErr.Error(), host+" did not resolve") {
-			t.Errorf("err = %q does not name the configured host for a lookup of it", foldErr)
+	t.Run("through WithHTTPClient", func(t *testing.T) {
+		own, err := New("http://"+host, masked.NewSecret("tok"), WithHTTPClient(&http.Client{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, lookupErr := own.Identity(t.Context())
+		for name, got := range map[string]error{"a real lookup": lookupErr, "a chain naming another name": own.transportError(dialChain)} {
+			if got == nil || strings.Contains(got.Error(), host) || strings.Contains(got.Error(), other) ||
+				!strings.Contains(got.Error(), "a name did not resolve") {
+				t.Errorf("%s: err = %v, want a name did not resolve, with no name", name, got)
+			}
 		}
 	})
 }

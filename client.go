@@ -540,12 +540,11 @@ func errEmptyPath(method string) error {
 
 // transportError renders what a failed round trip tells an operator.
 // httpclient classifies a name that did not resolve as the same opaque class
-// as a refused connection or a TLS fault, so this says a lookup failed. It
-// names the host from baseURL, the value the caller handed New, only when the
-// DNSError's Name is that host (case-folded, RFC 4343): a WithHTTPClient
-// dialer can look up another name. The Name is compared, never rendered. A
-// proxy's own failed lookup, WithProxy's or a WithHTTPClient transport's,
-// says the proxy name did not resolve.
+// as a refused connection or a TLS fault, so this says a lookup failed. The
+// transport New builds dials only baseURL's host or WithProxy's proxy and
+// follows no redirect, so its failed lookup that is not the proxy's is of
+// that host, the value the caller handed New. A WithHTTPClient transport can
+// look up any name, and the reduced error it returns names none.
 func (c *Client) transportError(err error) error {
 	reduced := httpclient.LogSafeError(err)
 	if httpclient.CauseOf(err) != httpclient.CauseDNS {
@@ -554,9 +553,8 @@ func (c *Client) transportError(err error) error {
 	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
 		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
 	}
-	host := c.baseURL.Hostname()
-	if dns, ok := errors.AsType[*net.DNSError](err); ok && strings.EqualFold(dns.Name, host) {
-		return fmt.Errorf("%s did not resolve: %w", host, reduced)
+	if c.baseTransport != nil {
+		return fmt.Errorf("%s did not resolve: %w", c.baseURL.Hostname(), reduced)
 	}
 	return fmt.Errorf("a name did not resolve: %w", reduced)
 }
