@@ -498,27 +498,23 @@ func TestWithTimeoutDefaultOnlyWithoutCallerDeadline(t *testing.T) {
 }
 
 func TestIsConfigError(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{name: "401 fatal", err: &StatusError{Code: 401}, want: true},
-		{name: "403 fatal", err: &StatusError{Code: 403}, want: true},
-		{name: "404 fatal", err: &StatusError{Code: 404}, want: true},
-		{name: "408 transient", err: &StatusError{Code: 408}, want: false},
-		{name: "429 rate limited", err: &StatusError{Code: 429}, want: false},
-		{name: "500 transient", err: &StatusError{Code: 500}, want: false},
-		{name: "503 transient", err: &StatusError{Code: 503}, want: false},
-		{name: "transport transient", err: errors.New("dial tcp: refused"), want: false},
-		{name: "nil", err: nil, want: false},
-		{name: "wrapped fatal", err: errors.Join(errors.New("ctx"), &StatusError{Code: 400}), want: true},
+	for code := 400; code <= 499; code++ {
+		want := !httpclient.IsRetryableStatus(code)
+		if got := IsConfigError(fmt.Errorf("wrapped: %w", &StatusError{Code: code})); got != want {
+			t.Errorf("HTTP %d: IsConfigError = %v, want %v", code, got, want)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := IsConfigError(tt.err); got != tt.want {
-				t.Errorf("IsConfigError = %v, want %v", got, tt.want)
-			}
-		})
+	for _, code := range []int{-1, 0, 100, 200, 399, 500, 501, 503, 505, 511, 599, 999} {
+		if IsConfigError(&StatusError{Code: code}) {
+			t.Errorf("HTTP %d: IsConfigError = true outside 4xx", code)
+		}
+	}
+	for name, err := range map[string]error{"nil": nil, "a transport failure": errors.New("dial tcp: refused")} {
+		if IsConfigError(err) {
+			t.Errorf("%s: IsConfigError = true", name)
+		}
+	}
+	if !IsConfigError(errors.Join(errors.New("ctx"), &StatusError{Code: 400})) {
+		t.Error("IsConfigError = false for a joined 400")
 	}
 }

@@ -184,16 +184,14 @@ func WithMaxListRows(n int64) Option {
 	}
 }
 
-// New parses and validates baseURL (http/https scheme, non-empty host) and
-// returns a Client. Unless WithHTTPClient overrides it, the transport is: OS
-// trust store or the pinned CA from WithCACertPEM, direct dials unless
-// WithProxy passes a proxy, a per-attempt response-header timeout, an
-// httpclient retry round-tripper (retryable statuses and transient transport
-// errors, honoring Retry-After), and a refuse-all redirect policy. A path on
-// baseURL, such as a reverse proxy's sub-path, prefixes every request, and a
-// trailing slash on it changes nothing. It warns via slog when baseURL is
-// plain http to a non-local host. token is the X-Plex-Token credential,
-// revealed only into that request header.
+// New validates baseURL (an http or https URL with a host) and returns a
+// Client. Unless WithHTTPClient replaces it, the transport trusts the OS store
+// or WithCACertPEM's CA, dials direct unless WithProxy names a proxy, bounds
+// each attempt's response headers, retries as httpclient's retry round tripper
+// does and refuses every redirect. A path on baseURL, such as a reverse
+// proxy's sub-path, prefixes every request; a trailing slash changes nothing.
+// It warns when baseURL is plain http to a non-local host. token is revealed
+// only into the X-Plex-Token header.
 func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -538,25 +536,16 @@ func errEmptyPath(method string) error {
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
-// transportError renders what a failed round trip tells an operator.
-// httpclient classifies a name that did not resolve as the same opaque class
-// as a refused connection or a TLS fault, so this says a lookup failed. It
-// names the host from baseURL, the value the caller handed New, only when the
-// DNSError's Name is that host (case-folded, RFC 4343): a WithHTTPClient
-// dialer can look up another name. The Name is compared, never rendered. A
-// proxy's own failed lookup, WithProxy's or a WithHTTPClient transport's,
-// says the proxy name did not resolve.
-func (c *Client) transportError(err error) error {
+// transportError renders what a failed round trip tells an operator: a failed
+// lookup says so, and a proxy's own failed lookup says that, by class alone.
+// The caller holds the host it configured and adds it where it logs.
+func transportError(err error) error {
 	reduced := httpclient.LogSafeError(err)
-	if httpclient.CauseOf(err) != httpclient.CauseDNS {
-		return reduced
-	}
-	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
+	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce != nil && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
 		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
 	}
-	host := c.baseURL.Hostname()
-	if dns, ok := errors.AsType[*net.DNSError](err); ok && strings.EqualFold(dns.Name, host) {
-		return fmt.Errorf("%s did not resolve: %w", host, reduced)
+	if httpclient.CauseOf(err) != httpclient.CauseDNS {
+		return reduced
 	}
 	return fmt.Errorf("a name did not resolve: %w", reduced)
 }
@@ -591,7 +580,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("plex %s %s: %w", method, route, c.transportError(err))
+		return fmt.Errorf("plex %s %s: %w", method, route, transportError(err))
 	}
 	defer resp.Body.Close()
 

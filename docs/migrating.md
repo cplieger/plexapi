@@ -5,6 +5,13 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A transport failure renders its class alone, and a failed lookup names no host
+
+- plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.21. A failed round trip renders the class its error type names, its reduced causes, or `transport failure`, and no text the standard library wrote.
+- Over HTTP/1, a status line or `Content-Length` value that Go's own parser refuses reads `transport failure`. The label `malformed HTTP response` is gone, so an alert or a test that matched it matches `transport failure`.
+- `errors.As` on a returned transport error no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` that hold no address or name. Some other errors, such as an `x509.HostnameError`, keep their value.
+- A request whose lookup fails reads `a name did not resolve` and no longer names the host, since httpclient/v2 v2.0.0-dev.20 reduces the error to one that holds no name. When httpclient reports the proxy's own lookup as `proxy_lookup_failed`, it reads `the proxy name did not resolve`. Log your configured host yourself, read from `Client.BaseURL`.
+
 ## v4.0.0-dev.17 to v4.0.0-dev.18
 
 - `WithOnRetry` is gone. Pass an `httpclient.Observer` with `WithObserver`, which the built-in
@@ -72,10 +79,10 @@ The library moved to the v2 module of the HTTP client it uses, `github.com/cplie
 
 A transport error no longer renders the standard library's text beneath it, which a server, a proxy or a certificate could fill with a credential. Code that matched that text should match the class instead.
 
-- A malformed status code, version or `Content-Length` reads `malformed HTTP response`, and a malformed header line or trailer key reads `malformed response header`.
+- Over HTTP/1, a status line or `Content-Length` value that Go's own parser refuses reads `transport failure`, and a header line or trailer key that `net/textproto` refuses (a `textproto.ProtocolError`) reads `malformed response header`. Before httpclient/v2 v2.0.0-dev.20 the first read `malformed HTTP response`.
 - A certificate that fails verification names the rule it broke rather than the hosts it was issued for.
-- A lookup of the host you handed `New` that fails reads `<host> did not resolve`, and a proxy's own name that fails reads `the proxy name did not resolve`. No text the resolver wrote reaches the message.
-- `errors.As` still reaches the error underneath.
+- A failed lookup reads `a name did not resolve`, and a proxy's own name that fails reads `the proxy name did not resolve`. No text the resolver wrote reaches the message. Before httpclient/v2 v2.0.0-dev.20, a failed lookup of the host you handed `New` read `<host> did not resolve`.
+- `errors.As` no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` with no address or name, and some other errors, such as an `x509.HostnameError`, keep their value. Before httpclient/v2 v2.0.0-dev.20 it reached the originals.
 
 ## v3.1.0-dev.4 to v3.1.0-dev.5
 

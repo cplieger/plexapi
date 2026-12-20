@@ -93,34 +93,25 @@ func TestKeyedEndpointsRejectInvalidKeys(t *testing.T) {
 	}
 }
 
-// transientByStatusRule is the status rule as the defining RFCs (9110, 6585,
-// 2295, 5842, 2774) define the codes: 408 asks for a later retry, and a 5xx
-// may succeed on one except those that repeat (501 Not Implemented, 505 HTTP
-// Version Not Supported, 506 Variant Also Negotiates, 508 Loop Detected, 510
-// Not Extended, 511 Network Authentication Required). 429 asks for one too,
-// but only httpclient's rate-limit option retries it, so it is not transient.
-func transientByStatusRule(code int) bool {
-	switch code {
-	case 408:
-		return true
-	case 429, 501, 505, 506, 508, 510, 511:
-		return false
+// statusCodes are the codes the oracle tests read: 0 to 999 and one past each end.
+func statusCodes() []int {
+	codes := []int{-1, 1000}
+	for code := range 1000 {
+		codes = append(codes, code)
 	}
-	return code >= 500 && code <= 599
+	return codes
 }
 
 func TestStatusErrorTransient(t *testing.T) {
-	for code := 100; code <= 699; code++ {
-		want := transientByStatusRule(code)
-		t.Run(fmt.Sprint(code), func(t *testing.T) {
-			e := &StatusError{Method: http.MethodGet, Path: "/x", Code: code}
-			if got := e.IsTransient(); got != want {
-				t.Errorf("IsTransient() = %v, want %v", got, want)
-			}
-			if got := httpclient.IsTransient(fmt.Errorf("wrapped: %w", e)); got != want {
-				t.Errorf("httpclient.IsTransient(StatusError %d) = %v, want %v", code, got, want)
-			}
-		})
+	for _, code := range statusCodes() {
+		want := httpclient.NewStatusError(code, 0).IsTransient()
+		e := &StatusError{Method: http.MethodGet, Path: "/x", Code: code}
+		if got := e.IsTransient(); got != want {
+			t.Errorf("HTTP %d: IsTransient() = %v, want %v", code, got, want)
+		}
+		if got := httpclient.IsTransient(fmt.Errorf("wrapped: %w", e)); got != want {
+			t.Errorf("HTTP %d: httpclient.IsTransient = %v, want %v", code, got, want)
+		}
 	}
 }
 
@@ -129,7 +120,7 @@ func TestStatusErrorIsMatchesHTTPClient(t *testing.T) {
 		httpclient.ErrUnauthorized, httpclient.ErrForbidden, httpclient.ErrRateLimited, httpclient.ErrServerError,
 		ErrRouteNotServed, fs.ErrNotExist, context.DeadlineExceeded,
 	}
-	for code := 100; code <= 699; code++ {
+	for _, code := range statusCodes() {
 		se := &StatusError{Method: http.MethodGet, Path: "/library/sections", Code: code}
 		for _, target := range sentinels {
 			want := errors.Is(httpclient.NewStatusError(code, 0), target)

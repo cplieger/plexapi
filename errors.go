@@ -230,24 +230,21 @@ func (e *StatusError) Error() string {
 
 var _ httpclient.Transient = (*StatusError)(nil)
 
-// Is reports what [httpclient.StatusError.Is] reports for Code, so errors.Is
-// matches [httpclient.ErrUnauthorized] for 401, [httpclient.ErrForbidden] for
-// 403, [httpclient.ErrRateLimited] for 429 and [httpclient.ErrServerError] for
-// 500 and above.
+// Is matches target for Code as [httpclient.StatusError.Is] does.
 func (e *StatusError) Is(target error) bool {
 	se := httpclient.StatusError{Code: e.Code}
 	return se.Is(target)
 }
 
-// IsTransient reports whether [httpclient.Do] retries e by default:
-// [httpclient.IsRetryableStatus] less 429, which only a rate-limit option
-// retries.
+// IsTransient reports [httpclient.StatusError.IsTransient] for Code.
 func (e *StatusError) IsTransient() bool {
-	return e.Code != http.StatusTooManyRequests && httpclient.IsRetryableStatus(e.Code)
+	se := httpclient.StatusError{Code: e.Code}
+	return se.IsTransient()
 }
 
-// IsConfigError reports whether err is a 4xx StatusError other than 408 and
-// 429, a configuration or authorization problem that will not fix itself.
+// IsConfigError reports whether err is a 4xx StatusError that
+// [httpclient.IsRetryableStatus] does not retry, a configuration or
+// authorization problem that will not fix itself.
 func IsConfigError(err error) bool {
 	se, ok := errors.AsType[*StatusError](err)
 	if !ok {
