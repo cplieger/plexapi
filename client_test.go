@@ -504,7 +504,7 @@ func TestIsConfigError(t *testing.T) {
 			t.Errorf("HTTP %d: IsConfigError = %v, want %v", code, got, want)
 		}
 	}
-	for _, code := range []int{-1, 0, 100, 200, 399, 500, 503, 599, 999} {
+	for _, code := range []int{-1, 0, 100, 200, 399, 500, 501, 503, 505, 511, 599, 999} {
 		if IsConfigError(&StatusError{Code: code}) {
 			t.Errorf("HTTP %d: IsConfigError = true outside 4xx", code)
 		}

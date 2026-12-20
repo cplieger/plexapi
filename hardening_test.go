@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -1673,6 +1674,9 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), class) {
 			t.Fatalf("err = %v, want %q", err, class)
 		}
+		if strings.Count(err.Error(), "did not resolve") != 1 {
+			t.Errorf("err = %q, want one lookup class", err)
+		}
 		for _, text := range []string{host, other, "proxy.example.invalid", "lookup ", "no such host", "server misbehaving"} {
 			if strings.Contains(err.Error(), text) {
 				t.Errorf("err = %q renders %q", err, text)
@@ -1699,16 +1703,26 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 		err := identity(t, WithProxy(func(*http.Request) (*url.URL, error) { return nil, lookup(other) }))
 		want(t, err, "a name did not resolve")
 	})
+	through := func(t *testing.T, fail error) error {
+		t.Helper()
+		c, err := New("http://"+host, masked.NewSecret("tok"), WithHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, fail }),
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Identity(t.Context())
+		return err
+	}
 	t.Run("through WithHTTPClient", func(t *testing.T) {
 		for _, name := range []string{host, other} {
-			c, err := New("http://"+host, masked.NewSecret("tok"), WithHTTPClient(&http.Client{
-				Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, lookup(name) }),
-			}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = c.Identity(t.Context())
-			want(t, err, "a name did not resolve")
+			want(t, through(t, lookup(name)), "plex GET /: a name did not resolve: ")
+		}
+	})
+	t.Run("a refused connection", func(t *testing.T) {
+		err := through(t, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)})
+		if err == nil || strings.Contains(err.Error(), "did not resolve") {
+			t.Errorf("err = %v, want no lookup class for a refused connection", err)
 		}
 	})
 	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: &net.OpError{
@@ -1729,7 +1743,7 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 	}
 	for name, chain := range map[string]error{"a proxy chain as built": proxyChain, "a proxy chain as httpclient hands it back": boxed} {
 		t.Run(name, func(t *testing.T) {
-			want(t, transportError(chain), "the proxy name did not resolve")
+			want(t, through(t, chain), "plex GET /: the proxy name did not resolve: ")
 		})
 	}
 }

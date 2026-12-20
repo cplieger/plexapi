@@ -541,11 +541,11 @@ func errEmptyPath(method string) error {
 // The caller holds the host it configured and adds it where it logs.
 func transportError(err error) error {
 	reduced := httpclient.LogSafeError(err)
+	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce != nil && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
+		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
+	}
 	if httpclient.CauseOf(err) != httpclient.CauseDNS {
 		return reduced
-	}
-	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
-		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
 	}
 	return fmt.Errorf("a name did not resolve: %w", reduced)
 }
