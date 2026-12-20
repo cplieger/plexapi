@@ -485,9 +485,11 @@ func TestListingRules(t *testing.T) {
 		{"GET /library/sections/1/all?type=1&sort=updatedAt%3Aasc", []string{"12", "13", "11"}},
 		{"GET /library/sections/1/all?type=1&file=%2Fm%2FBETA", []string{"12"}},
 	} {
-		if got := keys(t, do(t, s, tc.line, true)); !slices.Equal(got, tc.want) {
-			t.Errorf("%s = %v, want %v", tc.line, got, tc.want)
-		}
+		t.Run(strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
+			if got := keys(t, do(t, s, tc.line, true)); !slices.Equal(got, tc.want) {
+				t.Errorf("%s = %v, want %v", tc.line, got, tc.want)
+			}
+		})
 	}
 	if got := do(t, s, "GET /library/sections/2/all?file=x", true); got.status != http.StatusInternalServerError {
 		t.Errorf("a show section's file search with no type = %d, want 500", got.status)
@@ -516,10 +518,12 @@ func TestWindow(t *testing.T) {
 		{"GET /library/sections/1/all?X-Plex-Container-Size=2", nil, "2 3 0", []string{"11", "12"}},
 		{"GET /library/sections/1/all?X-Plex-Container-Start=9&X-Plex-Container-Size=2", nil, "0 3 9", nil},
 	} {
-		got := do(t, s, tc.line, true, tc.header...)
-		if e := envelope(got); e != tc.want || !slices.Equal(keys(t, got), tc.keys) {
-			t.Errorf("%s %v = envelope %s rows %v, want %s rows %v", tc.line, tc.header, e, keys(t, got), tc.want, tc.keys)
-		}
+		t.Run(strings.ReplaceAll(tc.line, "/", "_")+strings.Join(tc.header, "_"), func(t *testing.T) {
+			got := do(t, s, tc.line, true, tc.header...)
+			if e := envelope(got); e != tc.want || !slices.Equal(keys(t, got), tc.keys) {
+				t.Errorf("%s %v = envelope %s rows %v, want %s rows %v", tc.line, tc.header, e, keys(t, got), tc.want, tc.keys)
+			}
+		})
 	}
 	s.SetPageCap(math.MaxInt)
 	if got := do(t, s, "GET /library/sections/1/all?X-Plex-Container-Start=1", true); envelope(got) != "2 3 1" {
