@@ -17,7 +17,7 @@ func (s *Server) encode(v any) Answer {
 	}
 	return Answer{
 		Body:   string(b),
-		Header: http.Header{"Content-Type": {"application/json"}, protocolHeader: {"1.0"}},
+		Header: http.Header{"Content-Type": {"application/json"}, protocolHeader: {protocolVersion}},
 	}
 }
 
@@ -68,7 +68,7 @@ func prune(v any) bool {
 
 var (
 	sessionOnly = []string{"User", "Player", "TranscodeSession", "Session", "sessionKey"}
-	historyOnly = []string{"viewedAt", "accountID"}
+	historyOnly = []string{viewedAt, "accountID"}
 	// Plex sends these Stream flags only when true.
 	trueOnly = []string{"selected", "default", "forced", "hearingImpaired", "visualImpaired"}
 )
@@ -76,7 +76,7 @@ var (
 // catalogRow is an item as a listing (byKey false) or the item by key
 // writes it: no session or history field. A listing row has no streams,
 // and its section's id and title sit on Plex's container, not the row.
-func catalogRow(it plexapi.Item, byKey, guids bool) map[string]any {
+func catalogRow(it *plexapi.Item, byKey, guids bool) map[string]any {
 	m := tree(it)
 	for _, k := range slices.Concat(sessionOnly, historyOnly) {
 		delete(m, k)
@@ -101,7 +101,7 @@ func catalogRow(it plexapi.Item, byKey, guids bool) map[string]any {
 
 // sessionRow is an item as the sessions route writes it: the Media, Part
 // and Stream ids and User.id are quoted, as Plex quotes them there.
-func sessionRow(it plexapi.Item) map[string]any {
+func sessionRow(it *plexapi.Item) map[string]any {
 	m := tree(it)
 	for _, k := range historyOnly {
 		delete(m, k)
@@ -114,8 +114,8 @@ func sessionRow(it plexapi.Item) map[string]any {
 	if u, ok := m["User"].(map[string]any); ok {
 		quote(u)
 	}
-	if ts := it.TranscodeSession; ts != nil {
-		t := m["TranscodeSession"].(map[string]any)
+	if t, ok := m["TranscodeSession"].(map[string]any); ok {
+		ts := it.TranscodeSession
 		flag(t, "transcodeHwRequested", ts.TranscodeHwRequested)
 		flag(t, "transcodeHwFullPipeline", ts.TranscodeHwFullPipeline)
 	}
@@ -125,7 +125,7 @@ func sessionRow(it plexapi.Item) map[string]any {
 }
 
 func historyRow(h plexapi.HistoryEntry) map[string]any {
-	m := map[string]any{"viewedAt": h.ViewedAt, "accountID": h.AccountID}
+	m := map[string]any{viewedAt: h.ViewedAt, "accountID": h.AccountID}
 	if h.RatingKey != "" {
 		m["ratingKey"] = h.RatingKey
 	}
@@ -139,7 +139,7 @@ func historyRow(h plexapi.HistoryEntry) map[string]any {
 // (addedAt and updatedAt at or below 0) and the Stream flags Plex sends
 // only when true.
 func itemRules(m map[string]any) {
-	for _, k := range []string{"addedAt", "updatedAt"} {
+	for _, k := range []string{addedAt, updatedAt} {
 		if n, ok := m[k].(json.Number); ok {
 			if v, err := n.Int64(); err == nil && v <= 0 {
 				delete(m, k)

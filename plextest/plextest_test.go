@@ -318,11 +318,14 @@ func TestCleanupEndsHeldAndLaterRequests(t *testing.T) {
 		t.Errorf("held request at cleanup = %v (deadline %v), want an error before the deadline", err, ctx.Err())
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://plex.test/", nil)
-	if _, err := tr.RoundTrip(req); err == nil || !strings.Contains(err.Error(), "plextest: server closed") {
-		t.Errorf("a retained transport after cleanup = %v, want the closed error", err)
-	}
-	if _, err := late.Transport().RoundTrip(req.Clone(ctx)); err == nil || !strings.Contains(err.Error(), "plextest: server closed") {
-		t.Errorf("a first Transport() after cleanup = %v, want the closed error", err)
+	for name, rt := range map[string]http.RoundTripper{"a retained transport": tr, "a first Transport()": late.Transport()} {
+		resp, err := rt.RoundTrip(req.Clone(ctx))
+		if err == nil {
+			resp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "plextest: server closed") {
+			t.Errorf("%s after cleanup = %v, want the closed error", name, err)
+		}
 	}
 	if got := late.URL(); got != "" {
 		t.Errorf("URL() after cleanup with none opened = %q, want empty", got)
@@ -472,7 +475,8 @@ func TestHistory(t *testing.T) {
 	s.SetHistory(
 		plexapi.HistoryEntry{ViewedAt: 20, AccountID: 1<<40 + 1, RatingKey: "5"},
 		plexapi.HistoryEntry{ViewedAt: 10, AccountID: 2, HistoryKey: "/status/sessions/history/9"},
-		plexapi.HistoryEntry{ViewedAt: 20, AccountID: 3})
+		plexapi.HistoryEntry{ViewedAt: 20, AccountID: 3},
+	)
 	got := do(t, s, "GET /status/sessions/history/all?sort=viewedAt:asc&viewedAt>=15&X-Plex-Container-Start=0&X-Plex-Container-Size=10", true)
 	want := `{"MediaContainer":{"Metadata":[{"accountID":1099511627777,"ratingKey":"5","viewedAt":20},{"accountID":3,"viewedAt":20}],"offset":0,"size":2,"totalSize":2}}`
 	if got.body != want {
@@ -511,14 +515,17 @@ func TestProjections(t *testing.T) {
 	if err := on.UnmarshalJSON([]byte("true")); err != nil {
 		t.Fatal(err)
 	}
+	part := plexapi.Part{
+		ID: 2, Size: &size, Decision: "transcode", File: "/f.mkv",
+		Stream: []plexapi.Stream{{ID: 3, StreamType: plexapi.StreamTypeAudio, Selected: true}},
+	}
 	it := plexapi.Item{
 		RatingKey: "5", Type: "movie", SessionKey: "8", AddedAt: 1, AccountID: 4, ViewedAt: 3,
 		User:             &plexapi.SessionUser{ID: 7, Title: "u"},
 		Player:           &plexapi.Player{State: "playing"},
 		Session:          &plexapi.SessionBandwidth{Location: "lan"},
 		TranscodeSession: &plexapi.TranscodeSession{VideoDecision: "transcode", TranscodeHwRequested: on},
-		Media: []plexapi.Media{{ID: 1, Part: []plexapi.Part{{ID: 2, Size: &size, Decision: "transcode", File: "/f.mkv",
-			Stream: []plexapi.Stream{{ID: 3, StreamType: plexapi.StreamTypeAudio, Selected: true}}}}}},
+		Media:            []plexapi.Media{{ID: 1, Part: []plexapi.Part{part}}},
 	}
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
@@ -576,7 +583,7 @@ func TestIdentityAndSections(t *testing.T) {
 	if got := do(t, s, "GET /", true).body; got != `{"MediaContainer":{"machineIdentifier":"plextest","myPlexSubscription":false,"transcoderActiveVideoSessions":0}}` {
 		t.Errorf("default identity = %s", got)
 	}
-	s.SetIdentity(plexapi.ServerIdentity{FriendlyName: "f", MachineIdentifier: "m", Version: "1.43"})
+	s.SetIdentity(&plexapi.ServerIdentity{FriendlyName: "f", MachineIdentifier: "m", Version: "1.43"})
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie", Title: "Movies", Locations: []plexapi.Location{{Path: "/m", ID: 3}}})
 	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
 	if err != nil {

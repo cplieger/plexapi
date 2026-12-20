@@ -6,11 +6,11 @@ import (
 	"github.com/cplieger/plexapi/v4"
 )
 
-// SetIdentity sets the answer to GET /. Before it, the identity is
-// plexapi.ServerIdentity{MachineIdentifier: "plextest"}.
-func (s *Server) SetIdentity(id plexapi.ServerIdentity) {
+// SetIdentity sets the answer to GET / to a copy of *id. Before it, the
+// identity is plexapi.ServerIdentity{MachineIdentifier: "plextest"}.
+func (s *Server) SetIdentity(id *plexapi.ServerIdentity) {
 	s.mu.Lock()
-	s.identity = id
+	s.identity = *id
 	s.mu.Unlock()
 }
 
@@ -70,7 +70,8 @@ func (s *Server) SetPageCap(n int) {
 func (s *Server) cloneItems(items []plexapi.Item) []plexapi.Item {
 	s.tb.Helper()
 	out := make([]plexapi.Item, len(items))
-	for i, it := range items {
+	for i := range items {
+		it := items[i]
 		it.LastViewedAt = clonePtr(it.LastViewedAt)
 		it.ViewCount = clonePtr(it.ViewCount)
 		it.User = clonePtr(it.User)

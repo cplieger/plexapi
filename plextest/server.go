@@ -19,8 +19,8 @@ import (
 const Token = "plextest-token"
 
 const (
-	protocolHeader = "X-Plex-Protocol"
-	tokenHeader    = "X-Plex-Token"
+	protocolHeader  = "X-Plex-Protocol"
+	protocolVersion = "1.0"
 )
 
 var errClosed = errors.New("plextest: server closed")
@@ -46,21 +46,22 @@ type Server struct {
 	tb  testing.TB
 	mem *httptest.Server
 
-	mu       sync.Mutex
-	shut     bool
+	// done is set once by New and closed at cleanup; mu guards the rest.
 	done     chan struct{}
 	tr       *http.Transport
 	sock     *httptest.Server
-	log      []string
-	identity plexapi.ServerIdentity
-	sections []plexapi.Section
 	items    map[string][]plexapi.Item
-	sessions []plexapi.Item
-	history  []plexapi.HistoryEntry
-	pageCap  int
 	answers  map[string]Answer
 	queues   map[string]*queue
 	hangs    map[string]*hang
+	log      []string
+	sections []plexapi.Section
+	sessions []plexapi.Item
+	history  []plexapi.HistoryEntry
+	identity plexapi.ServerIdentity
+	pageCap  int
+	mu       sync.Mutex
+	shut     bool
 }
 
 type queue struct {
@@ -135,7 +136,11 @@ func (s *Server) Transport() http.RoundTripper {
 	if s.shut {
 		return closedTransport{}
 	}
-	tr := s.mem.Client().Transport.(*http.Transport).Clone()
+	base, ok := s.mem.Client().Transport.(*http.Transport)
+	if !ok {
+		panic("plextest: httptest's in-memory client has no *http.Transport")
+	}
+	tr := base.Clone()
 	tr.DialContext = s.gate(tr.DialContext)
 	tr.DialTLSContext = s.gate(tr.DialTLSContext)
 	s.tr = tr
@@ -162,7 +167,7 @@ type closedTransport struct{}
 
 func (closedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Body != nil {
-		r.Body.Close()
+		_ = r.Body.Close()
 	}
 	return nil, errClosed
 }
@@ -258,7 +263,7 @@ func prepare(a Answer) Answer {
 	if a.Unmarked {
 		h.Del(protocolHeader)
 	} else if _, ok := h[protocolHeader]; !ok {
-		h.Set(protocolHeader, "1.0")
+		h.Set(protocolHeader, protocolVersion)
 	}
 	a.Header = h
 	return a
@@ -273,7 +278,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	rt := classify(r.Method, r.URL.Path)
 	s.mu.Lock()
 	s.log = append(s.log, line)
-	if r.Header.Get(tokenHeader) != Token {
+	if r.Header.Get("X-Plex-Token") != Token {
 		a := s.refusal(rt)
 		s.mu.Unlock()
 		write(w, a)
@@ -335,5 +340,6 @@ func write(w http.ResponseWriter, a Answer) {
 		code = http.StatusOK
 	}
 	w.WriteHeader(code)
-	io.WriteString(w, a.Body)
+	// A failed write means the client is gone; nothing is left to tell.
+	_, _ = io.WriteString(w, a.Body)
 }
