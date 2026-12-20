@@ -46,8 +46,8 @@ type sharedServersXML struct {
 // sharedServersLimits bounds the shared_servers document before encoding/xml
 // tokenizes it. The shape is fixed and tiny: one MediaContainer holding a flat
 // list of attribute-only SharedServer elements, so every bound sits far above
-// the real contract while still rejecting the amplification a wire-only byte cap
-// admits.
+// the real contract while still rejecting the amplification a wire-only byte
+// cap admits.
 var sharedServersLimits = xmlx.Limits{
 	MaxTextRunBytes: 8 << 10,
 	MaxTokenBytes:   16 << 10,

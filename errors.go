@@ -186,14 +186,14 @@ func IsUnknownAnswer(err error) bool {
 	return ok
 }
 
-// ErrRouteNotServed is returned when Plex answers 404 for a call the library
-// classified as a route, whose path names no object: this server does not serve
-// it, a Plex Pass-gated statistics endpoint being the one a caller degrades on.
-// A call naming an object and an unclassified one ([RawPath], [RawListPath]) answer
-// *UnknownAnswerError, so no hand-built by-key read reaches a degradation arm;
-// a by-key path handed to [Client.Get] or [Client.GetInto] still does, so read
-// by key through [Client.FetchMetadataByKey]. Nothing is reported gone, the answer names no
-// server, and a bad token is a 401. Wrapped, so errors.Is matches.
+// ErrRouteNotServed is returned when Plex answers 404 for a call classified as
+// a route, whose path names no object: this server does not serve it, as with a
+// Plex Pass-gated statistics endpoint. A call naming an object and an
+// unclassified one ([RawPath], [RawListPath]) answer *UnknownAnswerError, so no
+// hand-built by-key read reaches a degradation arm; a by-key path handed to
+// [Client.Get] or [Client.GetInto] still does, so read by key through
+// [Client.FetchMetadataByKey]. Nothing is reported gone and the answer names no
+// server; a bad token is a 401. errors.Is matches it wrapped.
 var ErrRouteNotServed = errors.New("route not served by this Plex server")
 
 // ErrAmbiguousGUID is returned when one episode GUID matches library items
@@ -278,11 +278,11 @@ func (*ResponseTooLargeError) IsTransient() bool {
 
 // InputError is returned when a call refuses its caller's argument before
 // sending anything: a base URL or CA pin [New] cannot use, a request path that
-// is empty, absolute or resolves to the server root, a malformed rating key,
-// an empty GUID, or a metadata type, bound or page a builder refuses. Its
-// message names the rule the argument broke and renders no address, key, GUID
-// or token: a refused path renders its route with the query stripped, and a
-// refused type, bound or page renders its numbers. It wraps the cause a refusal delegated:
+// is empty, absolute or resolves to the server root, a malformed rating key, an
+// empty GUID, or a metadata type, bound or page a builder refuses. Its message
+// names the rule the argument broke and renders no address, key, GUID or token:
+// a refused path renders its route with the query stripped, and a refused type,
+// bound or page renders its numbers. It wraps the cause a refusal delegated:
 // [httpclient.ErrNoCertsInPEM] for a CA pin holding no certificate.
 type InputError struct {
 	err error

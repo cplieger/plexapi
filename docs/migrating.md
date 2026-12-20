@@ -5,6 +5,11 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A proxy's failed lookup reads as the proxy's beside a direct connection
+
+- plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.23. `httpclient.MarkTransient` no longer makes a `*httpclient.StatusError` retryable when `httpclient.IsRetryableStatus` rejects its code, such as a 404. If your own code retries such a status on purpose, retry it in a bounded loop of your own and return the last attempt's error when the loop gives up. httpclient's [upgrade guide](https://github.com/cplieger/go/blob/dev/httpclient/docs/migrating.md#every-status-the-client-would-not-retry-alone-refuses-the-retry-in-any-branch) has the details.
+- A transport you pass with `WithHTTPClient` may join a failed direct connection and the proxy's own failed lookup when it falls back. A server `Client` request with that error reads `the proxy name did not resolve` in either order. Before, a join of the raw network errors read as the proxy's only when the proxy's error came first.
+
 ## Player states and subtitle codec words are typed
 
 - `Player.State` is a `PlayerState`, a named string type with the constants `PlayerPlaying`, `PlayerPaused`, `PlayerBuffering` and `PlayerStopped`. A comparison with a string constant still compiles. Where your code needs a `string`, convert with `string(p.State)`. A word outside the four decodes as sent, and `Known` reports whether it is one of them.
