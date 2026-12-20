@@ -521,6 +521,7 @@ func TestProjections(t *testing.T) {
 	}
 	it := plexapi.Item{
 		RatingKey: "5", Type: "movie", SessionKey: "8", AddedAt: 1, AccountID: 4, ViewedAt: 3,
+		Label:            []plexapi.Label{{Tag: "kids"}},
 		User:             &plexapi.SessionUser{ID: 7, Title: "u"},
 		Player:           &plexapi.Player{State: "playing"},
 		Session:          &plexapi.SessionBandwidth{Location: "lan"},
@@ -544,8 +545,10 @@ func TestProjections(t *testing.T) {
 			t.Errorf("%s lost the part size's digits: %s", name, r.body)
 		}
 	}
-	if strings.Contains(listing.body, `"Stream"`) || !strings.Contains(byKey.body, `"Stream"`) {
-		t.Errorf("streams: listing %s, by key %s; want them by key only", listing.body, byKey.body)
+	for _, f := range []string{`"Stream"`, `"Label"`} {
+		if strings.Contains(listing.body, f) || !strings.Contains(byKey.body, f) {
+			t.Errorf("%s: listing %s, by key %s; want it by key only", f, listing.body, byKey.body)
+		}
 	}
 	for _, f := range []string{`"User":{"id":"7"`, `"Player"`, `"Session"`, `"sessionKey":"8"`, `"decision":"transcode"`, `"transcodeHwRequested":true`, `"id":"1"`, `"id":"2"`, `"id":"3"`, `"size":4611686018427387905`, `"selected":true`} {
 		if !strings.Contains(session.body, f) {

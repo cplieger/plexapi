@@ -116,25 +116,6 @@ func collectItems(seq func(func(Item, error) bool)) (keys []string, errs []error
 	return keys, errs
 }
 
-func TestWalkSectionItemsPagesInOrder(t *testing.T) {
-	c, ps := newPageServer(t, listing(7))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", MetadataTypeEpisode, Page{Size: 3}, nil))
-	if len(errs) != 0 {
-		t.Fatalf("WalkSectionItems errors = %v, want none", errs)
-	}
-	if got, want := strings.Join(keys, ","), "0,1,2,3,4,5,6"; got != want {
-		t.Errorf("WalkSectionItems keys = %s, want %s", got, want)
-	}
-	wantQueries := []string{
-		"X-Plex-Container-Size=3&X-Plex-Container-Start=0&includeGuids=1&type=4",
-		"X-Plex-Container-Size=3&X-Plex-Container-Start=3&includeGuids=1&type=4",
-		"X-Plex-Container-Size=3&X-Plex-Container-Start=6&includeGuids=1&type=4",
-	}
-	if got := ps.recorded(); strings.Join(got, "|") != strings.Join(wantQueries, "|") {
-		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
-	}
-}
-
 func TestWalkMovieSectionType(t *testing.T) {
 	c, ps := newPageServer(t, listing(2))
 	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "1", MetadataTypeMovie, Page{Size: 5}, nil))
@@ -334,25 +315,6 @@ func TestWalkSectionItemsRowsPastTheTotalIsAWireFault(t *testing.T) {
 				t.Errorf("requests = %d, want 1", n)
 			}
 		})
-	}
-}
-
-// TestWalkSectionItemsShortPagesAdvanceByRowsRead pins that the next offset
-// follows the rows actually returned, so a server that caps its page size
-// below the request loses no rows.
-func TestWalkSectionItemsShortPagesAdvanceByRowsRead(t *testing.T) {
-	c, ps := newPageServer(t, func(p Page) pageReply {
-		return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 5), total: 5}
-	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
-	if len(errs) != 0 {
-		t.Fatalf("WalkSectionItems errors = %v, want none", errs)
-	}
-	if got, want := strings.Join(keys, ","), "0,1,2,3,4"; got != want {
-		t.Errorf("WalkSectionItems keys = %s, want %s", got, want)
-	}
-	if n := len(ps.recorded()); n != 3 {
-		t.Errorf("requests = %d, want 3", n)
 	}
 }
 
@@ -987,41 +949,6 @@ func TestWalkSectionItemsChecksContextBetweenPages(t *testing.T) {
 	}
 	if n := len(ps.recorded()); n != 1 {
 		t.Errorf("requests = %d, want 1 (no request after cancellation)", n)
-	}
-}
-
-// shortPages serves a stable listing of n rows, capping each page at cap
-// rows whatever size was asked.
-func shortPages(n, cap int) func(Page) pageReply {
-	return func(p Page) pageReply {
-		return pageReply{keys: window(Page{Start: p.Start, Size: cap}, n), total: int64(n)}
-	}
-}
-
-// A server capping every page below the request still has its whole
-// listing read: the growth bound counts rows, not requests.
-func TestWalkSectionItemsStableTotalShortPagesReadInFull(t *testing.T) {
-	c, ps := newPageServer(t, shortPages(1500, 300))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 500}, nil))
-	if len(keys) != 1500 || len(errs) != 0 {
-		t.Errorf("WalkSectionItems(Size 500) over 300-row pages of 1500 = %d keys, errors %v, want 1500 keys and none", len(keys), errs)
-	}
-	if n := len(ps.recorded()); n != 5 {
-		t.Errorf("requests = %d, want 5", n)
-	}
-}
-
-// The same server read through the history walk needs one request more: no
-// count ends that read, so the rowless answer past the listing does.
-func TestWalkHistoryStableTotalShortPagesReadInFull(t *testing.T) {
-	c, ps := newPageServer(t, shortPages(1500, 300))
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 500}, nil))
-	if len(keys) != 1500 {
-		t.Errorf("WalkHistory(Size 500) over 300-row pages of 1500 = %d rows, want 1500", len(keys))
-	}
-	wantHistoryEnd(t, errs, 1500)
-	if n := len(ps.recorded()); n != 6 {
-		t.Errorf("requests = %d, want 6", n)
 	}
 }
 

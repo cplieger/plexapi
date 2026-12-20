@@ -75,7 +75,8 @@ var (
 
 // catalogRow is an item as a listing (byKey false) or the item by key
 // writes it: no session or history field. A listing row has no streams,
-// and its section's id and title sit on Plex's container, not the row.
+// its section's id and title sit on Plex's container, and it carries no
+// labels (a fixture convention: no listing capture shows one).
 func catalogRow(it *plexapi.Item, byKey, guids bool) map[string]any {
 	m := tree(it)
 	for _, k := range slices.Concat(sessionOnly, historyOnly) {
@@ -87,6 +88,7 @@ func catalogRow(it *plexapi.Item, byKey, guids bool) map[string]any {
 	if !byKey {
 		delete(m, "librarySectionID")
 		delete(m, "librarySectionTitle")
+		delete(m, "Label")
 	}
 	parts(m, func(p map[string]any) {
 		delete(p, "decision")
