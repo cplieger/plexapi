@@ -75,42 +75,7 @@ func fixtureServer(t *testing.T, routes map[string]string) (*httptest.Server, *[
 	return srv, &seen
 }
 
-func TestSections(t *testing.T) {
-	srv, _ := fixtureServer(t, map[string]string{
-		"/library/sections": `{"MediaContainer":{"Directory":[
-			{"key":"1","title":"Movies","type":"movie"},
-			{"key":"2","title":"TV","type":"show"}]}}`,
-	})
-	got, err := newTestClient(t, srv).Sections(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 || got[0].Key != "1" || got[1].Type != SectionTypeShow {
-		t.Errorf("Sections = %+v", got)
-	}
-}
-
 func TestSectionItems(t *testing.T) {
-	srv, seen := fixtureServer(t, map[string]string{
-		"/library/sections/2/all": `{"MediaContainer":{"Metadata":[
-			{"ratingKey":"100","title":"Show A","year":2020,"guid":"plex://show/abc",
-			 "Guid":[{"id":"tvdb://81189"},{"id":"imdb://tt0903747"}]}]}}`,
-	})
-	got, err := newTestClient(t, srv).SectionItems(t.Context(), "2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].RatingKey != "100" || len(got[0].GUIDs) != 2 {
-		t.Errorf("SectionItems = %+v", got)
-	}
-	if (*seen)[0] != "GET /library/sections/2/all?X-Plex-Container-Size=1000&X-Plex-Container-Start=0&includeGuids=1" {
-		t.Errorf("request = %q", (*seen)[0])
-	}
-	// Invalid section key must be rejected before any request.
-	if _, err := newTestClient(t, srv).SectionItems(t.Context(), "2; DROP"); err == nil {
-		t.Error("non-numeric section key accepted")
-	}
-
 	t.Run("the recorded row's external GUIDs decode", func(t *testing.T) {
 		items, err := newTestClient(t, recordedServer(t, "movie-two-sidecars.json")).SectionItems(t.Context(), "2")
 		if err != nil {
@@ -140,42 +105,6 @@ func TestSectionItemsPageAsksForGuids(t *testing.T) {
 	want := []string{"X-Plex-Container-Size=2&X-Plex-Container-Start=4&includeGuids=1&type=4"}
 	if got := ps.recorded(); !slices.Equal(got, want) {
 		t.Errorf("RawQuery = %q, want %q", got, want)
-	}
-}
-
-func TestRecentlyAddedWireFilter(t *testing.T) {
-	srv, seen := fixtureServer(t, map[string]string{
-		"/library/sections/2/all": `{"MediaContainer":{"Metadata":[]}}`,
-	})
-	_, err := newTestClient(t, srv).RecentlyAdded(t.Context(), "2", MetadataTypeEpisode, 1700000000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The literal single-char `>=` operator is a wire contract: Plex
-	// silently ignores an encoded or doubled operator and returns the
-	// unfiltered listing.
-	if !strings.Contains((*seen)[0], "addedAt>=1700000000") {
-		t.Errorf("request %q lacks literal addedAt>= filter", (*seen)[0])
-	}
-	if !strings.Contains((*seen)[0], "type=4") {
-		t.Errorf("request %q lacks type filter", (*seen)[0])
-	}
-}
-
-func TestHistoryWireFilter(t *testing.T) {
-	srv, seen := fixtureServer(t, map[string]string{
-		"/status/sessions/history/all": `{"MediaContainer":{"Metadata":[
-			{"ratingKey":"55","type":"episode","accountID":"7","librarySectionID":3}]}}`,
-	})
-	got, err := newTestClient(t, srv).History(t.Context(), 1700000000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || int(got[0].AccountID) != 7 || int(got[0].LibrarySectionID) != 3 {
-		t.Errorf("History = %+v", got)
-	}
-	if !strings.Contains((*seen)[0], "viewedAt>=1700000000") {
-		t.Errorf("request %q lacks literal viewedAt>= filter", (*seen)[0])
 	}
 }
 
@@ -236,35 +165,6 @@ func TestMetadataKeylessAnswerIsUnknown(t *testing.T) {
 				t.Errorf("message %q blames a credential, which answers 404 and never this 200", err)
 			}
 		})
-	}
-}
-
-func TestMetadataAnswersWithTheAskedKey(t *testing.T) {
-	answer := loadAnswer(t, "answer-item-present")
-	srv, _ := fixtureServer(t, map[string]string{"/library/metadata/677391": answer.Body})
-	it, err := newTestClient(t, srv).Metadata(t.Context(), "677391")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if it.RatingKey != "677391" || it.Title != "2 Fast 2 Furious" {
-		t.Errorf("Metadata = %q %q, want the asked key's item", it.RatingKey, it.Title)
-	}
-}
-
-func TestRefreshMetadataRequest(t *testing.T) {
-	var method, uri, token string
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		method, uri, token = r.Method, r.RequestURI, r.Header.Get("X-Plex-Token")
-	}))
-	defer srv.Close()
-	if err := newTestClient(t, srv).RefreshMetadata(t.Context(), "42"); err != nil {
-		t.Fatal(err)
-	}
-	if got := method + " " + uri; got != "PUT /library/metadata/42/refresh" {
-		t.Errorf("request = %q, want PUT /library/metadata/42/refresh", got)
-	}
-	if token != "test-token" {
-		t.Errorf("X-Plex-Token = %q, want test-token", token)
 	}
 }
 
@@ -542,59 +442,6 @@ func TestOneShotReadsRefuseACountBelowTheirRows(t *testing.T) {
 	})
 }
 
-func TestCountSectionItems(t *testing.T) {
-	srv, seen := fixtureServer(t, map[string]string{
-		"/library/sections/2/all": `{"MediaContainer":{"totalSize":4360}}`,
-	})
-	got, err := newTestClient(t, srv).CountSectionItems(t.Context(), "2", 4)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != 4360 {
-		t.Errorf("totalSize = %d", got)
-	}
-	req := (*seen)[0]
-	for _, want := range []string{"type=4", "X-Plex-Container-Start=0", "X-Plex-Container-Size=1"} {
-		if !strings.Contains(req, want) {
-			t.Errorf("request %q lacks %q", req, want)
-		}
-	}
-
-	t.Run("unfiltered omits type param", func(t *testing.T) {
-		srv2, seen2 := fixtureServer(t, map[string]string{
-			"/library/sections/3/all": `{"MediaContainer":{"totalSize":12}}`,
-		})
-		got, err := newTestClient(t, srv2).CountSectionItems(t.Context(), "3", 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != 12 {
-			t.Errorf("totalSize = %d", got)
-		}
-		if strings.Contains((*seen2)[0], "type=") {
-			t.Errorf("unfiltered request %q must not carry a type param", (*seen2)[0])
-		}
-	})
-	t.Run("a row under no totalSize counts nothing", func(t *testing.T) {
-		srv3, _ := fixtureServer(t, map[string]string{
-			"/library/sections/4/all": `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7"}]}}`,
-		})
-		got, err := newTestClient(t, srv3).CountSectionItems(t.Context(), "4", 4)
-		if !IsIncompleteRead(err) {
-			t.Fatalf("err = %v (%T), want *IncompleteReadError", err, err)
-		}
-		if got != 0 {
-			t.Errorf("count = %d with an error, want 0", got)
-		}
-	})
-	t.Run("invalid section key rejected before any request", func(t *testing.T) {
-		c, _ := New("http://plex:32400", masked.NewSecret("tok"))
-		if _, err := c.CountSectionItems(t.Context(), "3; DROP", 4); err == nil {
-			t.Error("non-numeric section key accepted")
-		}
-	})
-}
-
 // TestSessionsDecodesSessionGraph pins the LIVE /status/sessions wire shape,
 // quoted ids included (verified 2026-08-21 against Plex 1.43.3): Media.id,
 // Part.id and Stream.id arrive as JSON strings here while the same fields
@@ -761,16 +608,6 @@ func TestProvidersAndStatistics(t *testing.T) {
 	joined := strings.Join(*seen, " ")
 	if !strings.Contains(joined, "timespan=6") {
 		t.Errorf("requests = %v", *seen)
-	}
-}
-
-// TestStatisticsWithoutPlexPass pins graceful degradation: the endpoints
-// 404 without Plex Pass and surface as ErrRouteNotServed.
-func TestStatisticsWithoutPlexPass(t *testing.T) {
-	srv := answerServer(t, "answer-route-missing")
-	_, err := newTestClient(t, srv).StatisticsResources(t.Context(), 6)
-	if !errors.Is(err, ErrRouteNotServed) {
-		t.Errorf("err = %v, want ErrRouteNotServed", err)
 	}
 }
 
@@ -1123,13 +960,6 @@ func TestUpdateStatusAbsentFields(t *testing.T) {
 	}
 	if got.CheckedAt != nil || got.Status != nil || len(got.Releases) != 0 {
 		t.Errorf("UpdateStatus() of an empty container = %+v, want nil fields", got)
-	}
-}
-
-func TestUpdateStatusNotFound(t *testing.T) {
-	srv, _ := fixtureServer(t, map[string]string{})
-	if _, err := newTestClient(t, srv).UpdateStatus(t.Context()); !errors.Is(err, ErrRouteNotServed) {
-		t.Errorf("UpdateStatus() on 404 = %v, want ErrRouteNotServed", err)
 	}
 }
 

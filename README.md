@@ -86,6 +86,16 @@ client, err := plexapi.New(serverURL, masked.NewSecret(token), plexapi.WithProxy
 tv, err := plexapi.NewTV(client.Token(), plexapi.WithTVProxy(proxy))
 ```
 
+To test your own code without a Plex server, build a fake one with `plextest` in this module. It serves plexapi's own types, so a test sets data rather than raw JSON:
+
+```go
+// github.com/cplieger/plexapi/v4/plextest
+s := plextest.New(t)
+s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie, Title: "Movies"})
+s.SetItems("1", plexapi.Item{RatingKey: "10", Type: "movie", Title: "Alpha"})
+client, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1))
+```
+
 ## API
 
 - `New(baseURL, token, ...Option)` builds a server client. The base URL can carry a path prefix, such as `https://proxy.example/plex` for Plex behind a reverse proxy at a sub-path, and every request goes under it, with or without a trailing slash. `ForToken` gives the same server and connection pool another user's token.
@@ -98,6 +108,7 @@ tv, err := plexapi.NewTV(client.Token(), plexapi.WithTVProxy(proxy))
 - `FlexInt64` and `FlexBool` read fields Plex sends in more than one form.
 - `Player.State` is a `PlayerState`, and `Stream.SubtitleCodec` returns a `SubtitleCodec` whose `Kind` tells text, styled text and image subtitles apart.
 - To decode into your own types, pass a path builder such as `SectionItemsPath` to `FetchMetadata`, `FetchMetadataList` or `FetchDirectory`, and read one item by key with `FetchMetadataByKey`. The builder decides what a 404 means: a path that validated a rating key gives `*UnknownAnswerError`, and so does `RawPath`, the hand-built escape hatch, which classifies nothing and so fails closed onto the same error. Only a builder whose path names no object gives `ErrRouteNotServed`. A builder also carries the read cap its answer decodes under, so no call site picks one. No builder addresses a single item, because a fetcher that decodes straight into your rows reads a keyless answer there as zero rows; `FetchMetadataByKey` builds that path itself and answers `*UnknownAnswerError` unless the answer holds the key you asked for. `RawListPath` is `RawPath`'s list-cap half, for a hand-built listing whose answer would outgrow the general cap. `GetInto` calls any endpoint no typed call covers and takes the same envelope check; `Get` is that read into a result of your own, with the check yours.
+- `plextest` is a fake Plex Media Server for tests. It serves the identity, sections, listings, items by key, sessions and history from data a test sets, and lets the test script, queue or hold any other answer. [Testing with plextest](docs/testing.md) covers its rules.
 - Errors are `*UnknownAnswerError` with `IsUnknownAnswer`, `ErrRouteNotServed`, `ErrAmbiguousGUID`, `*StatusError` with `IsTransient` (`errors.Is(err, target)` matches it to httpclient's status-class sentinels), `*ResponseTooLargeError`, `*IncompleteReadError` with `IsIncompleteRead`, `*InputError` with `IsInputError` and `IsConfigError`.
 
 The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/plexapi/v4). [How plexapi works](docs/how-it-works.md) explains each group's behavior, and [Upgrading](docs/migrating.md) lists what to change per release.
@@ -171,6 +182,7 @@ These are deliberate non-goals:
 
 - [How plexapi works](docs/how-it-works.md) is for developers who need each call's contract, the defaults, the read caps, the types and the error classes.
 - [Walking a large listing](docs/walks.md) is for developers who page through a section or read what changed in it since a time.
+- [Testing with plextest](docs/testing.md) is for developers who test code that reads Plex.
 - [Upgrading](docs/migrating.md) is for developers moving to a new release: one entry per changed or deleted symbol, with what to match instead.
 
 ## Contributing

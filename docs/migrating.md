@@ -5,6 +5,10 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A fake Plex server for tests
+
+- The new package `github.com/cplieger/plexapi/v4/plextest` is a fake Plex Media Server for your tests. Nothing changes for code that does not import it. To replace a fake of your own, see [Testing with plextest](testing.md).
+
 ## A proxy's failed lookup reads as the proxy's beside a direct connection
 
 - plexapi now requires `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.23. `httpclient.MarkTransient` no longer makes a `*httpclient.StatusError` retryable when `httpclient.IsRetryableStatus` rejects its code, such as a 404. If your own code retries such a status on purpose, retry it in a bounded loop of your own and return the last attempt's error when the loop gives up. httpclient's [upgrade guide](https://github.com/cplieger/go/blob/dev/httpclient/docs/migrating.md#every-status-the-client-would-not-retry-alone-refuses-the-retry-in-any-branch) has the details.
