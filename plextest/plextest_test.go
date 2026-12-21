@@ -62,7 +62,7 @@ func send(ctx context.Context, s *plextest.Server, line string, token bool, head
 		req.Header.Set("X-Plex-Token", plextest.Token)
 	}
 	for i := 0; i+1 < len(header); i += 2 {
-		req.Header.Set(header[i], header[i+1])
+		req.Header.Add(header[i], header[i+1])
 	}
 	resp, err := s.Transport().RoundTrip(req)
 	if err != nil {
@@ -163,7 +163,8 @@ func TestTokenOrder(t *testing.T) {
 }
 
 func TestKeyGrammar(t *testing.T) {
-	s := movieServer(t)
+	r := &recorder{TB: t}
+	s := movieServer(r)
 	s.Answer("GET /library/sections", plextest.Answer{Body: "bare"})
 	s.Answer("GET /x?*", plextest.Answer{Body: "route"})
 	s.Answer("GET /x?a=1", plextest.Answer{Body: "exact"})
@@ -194,11 +195,14 @@ func TestKeyGrammar(t *testing.T) {
 	if got := do(t, s, "GET /x?b=2", true); got.status != http.StatusInternalServerError || got.header.Get("X-Plex-Protocol") != "1.0" {
 		t.Errorf("an exhausted queue = %d %v, want a marked 500", got.status, got.header)
 	}
-	if got := do(t, s, "GET /library/sections?x=1", true); got.body == "bare" {
-		t.Error("a queryless exact key answered a request with a query")
+	if got := do(t, s, "GET /library/sections?x=1", true); got.body == "bare" || got.status != http.StatusInternalServerError {
+		t.Errorf("GET /library/sections?x=1 = %d %q; want the unmodelled term, not the queryless exact key", got.status, got.body)
 	}
-	if got := do(t, s, "GET /z?q=1", true); got.body == "literal" {
-		t.Error(`"?q=?*" matched as a route key`)
+	if got := do(t, s, "GET /z?q=1", true); got.body == "literal" || got.status != http.StatusNotFound {
+		t.Errorf(`GET /z?q=1 = %d %q; want the 404 of a route the fake does not serve, not "?q=?*" as a route key`, got.status, got.body)
+	}
+	if errs := r.errors(); len(errs) != 1 || !strings.Contains(errs[0], "query term 1 of GET /library/sections ") {
+		t.Errorf("errors %q, want the one verdict of GET /library/sections?x=1", errs)
 	}
 }
 
@@ -219,6 +223,15 @@ func TestAnswerHeaders(t *testing.T) {
 	for _, line := range []string{"GET /c", "GET /d", "GET /e", "GET /f"} {
 		if got := do(t, s, line, true); !slices.Equal(got.header.Values("X-Plex-Protocol"), []string{"1.0"}) {
 			t.Errorf("%s with an empty marker = %v, want X-Plex-Protocol 1.0", line, got.header)
+		}
+	}
+	// Map order varies from one range to the next, so the merge is read many
+	// times.
+	for range 32 {
+		s.Answer("GET /g", plextest.Answer{Header: http.Header{"x-plex-protocol": {"3.0"}, "X-Plex-Protocol": {"1.0", "", "2.0"}, "x-a": {"2"}, "X-A": {"1"}}})
+		got := do(t, s, "GET /g", true)
+		if !slices.Equal(got.header.Values("X-Plex-Protocol"), []string{"1.0", "2.0", "3.0"}) || !slices.Equal(got.header.Values("X-A"), []string{"1", "2"}) {
+			t.Fatalf("names differing in case = %v, want them merged in sorted order with the blank marker dropped", got.header)
 		}
 	}
 	log := s.Requests()
@@ -412,35 +425,72 @@ func TestURLStartsOnce(t *testing.T) {
 }
 
 func TestUnmodelled(t *testing.T) {
-	for _, line := range []string{
-		"GET /library/all?file=x",
-		"GET /library/all?guid=plex%3A%2F%2Fmovie%2F1",
-		"GET /library/metadata/11/children",
-		"PUT /library/parts/10?subtitleStreamID=1&allParts=1",
-		"GET /statistics/resources?timespan=6",
-		"GET /library/sections/3/all",
-		"GET /library/sections/1/all?type=4",
-		"GET /library/sections/2/all?type=9",
-		"GET /library/sections/1/all?sort=updatedAt:asc,id:asc",
-		"GET /library/sections/1/all?sort=notafield:asc",
-		"GET /library/sections/1/all?viewedAt>=5",
-		"GET /library/sections/1/all?type=1&id=11,12",
-		"GET /library/sections/1/all?type=",
-		"GET /status/sessions/history/all?sort=viewedAt:asc,id:asc",
-		"GET /status/sessions/history/all?accountID=7",
-		"GET /status/sessions/history/all?addedAt>=5",
-		"GET /library/sections/1/all?sort=secretvalue:asc",
-		"GET /library/sections/1/all?type=&type=1",
-		"GET /library/sections/1/all?type=1&sort=%ZZ",
-		"GET /library/sections/1/all?type=1&odd>=x",
+	for _, tc := range []struct {
+		line    string
+		header  []string
+		verdict string
+	}{
+		{"GET /library/all?file=x", nil, "GET /library/all"},
+		{"GET /library/all?guid=plex%3A%2F%2Fmovie%2F1", nil, "GET /library/all"},
+		{"GET /library/metadata/11/children", nil, "GET /library/metadata/<k>/children"},
+		{"PUT /library/parts/10?subtitleStreamID=1&allParts=1", nil, "PUT /library/parts/<id>"},
+		{"GET /statistics/resources?timespan=6", nil, "GET /statistics/resources"},
+		{"GET /library/sections/3/all", nil, "a listing of a \"artist\" section"},
+		{"GET /library/sections/1/all?type=4", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=4&bogus=1", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/9/all?id=1", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&type=1", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?viewedAt%3E=5", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?bogus%3E=abc&bogus=1", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /status/sessions/history/all?addedAt%3E=5", nil, "query term 1 of GET /status/sessions/history/all"},
+		{"GET /?x=1", nil, "query term 1 of GET /"},
+		{"GET /library/sections?type=1", nil, "query term 1 of GET /library/sections"},
+		{"GET /library/metadata/11?includePreferences=1", nil, "query term 1 of GET /library/metadata/<k>"},
+		{"PUT /library/metadata/11/refresh?force=1", nil, "query term 1 of PUT /library/metadata/<k>/refresh"},
+		{"GET /status/sessions?accountID=7", nil, "query term 1 of GET /status/sessions"},
+		{"GET /library/sections/2/all?type=9", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?sort=updatedAt:asc,id:asc", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?sort=notafield:asc", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?viewedAt>=5", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&id=11,12", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /status/sessions/history/all?sort=viewedAt:asc,id:asc", nil, "query term 1 of GET /status/sessions/history/all"},
+		{"GET /status/sessions/history/all?accountID=7", nil, "query term 1 of GET /status/sessions/history/all"},
+		{"GET /status/sessions/history/all?addedAt>=5", nil, "query term 1 of GET /status/sessions/history/all"},
+		{"GET /library/sections/1/all?sort=secretvalue:asc", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=&type=1", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&sort=%ZZ", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?bogus=1&sort=%ZZ", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&odd>=x", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?X-Plex-Container-Start=", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?X-Plex-Container-Size=-1", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?X-Plex-Container-Start=x", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?X-Plex-Container-Size=99999999999999999999", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?X-Plex-Container-Start=%2B1", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?X-Plex-Container-Start=x", []string{"X-Plex-Container-Start", "1"}, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all", []string{"X-Plex-Container-Start", ""}, "the X-Plex-Container-Start header of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all", []string{"X-Plex-Container-Size", "-1"}, "the X-Plex-Container-Size header of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all", []string{"X-Plex-Container-Start", "1", "X-Plex-Container-Start", "2"}, "the X-Plex-Container-Start header of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?file=", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&file", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?includeGuids=2", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?includeGuids=0", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt>=%32", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt>=99999999999999999999", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt>=+5", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt%3E=%ZZ", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?addedAt>=1&addedAt>=2", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /status/sessions/history/all?X-Plex-Container-Size=x", nil, "query term 1 of GET /status/sessions/history/all"},
+		{"GET /status/sessions/history/all", []string{"X-Plex-Container-Size", "x"}, "the X-Plex-Container-Size header of GET /status/sessions/history/all"},
 	} {
-		t.Run(strings.ReplaceAll(line, "/", "_"), func(t *testing.T) {
+		t.Run(strings.ReplaceAll(tc.line, "/", "_")+strings.Join(tc.header, "_"), func(t *testing.T) {
 			r := &recorder{TB: t}
 			s := movieServer(r)
-			got := do(t, s, line, true)
+			got := do(t, s, tc.line, true, tc.header...)
 			errs := r.errors()
-			if len(errs) != 1 || !strings.Contains(errs[0], "is not modelled") || got.status != http.StatusInternalServerError || got.header.Get("X-Plex-Protocol") != "1.0" {
-				t.Errorf("%s = %d %v, errors %q; want a marked 500 and one test failure", line, got.status, got.header, errs)
+			if len(errs) != 1 || !strings.Contains(errs[0], tc.verdict+" is not modelled") || got.status != http.StatusInternalServerError || got.header.Get("X-Plex-Protocol") != "1.0" {
+				t.Errorf("%s %v = %d %v, errors %q; want a marked 500 and one failure naming %s", tc.line, tc.header, got.status, got.header, errs, tc.verdict)
 			}
 			if len(errs) == 1 && strings.Contains(errs[0], "secretvalue") {
 				t.Errorf("the verdict %q echoes a query value", errs[0])
@@ -449,6 +499,10 @@ func TestUnmodelled(t *testing.T) {
 	}
 	r := &recorder{TB: t}
 	s := movieServer(r)
+	s.Answer("GET /library/sections/1/all?includeGuids=2", plextest.Answer{Body: "scripted"})
+	if got := do(t, s, "GET /library/sections/1/all?includeGuids=2", true); got.body != "scripted" || len(r.errors()) != 0 {
+		t.Errorf("a scripted listing with an unmodelled value = %q, errors %q; want the script", got.body, r.errors())
+	}
 	s.Answer("GET /statistics/resources?*", plextest.Answer{Status: http.StatusNotFound, Body: "no Plex Pass"})
 	if got := do(t, s, "GET /statistics/resources?timespan=6", true); got.status != http.StatusNotFound || len(r.errors()) != 0 {
 		t.Errorf("a scripted script-only route = %d, errors %q; want the script", got.status, r.errors())
@@ -485,6 +539,10 @@ func TestListingRules(t *testing.T) {
 		{"GET /library/sections/1/all?type=1&addedAt%3E=200", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&addedAt>>=200", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&addedAt%3E%3D200", []string{"11", "12", "13"}},
+		{"GET /library/sections/1/all?type=1&addedAt>%3D200", []string{"11", "12", "13"}},
+		{"GET /library/sections/1/all?type=1&addedAt%3E=%32%30%30", []string{"11", "12", "13"}},
+		{"GET /library/sections/1/all?type=1&addedAt%3E=%2B200", []string{"11", "12", "13"}},
+		{"GET /library/sections/1/all?type=1&addedAt%3E=abc", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&updatedAt>=0", []string{"11", "13"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:asc", []string{"11", "13", "12"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:desc", []string{"12", "11", "13"}},
@@ -500,8 +558,34 @@ func TestListingRules(t *testing.T) {
 	if got := do(t, s, "GET /library/sections/2/all?file=x", true); got.status != http.StatusInternalServerError {
 		t.Errorf("a show section's file search with no type = %d, want 500", got.status)
 	}
-	if got := do(t, s, "GET /library/sections/9/all", true); got.status != http.StatusNotFound {
-		t.Errorf("a listing of no section = %d, want the marked 404", got.status)
+	for _, line := range []string{"GET /library/sections/9/all", "GET /library/sections/9/all?type=1&file=x"} {
+		if got := do(t, s, line, true); got.status != http.StatusNotFound || got.header.Get("X-Plex-Protocol") != "1.0" {
+			t.Errorf("%s = %d, want the marked 404 of a key no section has", line, got.status)
+		}
+	}
+}
+
+func TestQuerySyntax(t *testing.T) {
+	s := plextest.New(t)
+	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
+	s.SetItems("1", movie("11", 1, 1, "/m/Two Words.mkv"), movie("12", 1, 1, "/m/Two+Words.mkv"),
+		movie("13", 1, 1, "/m/\xff.mkv"), movie("14", 1, 1, "/m/\uFFFD.mkv"))
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{"GET /library/sections/1/all?", []string{"11", "12", "13", "14"}},
+		{"GET /library/sections/1/all?type=1&file=Two+Words", []string{"11"}},
+		{"GET /library/sections/1/all?type=1&file=Two%20Words", []string{"11"}},
+		{"GET /library/sections/1/all?type=1&file=Two%2BWords", []string{"12"}},
+		{"GET /library/sections/1/all?type=1&file=%FF", []string{"13"}},
+		{"GET /library/sections/1/all?type=1&file=%EF%BF%BD", []string{"14"}},
+	} {
+		t.Run(strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
+			if got := keys(t, do(t, s, tc.line, true)); !slices.Equal(got, tc.want) {
+				t.Errorf("%s = %v, want %v", tc.line, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -557,6 +641,17 @@ func TestHistory(t *testing.T) {
 	want := `{"MediaContainer":{"Metadata":[{"accountID":1099511627777,"ratingKey":"5","viewedAt":20},{"accountID":3,"viewedAt":20}],"offset":0,"size":2,"totalSize":2}}`
 	if got.body != want {
 		t.Errorf("history page = %s, want %s", got.body, want)
+	}
+	for _, line := range []string{
+		"GET /status/sessions/history/all?viewedAt%3E=15",
+		"GET /status/sessions/history/all?viewedAt>>=15",
+		"GET /status/sessions/history/all?viewedAt%3E=%31%35",
+	} {
+		t.Run(strings.ReplaceAll(line, "/", "_"), func(t *testing.T) {
+			if n := len(rows(t, do(t, s, line, true))); n != 3 {
+				t.Errorf("%s = %d rows, want 3: Plex ignores an encoded or doubled comparator", line, n)
+			}
+		})
 	}
 	if got := do(t, s, "GET /status/sessions/history/all?sort=viewedAt:desc", true); !strings.Contains(got.body, `"historyKey":"/status/sessions/history/9"`) || strings.Index(got.body, `"viewedAt":10`) < strings.Index(got.body, `"viewedAt":20`) {
 		t.Errorf("history newest first = %s, want ViewedAt 10 last with its historyKey", got.body)

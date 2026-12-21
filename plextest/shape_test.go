@@ -27,15 +27,35 @@ import (
 // out (docs/testing.md: a numeric zero is written).
 var zeroWritten = []string{"channels", "index", "librarySectionID", "parentIndex", "year"}
 
-// reads are wire names plexapi reads, by level. Where a recording carries
-// one, plexapi's model must hold it too: a tag that stops matching drops
-// the field from the seed and the model alike, so the comparison would no
-// longer see it.
+// reads are the wire names plexapi's types model, by level, written out
+// apart from the Go tags. Where a recording carries one, plexapi's model
+// must hold it too: a tag that stops matching drops the field from the
+// seed and the model alike, so the comparison would no longer see it.
 var reads = map[string][]string{
-	"row":    {"ratingKey", "key", "type", "title", "addedAt", "updatedAt", "Media", "Guid", "Label"},
-	"Media":  {"id", "videoResolution", "videoCodec", "bitrate", "Part"},
-	"Part":   {"id", "file", "size", "decision", "Stream"},
-	"Stream": {"id", "streamType", "languageCode", "codec", "selected", "default", "forced", "key"},
+	"row": {
+		"lastViewedAt", "viewCount", "User", "TranscodeSession", "Session", "Player", "grandparentRatingKey", "key",
+		"ratingKey", "grandparentKey", "title", "parentTitle", "grandparentTitle", "type", "guid", "librarySectionTitle",
+		"sessionKey", "parentRatingKey", "Guid", "Media", "Label", "addedAt", "updatedAt", "viewedAt", "year", "index",
+		"parentIndex", "librarySectionID", "accountID",
+	},
+	"Guid":  {"id"},
+	"Label": {"tag"},
+	"Media": {"videoResolution", "videoCodec", "Part", "id", "bitrate"},
+	"Part":  {"size", "file", "decision", "Stream", "id"},
+	"Stream": {
+		"key", "languageCode", "languageTag", "displayTitle", "extendedDisplayTitle", "title", "codec",
+		"audioChannelLayout", "id", "streamType", "channels", "selected", "default", "forced", "hearingImpaired",
+		"visualImpaired",
+	},
+	"User":    {"title", "id"},
+	"Player":  {"device", "product", "state", "machineIdentifier", "local"},
+	"Session": {"location", "bandwidth"},
+	"TranscodeSession": {
+		"transcodeHwRequested", "transcodeHwFullPipeline", "transcodeHwDecoding", "transcodeHwEncoding", "videoDecision",
+		"audioDecision", "subtitleDecision", "sourceVideoCodec", "sourceAudioCodec", "videoCodec", "audioCodec",
+	},
+	"Directory": {"scannedAt", "key", "title", "type", "Location"},
+	"Location":  {"path", "id"},
 }
 
 // holds checks, level by level, that m models every name reads lists that
@@ -129,10 +149,17 @@ func model(t *testing.T, v any) any {
 // same compares got with the recording want over the fields of m.
 func same(t *testing.T, path string, m, got, want any) {
 	t.Helper()
+	w, isMap := want.(map[string]any)
 	switch mt := m.(type) {
 	case map[string]any:
+		if !isMap {
+			// A decode-only type, such as plexapi.FlexBool, marshals as {}.
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s = %#v, recorded %#v", path, got, want)
+			}
+			return
+		}
 		g, _ := got.(map[string]any)
-		w, _ := want.(map[string]any)
 		for k, mv := range mt {
 			gv, inGot := g[k]
 			wv, inWant := w[k]
@@ -184,12 +211,11 @@ func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
 	}
 	var typed envelope
 	decodeNumbers(t, want, &typed)
-	m := model(t, typed.MediaContainer.Metadata)
+	m, level := model(t, typed.MediaContainer.Metadata), "row"
 	if rowsKey == "Directory" {
-		m = model(t, typed.MediaContainer.Directory)
-	} else {
-		holds(t, name, "row", m, w.MediaContainer[rowsKey])
+		m, level = model(t, typed.MediaContainer.Directory), "Directory"
 	}
+	holds(t, name, level, m, w.MediaContainer[rowsKey])
 	same(t, name, m, g.MediaContainer[rowsKey], w.MediaContainer[rowsKey])
 }
 
@@ -261,15 +287,17 @@ func TestShapeFileSearches(t *testing.T) {
 // TestSessionsDecodesSessionGraph), with the size every MediaContainer
 // carries: the quoted ids and the session fields.
 func TestShapeSession(t *testing.T) {
-	want := []byte(`{"MediaContainer":{"size":1,"Metadata":[
+	want := []byte(`{"MediaContainer":{"size":2,"Metadata":[
 		{"ratingKey":"1","sessionKey":"3","title":"Movie",
 		 "User":{"id":"7","title":"alice"},
 		 "Player":{"device":"TV","product":"Plex for LG","state":"playing","machineIdentifier":"m1","local":true},
 		 "Session":{"location":"lan","bandwidth":20000},
-		 "TranscodeSession":{"videoDecision":"transcode","audioDecision":"copy"},
+		 "TranscodeSession":{"videoDecision":"transcode","audioDecision":"copy","transcodeHwRequested":true,"transcodeHwFullPipeline":false},
 		 "Media":[{"id":"55","videoResolution":"1080","bitrate":8000,
 			"Part":[{"id":"66","decision":"transcode","Stream":[
-				{"id":"77","streamType":2,"languageCode":"eng","selected":true}]}]}]}]}}`)
+				{"id":"77","streamType":2,"languageCode":"eng","selected":true}]}]}]},
+		{"ratingKey":"2","sessionKey":"4","title":"Other",
+		 "TranscodeSession":{"transcodeHwRequested":false,"transcodeHwFullPipeline":true}}]}}`)
 	var typed envelope
 	decodeNumbers(t, want, &typed)
 	s := plextest.New(t)

@@ -18,12 +18,13 @@
 // which matches the path with any query. Requests lists every request
 // line in arrival order.
 //
-// A request plexapi can send that the fake does not model fails the test
-// and answers a marked 500 unless a script answers it. Any other path gets
-// Plex's marked 404 for a route it does not serve.
+// Unless a script answers it, a data request with a query term or value
+// the fake does not model, a window header that supplies a count and holds
+// none or is sent twice, a listing of a section kind it does not list, or
+// a script-only route fails the test and answers a marked 500. Any other
+// path gets Plex's marked 404 for a route it does not serve.
 //
-// The data routes, the listing and history rules, each endpoint's shape,
-// the unmodelled requests and the conventions no recorded Plex answer
-// measures are in
+// The rules, each endpoint's shape and the conventions no recorded Plex
+// answer measures are in
 // https://github.com/cplieger/plexapi/blob/dev/docs/testing.md.
 package plextest

@@ -56,7 +56,7 @@ The setters take plexapi's own types and store deep copies, so a test can change
 | --- | --- |
 | `GET /` | `SetIdentity`. Before it, `ServerIdentity{MachineIdentifier: "plextest"}` with its other fields at zero |
 | `GET /library/sections` | `SetSections` |
-| `GET /library/sections/<key>/all` | `SetItems` for that section key, under the listing rules below. A key no section has gets Plex's marked 404 |
+| `GET /library/sections/<key>/all` | `SetItems` for that key, under the listing rules below. A key no section has gets Plex's marked 404 once its request passes them |
 | `GET /library/metadata/<key>` | The item `SetItems` holds under that rating key, or Plex's marked 404 |
 | `PUT /library/metadata/<key>/refresh` | An empty 200 for a key `SetItems` holds, or Plex's marked 404 |
 | `GET /status/sessions` | `SetSessions` |
@@ -76,10 +76,11 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 ### Listings
 
 - `type=<n>` lists the section's items whose `Type` is that word: 1 `movie`, 2 `show`, 3 `season`, 4 `episode`. With no `type`, a movie section lists its movies and a show section its shows. A home-video section lists as a movie section.
-- A filter is `addedAt>=N` or `updatedAt>=N`, with one literal `>`. Plex ignores `%3E=` and `>>=`, and so does the fake. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
+- A filter is `addedAt>=N` or `updatedAt>=N`, as Plex reads it in the raw query, with a literal `>=` and N in decimal digits, an optional `-` first, within an `int64`. Plex ignores a term whose comparator is encoded or doubled, such as `addedAt%3E=200`, `addedAt%3E%3D200` or `addedAt>>=200`, whatever its operand. So does the fake, on a field the route filters and an operand that decodes. On any other field such a term is unmodelled. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
 - `sort` takes one key, `addedAt` or `updatedAt`, with `:asc` or `:desc`. Items that tie keep the order you set them in.
-- `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A show section answers 500 to a file search with no `type`, as Plex does.
-- The window is `X-Plex-Container-Start` and `X-Plex-Container-Size`, read from the query or from the headers. When both are present, the query wins. A missing start is 0, and a missing size means every row from the start.
+- `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A byte that is not UTF-8 matches only itself. A show section answers 500 to a file search with no `type`, as Plex does.
+- A parameter's value is percent-decoded, so `+` and `%20` both read as a space and `%2B` as a plus. A filter's bound is read raw. plexapi sends a space as `%20`, because how Plex reads a bare `+` is not measured.
+- The window is `X-Plex-Container-Start` and `X-Plex-Container-Size`, each a row count in decimal digits within a Go `int`, read from the query or from the headers. When both are present, the query wins and the header is not read. A missing start is 0, and a missing size means every row from the start.
 - `SetPageCap(n)` caps every listing and history page served from data to n rows, an unwindowed one included. A cap of 0 or less removes it. A scripted answer is sent as given.
 - The envelope: `size` counts the rows sent. A request that asks for a window also gets `totalSize`, which counts every match, and `offset`, which echoes the start asked for. A request that asks for no window gets `size` only.
 
@@ -116,7 +117,7 @@ What each one does:
 - `Hang(key)` holds every authenticated matching request until you call the release it returns, or until cleanup. A second `Hang` on a key whose hang is active returns a release of the same hang. A released request takes its answer from the scripts and data as they are at that moment.
 - `Requests()` returns every request line, `METHOD RequestURI`, in arrival order. Queued answers go out in the order requests reach them after any hang, which can differ from that order.
 
-An `Answer` is what the fake hands to net/http. Its `Header` is copied with each name canonicalised, so a recording's lower-case names work. `X-Plex-Protocol: 1.0` is set when the header lacks it or holds an empty value. `Unmarked: true` sends no `X-Plex-Protocol` at all, which is how an answer reads when a proxy or another site writes it in Plex's place. A Plex answer a proxy forwards keeps the marker.
+An `Answer` is what the fake hands to net/http. Its `Header` is copied with each name canonicalised, so a recording's lower-case names work, and names that differ only in case merge in sorted order. Blank `X-Plex-Protocol` values are dropped, and `X-Plex-Protocol: 1.0` is set when none is left. `Unmarked: true` sends no `X-Plex-Protocol` at all, which is how an answer reads when a proxy or another site writes it in Plex's place. A Plex answer a proxy forwards keeps the marker.
 
 net/http then frames it as it frames any handler's answer, so the rules of [http.ResponseWriter](https://pkg.go.dev/net/http#ResponseWriter) decide when `Date`, `Content-Length` and a sniffed `Content-Type` are added, and when no body is sent.
 
@@ -125,10 +126,14 @@ net/http then frames it as it frames any handler's answer, so the rules of [http
 Some requests plexapi can send are not modelled by the fake. Such a request fails your test with an error that names what to script, and the code under test gets a marked 500, unless a script answers it:
 
 - A route the fake serves only from scripts: `GET /library/metadata/<key>/children`, `GET /library/metadata/<key>/allLeaves`, `GET /library/all` with any query, `PUT /library/parts/<id>`, `GET /accounts`, `GET /media/providers`, `GET /statistics/resources`, `GET /statistics/bandwidth`, `GET /activities`, `GET /updater/status`, `GET /:/prefs` and `GET /identity`.
-- A listing other than a movie section's with no `type` or `type=1`, or a show section's with no `type` or `type` 2, 3 or 4, so an artist or photo section too.
-- A listing sort other than one `addedAt` or `updatedAt` key, or a history sort other than one `viewedAt` key.
-- A listing filter other than `addedAt>=` or `updatedAt>=`, or a history filter other than `viewedAt>=`.
-- A listing parameter other than `type`, `sort`, `file`, `includeGuids` and the window, or a history parameter other than `sort` and the window, such as Plex's `id=` filter. So do a `type` sent with no value, a parameter sent twice and a term that does not decode. The error names the term's position, never its text.
+- A query term the fake does not model, on any route it serves from data. The error names the first such term by its position, counted from 1, and never its text. Only listings and history model any term:
+  - The window, on both, takes a row count.
+  - A listing's `type` takes a type the section lists: 1 in a movie section, and 2, 3 or 4 in a show section. Its `sort` takes one `addedAt` or `updatedAt` key, its `file` a path that is not empty, and its `includeGuids` only `1`. Its filters are `addedAt>=` and `updatedAt>=`.
+  - History's `sort` takes one `viewedAt` key, and its filter is `viewedAt>=`.
+
+  Any other parameter is unmodelled, such as Plex's `id=` filter on a listing or `includePreferences=1` on an item by key. So are a parameter or filter sent twice, a filter whose bound is not a decimal integer, a term that does not decode, and an empty term such as the one a trailing `&` leaves. A bare `?` carries no term.
+- A listing with no `type` in a section the fake does not list, such as an artist or photo section. The error names the section's kind.
+- On a listing or history read, a window header that supplies a count the query does not, when it holds no row count or is sent twice. The error names the header.
 
 Every other path gets Plex's marked 404 for a route it does not serve, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
 
@@ -140,6 +145,7 @@ No recorded Plex answer measures these behaviours. A test that relies on a diffe
 - The echo of a nonzero start in `offset` when the start is sent in the query.
 - A `totalSize` on a listing or history window that lists no row. For a file search this is measured, because a counted miss sends `totalSize` 0.
 - The query form of the window winning over the header form.
+- Window headers read only on listing and history reads.
 - Listing rows carrying `Guid` only under `includeGuids=1`, and never `Label`.
 - History's `totalSize` counting the filtered rows.
 - History rows carrying `ratingKey` and `historyKey` when you set them.

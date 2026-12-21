@@ -519,11 +519,16 @@ func exported(t *testing.T) (methods, builders []string) {
 	return methods, builders
 }
 
-// notRequests are the Client methods that send nothing, and the two that
-// read any path a caller names; rawBuilders are the hand-built paths.
+// notRequests send nothing or read any path a caller names. A row outside
+// scriptOnlyRows is served from data.
 var (
-	notRequests = []string{"BaseTransport", "BaseURL", "ForToken", "Get", "GetInto", "RedirectPolicy", "Token"}
-	rawBuilders = []string{"RawListPath", "RawPath"}
+	notRequests    = []string{"BaseTransport", "BaseURL", "ForToken", "Get", "GetInto", "RedirectPolicy", "Token"}
+	rawBuilders    = []string{"RawListPath", "RawPath"}
+	scriptOnlyRows = []string{
+		"Accounts", "Activities", "AdminAccount", "AllLeaves", "Children", "DisableSubtitles", "ItemsByGUID", "Providers",
+		"SetAudioStream", "SetSubtitleStream", "ShowForEpisodeGUID", "StatisticsBandwidth", "StatisticsResources",
+		"UpdateStatus", "path AllLeavesPath", "path ChildrenPath",
+	}
 )
 
 type call = func(context.Context, *plexapi.Client) error
@@ -536,8 +541,9 @@ func must[P any](p P, err error) P {
 }
 
 // Every request a typed Client call or an exported path builder sends is
-// either served from data or fails the test as unmodelled: none falls to
-// the quiet 404 the fake gives a route plexapi does not read.
+// served from data or, on a script-only route, fails the test as
+// unmodelled: none falls to the quiet 404 the fake gives a route plexapi
+// does not read.
 func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 	methods := map[string]call{
 		"Accounts":     func(ctx context.Context, c *plexapi.Client) error { _, err := c.Accounts(ctx); return err },
@@ -547,6 +553,10 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 		"Children":     func(ctx context.Context, c *plexapi.Client) error { _, err := c.Children(ctx, "20"); return err },
 		"CountSectionItems": func(ctx context.Context, c *plexapi.Client) error {
 			_, err := c.CountSectionItems(ctx, "1", plexapi.MetadataTypeMovie)
+			return err
+		},
+		"CountSectionItems with no type": func(ctx context.Context, c *plexapi.Client) error {
+			_, err := c.CountSectionItems(ctx, "1", 0)
 			return err
 		},
 		"DisableSubtitles": func(ctx context.Context, c *plexapi.Client) error { return c.DisableSubtitles(ctx, 11) },
@@ -586,6 +596,10 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 		"SectionItems":    func(ctx context.Context, c *plexapi.Client) error { _, err := c.SectionItems(ctx, "1"); return err },
 		"SectionItemsPage": func(ctx context.Context, c *plexapi.Client) error {
 			_, _, err := c.SectionItemsPage(ctx, "1", plexapi.MetadataTypeMovie, plexapi.Page{Size: 5})
+			return err
+		},
+		"SectionItemsPage with no type from row 1": func(ctx context.Context, c *plexapi.Client) error {
+			_, _, err := c.SectionItemsPage(ctx, "1", 0, plexapi.Page{Start: 1, Size: 5})
 			return err
 		},
 		"Sections": func(ctx context.Context, c *plexapi.Client) error { _, err := c.Sections(ctx); return err },
@@ -638,8 +652,9 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 		"HistoryPath":          meta(plexapi.HistoryPath(0), nil),
 		"RecentlyAddedPath":    list(plexapi.RecentlyAddedPath("1", plexapi.MetadataTypeMovie, 0)),
 		"SectionItemsPagePath": list(plexapi.SectionItemsPagePath("1", plexapi.MetadataTypeMovie, plexapi.Page{Size: 5})),
-		"SectionItemsPath":     list(plexapi.SectionItemsPath("1")),
-		"SessionsPath":         meta(plexapi.SessionsPath(), nil),
+		"SectionItemsPagePath with no type from row 1": list(plexapi.SectionItemsPagePath("1", 0, plexapi.Page{Start: 1, Size: 5})),
+		"SectionItemsPath": list(plexapi.SectionItemsPath("1")),
+		"SessionsPath":     meta(plexapi.SessionsPath(), nil),
 		"SectionsPath": func(ctx context.Context, c *plexapi.Client) error {
 			_, err := c.FetchDirectory[plexapi.Section](ctx, plexapi.SectionsPath())
 			return err
@@ -661,11 +676,18 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 	for name, c := range builders {
 		rows["path "+name] = c
 	}
+	for _, name := range scriptOnlyRows {
+		if _, ok := rows[name]; !ok {
+			t.Errorf("scriptOnlyRows names %s, which has no row", name)
+		}
+	}
 	for name, call := range rows {
 		t.Run(name, func(t *testing.T) {
 			rec := &recorder{TB: t}
 			s := plextest.New(rec)
-			// Six items and six plays, so every walk reads a second page.
+			// Six items and six plays under a page cap of 5, so every call
+			// that pages reads a second page.
+			s.SetPageCap(5)
 			s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie})
 			items := make([]plexapi.Item, 6)
 			plays := make([]plexapi.HistoryEntry, 6)
@@ -687,9 +709,12 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			if len(s.Requests()) == 0 {
 				t.Fatal("the call sent nothing")
 			}
+			// A history walk weighs no history count, so its rowless last
+			// page ends it unconfirmed (docs/walks.md).
 			ir, walkEnd := errors.AsType[*plexapi.IncompleteReadError](err)
-			if err != nil && rec.unmodelled() == 0 && (!walkEnd || ir.Stop != plexapi.StopEndUnconfirmed) {
-				t.Errorf("err = %v with no unmodelled verdict (requests %q)", err, s.Requests())
+			served := err == nil && name != "WalkHistory" || name == "WalkHistory" && walkEnd && ir.Stop == plexapi.StopEndUnconfirmed
+			if want := !slices.Contains(scriptOnlyRows, name); served != want || served == (rec.unmodelled() > 0) {
+				t.Errorf("err = %v with %d unmodelled verdicts, want served from data %t (requests %q)", err, rec.unmodelled(), want, s.Requests())
 			}
 		})
 	}

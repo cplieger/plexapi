@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/cplieger/plexapi/v4"
 )
@@ -174,7 +176,18 @@ func (s *Server) unmodelled(what string) Answer {
 	return status(http.StatusInternalServerError)
 }
 
+var queryless = map[routeKind]string{
+	identityRoute: "GET /",
+	sectionsRoute: "GET /library/sections",
+	metadataRoute: "GET /library/metadata/<k>",
+	refreshRoute:  "PUT /library/metadata/<k>/refresh",
+	sessionsRoute: "GET /status/sessions",
+}
+
 func (s *Server) data(rt route, r *http.Request) Answer {
+	if template, ok := queryless[rt.kind]; ok && r.URL.RawQuery != "" {
+		return s.unmodelled("query term 1 of " + template)
+	}
 	switch rt.kind {
 	case identityRoute:
 		return s.encode(map[string]any{"MediaContainer": project(s.identity)})
@@ -211,30 +224,53 @@ func (s *Server) data(rt route, r *http.Request) Answer {
 	return own(http.StatusNotFound, notFoundBody)
 }
 
-// window is the page a request asks for. The query form wins over the
-// header form when both are present.
 type window struct {
 	start, size  int
 	asked, sized bool
 }
 
-func readWindow(r *http.Request, q query) window {
-	var w window
-	read := func(name string) (int, bool) {
+const (
+	startParam = "X-Plex-Container-Start"
+	sizeParam  = "X-Plex-Container-Size"
+)
+
+// readWindow reads the page a request asks for, the query form winning
+// over the header form. bad names a window parameter sent twice or holding
+// no row count.
+func readWindow(r *http.Request, q query) (w window, bad string) {
+	for _, name := range [2]string{startParam, sizeParam} {
 		v, ok := q.values[name]
 		if !ok {
-			v, ok = r.Header.Get(name), r.Header.Get(name) != ""
+			vs := r.Header.Values(name)
+			if len(vs) == 0 {
+				continue
+			}
+			if len(vs) > 1 {
+				return window{}, name
+			}
+			v = vs[0]
 		}
-		n, err := strconv.Atoi(v)
-		return n, ok && err == nil && n >= 0
+		n, ok := rowCount(v)
+		if !ok {
+			return window{}, name
+		}
+		w.asked = true
+		if name == startParam {
+			w.start = n
+		} else {
+			w.size, w.sized = n, true
+		}
 	}
-	if n, ok := read("X-Plex-Container-Start"); ok {
-		w.asked, w.start = true, n
+	return w, ""
+}
+
+// rowCount takes decimal digits only, where strconv.Atoi alone takes a sign.
+func rowCount(v string) (int, bool) {
+	if strings.Trim(v, "0123456789") != "" {
+		return 0, false
 	}
-	if n, ok := read("X-Plex-Container-Size"); ok {
-		w.asked, w.size, w.sized = true, n, true
-	}
-	return w
+	n, err := strconv.Atoi(v)
+	return n, err == nil
 }
 
 // span is the part of n matches the window and the page cap send.
@@ -269,44 +305,24 @@ func container(rows []any, key string, env map[string]any) map[string]any {
 	return map[string]any{"MediaContainer": mc}
 }
 
-// query is a request's query split into raw & tokens: a filter keeps its
-// literal ">=" spelling, as Plex reads it; every other value is decoded.
-// bad is the position of the first term the fake cannot read as one
-// parameter: undecodable or repeated.
 type query struct {
 	values  map[string]string
 	filters map[string]int64
-	names   []string
-	bad     int
+	terms   []term
+}
+
+// bad marks a term the fake cannot read: undecodable, repeated, or a
+// filter with no integer bound.
+type term struct {
+	name, value          string
+	bound                int64
+	filter, ignored, bad bool
 }
 
 var (
-	filterToken = regexp.MustCompile(`^([A-Za-z]+)>=(-?\d+)$`)
-	// An encoded or doubled comparator, which Plex ignores.
-	ignoredFilter = regexp.MustCompile(`^[A-Za-z]+(>|%3[Ee])+(=|%3[Dd])-?\d+$`)
+	comparatorTerm = regexp.MustCompile(`^([A-Za-z]+)((?:>|%3[Ee])+(?:=|%3[Dd]))(.*)$`)
+	integer        = regexp.MustCompile(`^-?\d+$`)
 )
-
-// The parameters each data route reads; any other is a query term the fake
-// does not model.
-var (
-	windowParams  = []string{"X-Plex-Container-Start", "X-Plex-Container-Size"}
-	listingParams = slices.Concat(windowParams, []string{"type", "sort", "file", "includeGuids"})
-	historyParams = slices.Concat(windowParams, []string{"sort"})
-)
-
-// unknown is the position (from 1) of the first term no known parameter
-// or modelled filter reads, 0 if none.
-func (q query) unknown(known []string) int {
-	if q.bad > 0 {
-		return q.bad
-	}
-	for i, name := range q.names {
-		if name != "" && !slices.Contains(known, name) {
-			return i + 1
-		}
-	}
-	return 0
-}
 
 func parseQuery(raw string) query {
 	q := query{values: map[string]string{}, filters: map[string]int64{}}
@@ -314,41 +330,113 @@ func parseQuery(raw string) query {
 		return q
 	}
 	for tok := range strings.SplitSeq(raw, "&") {
-		pos := len(q.names) + 1
-		if m := filterToken.FindStringSubmatch(tok); m != nil {
-			n, err := strconv.ParseInt(m[2], 10, 64)
-			if _, seen := q.filters[m[1]]; seen || err != nil {
-				q.flag(pos)
-			}
-			q.filters[m[1]] = n
-			q.names = append(q.names, "")
-			continue
+		t := readTerm(tok)
+		switch {
+		case t.ignored:
+		case t.filter:
+			_, seen := q.filters[t.name]
+			t.bad = t.bad || seen
+			q.filters[t.name] = t.bound
+		case t.name != "":
+			_, seen := q.values[t.name]
+			t.bad = t.bad || seen
+			q.values[t.name] = t.value
 		}
-		if ignoredFilter.MatchString(tok) {
-			q.names = append(q.names, "")
-			continue
-		}
-		name, value, _ := strings.Cut(tok, "=")
-		name, err1 := url.QueryUnescape(name)
-		value, err2 := url.QueryUnescape(value)
-		if _, seen := q.values[name]; seen || err1 != nil || err2 != nil || name == "" {
-			q.flag(pos)
-		}
-		q.values[name] = value
-		q.names = append(q.names, name)
+		q.terms = append(q.terms, t)
 	}
 	return q
 }
 
-func (q *query) flag(pos int) {
-	if q.bad == 0 {
-		q.bad = pos
+// readTerm reads a filter as Plex does, in the raw query: a literal ">="
+// and an integer bound. Plex ignores a comparator that is encoded or
+// doubled, whatever its operand; the fake does so on the route's filters.
+func readTerm(tok string) term {
+	if m := comparatorTerm.FindStringSubmatch(tok); m != nil {
+		if m[2] == ">=" {
+			n, err := strconv.ParseInt(m[3], 10, 64)
+			return term{name: m[1], bound: n, filter: true, bad: err != nil || !integer.MatchString(m[3])}
+		}
+		_, err := url.QueryUnescape(m[3])
+		return term{name: m[1], ignored: true, bad: err != nil}
 	}
+	name, value, _ := strings.Cut(tok, "=")
+	name, err1 := url.QueryUnescape(name)
+	value, err2 := url.QueryUnescape(value)
+	return term{name: name, value: value, bad: err1 != nil || err2 != nil}
+}
+
+type rules struct {
+	params   map[string]func(string) bool
+	template string
+	filters  []string
+}
+
+func (rl rules) models(t term) bool {
+	switch {
+	case t.bad:
+		return false
+	case t.ignored, t.filter:
+		return slices.Contains(rl.filters, t.name)
+	}
+	valid, known := rl.params[t.name]
+	return known && valid(t.value)
+}
+
+func isRowCount(v string) bool {
+	_, ok := rowCount(v)
+	return ok
+}
+
+func sortOf(fields ...string) func(string) bool {
+	return func(v string) bool {
+		_, _, ok := sortKey(v, fields...)
+		return ok
+	}
+}
+
+// A key no section has (held false) takes any type plexapi names, since
+// its answer is the 404.
+func listingRules(kind string, held bool) rules {
+	return rules{
+		template: "GET /library/sections/<key>/all",
+		params: map[string]func(string) bool{
+			startParam:     isRowCount,
+			sizeParam:      isRowCount,
+			"type":         func(v string) bool { return typeWords[v] != "" && (!held || listable(kind, v)) },
+			"sort":         sortOf(addedAt, updatedAt),
+			"file":         func(v string) bool { return v != "" },
+			"includeGuids": func(v string) bool { return v == "1" },
+		},
+		filters: []string{addedAt, updatedAt},
+	}
+}
+
+var historyRules = rules{
+	template: "GET /status/sessions/history/all",
+	params:   map[string]func(string) bool{startParam: isRowCount, sizeParam: isRowCount, "sort": sortOf(viewedAt)},
+	filters:  []string{viewedAt},
+}
+
+// check fails the test on the first query term rl does not model, then on
+// a window header the fake does not model. A verdict names the term's
+// position or the header, never a value.
+func (s *Server) check(r *http.Request, q query, rl rules) (window, Answer, bool) {
+	for i, t := range q.terms {
+		if !rl.models(t) {
+			return window{}, s.unmodelled(fmt.Sprintf("query term %d of %s", i+1, rl.template)), false
+		}
+	}
+	// The walk has refused a query window value, so bad names a header.
+	w, bad := readWindow(r, q)
+	if bad != "" {
+		return window{}, s.unmodelled(fmt.Sprintf("the %s header of %s", bad, rl.template)), false
+	}
+	return w, Answer{}, true
 }
 
 var typeWords = map[string]string{"1": "movie", "2": "show", "3": "season", "4": plexapi.TypeEpisode}
 
-func modelled(kind, typ string) bool {
+func listable(kind, typ string) bool {
 	switch kind {
 	case plexapi.SectionTypeMovie:
 		return typ == "" || typ == "1"
@@ -368,24 +456,24 @@ func sortKey(v string, fields ...string) (field string, desc, ok bool) {
 
 func (s *Server) listing(key string, r *http.Request) Answer {
 	i := slices.IndexFunc(s.sections, func(sec plexapi.Section) bool { return sec.Key == key })
-	if i < 0 {
-		return own(http.StatusNotFound, notFoundBody)
+	var kind string
+	if i >= 0 {
+		kind = s.sections[i].Type
 	}
-	kind := s.sections[i].Type
 	q := parseQuery(r.URL.RawQuery)
-	if a, ok := s.checkListing(kind, q); !ok {
+	w, a, ok := s.checkListing(r, q, kind, i >= 0)
+	if !ok {
 		return a
 	}
 	word := kind
-	if typ := q.values["type"]; typ != "" {
+	if typ, typed := q.values["type"]; typed {
 		word = typeWords[typ]
 	}
 	items := s.selectItems(key, word, q)
 	if v, ok := q.values["sort"]; ok {
 		sortItems(items, v)
 	}
-	guids := q.values["includeGuids"] == "1"
-	w := readWindow(r, q)
+	_, guids := q.values["includeGuids"]
 	start, end := s.span(len(items), w)
 	rows := make([]any, 0, end-start)
 	for _, it := range items[start:end] {
@@ -395,30 +483,24 @@ func (s *Server) listing(key string, r *http.Request) Answer {
 }
 
 // checkListing answers a listing the fake does not serve from data: an
-// unmodelled one fails the test, and a show section's file search with no
-// type gets Plex's 500. A verdict names the parameter, never its value.
-func (s *Server) checkListing(kind string, q query) (Answer, bool) {
-	if pos := q.unknown(listingParams); pos > 0 {
-		return s.unmodelled(fmt.Sprintf("query term %d of GET /library/sections/<key>/all", pos)), false
+// unmodelled one fails the test, a key no section has gets Plex's 404, and
+// a show section's file search with no type gets Plex's measured 500.
+func (s *Server) checkListing(r *http.Request, q query, kind string, held bool) (window, Answer, bool) {
+	w, a, ok := s.check(r, q, listingRules(kind, held))
+	if !ok {
+		return w, a, false
 	}
-	typ, typed := q.values["type"]
-	if typed && typ == "" || !modelled(kind, typ) {
-		return s.unmodelled(fmt.Sprintf("a listing of that type in a %q section", kind)), false
+	if !held {
+		return w, own(http.StatusNotFound, notFoundBody), false
 	}
-	for name := range q.filters {
-		if name != addedAt && name != updatedAt {
-			return s.unmodelled("a listing filter other than addedAt>= or updatedAt>="), false
-		}
+	_, typed := q.values["type"]
+	if !typed && !listable(kind, "") {
+		return w, s.unmodelled(fmt.Sprintf("a listing of a %q section", kind)), false
 	}
-	if v, ok := q.values["sort"]; ok {
-		if _, _, ok := sortKey(v, addedAt, updatedAt); !ok {
-			return s.unmodelled("a listing sort other than one addedAt or updatedAt key"), false
-		}
+	if _, search := q.values["file"]; search && !typed && kind == plexapi.SectionTypeShow {
+		return w, status(http.StatusInternalServerError), false
 	}
-	if _, search := q.values["file"]; search && typ == "" && kind == plexapi.SectionTypeShow {
-		return status(http.StatusInternalServerError), false
-	}
-	return Answer{}, true
+	return w, Answer{}, true
 }
 
 // sortItems orders by a modelled one-key sort, ties in fixture order.
@@ -457,10 +539,10 @@ func (s *Server) selectItems(key, word string, q query) []*plexapi.Item {
 }
 
 func holdsFile(it *plexapi.Item, file string) bool {
-	f := strings.ToLower(file)
+	f := fold(file)
 	for _, m := range it.Media {
 		for _, p := range m.Part {
-			if strings.Contains(strings.ToLower(p.File), f) {
+			if strings.Contains(fold(p.File), f) {
 				return true
 			}
 		}
@@ -468,41 +550,21 @@ func holdsFile(it *plexapi.Item, file string) bool {
 	return false
 }
 
-// checkHistory answers a history read the fake does not model, and reads
-// its sort.
-func (s *Server) checkHistory(q query) (desc, sorted bool, a Answer, ok bool) {
-	if pos := q.unknown(historyParams); pos > 0 {
-		return false, false, s.unmodelled(fmt.Sprintf("query term %d of GET /status/sessions/history/all", pos)), false
-	}
-	for name := range q.filters {
-		if name != viewedAt {
-			return false, false, s.unmodelled("a history filter other than viewedAt>="), false
-		}
-	}
-	v, given := q.values["sort"]
-	if !given {
-		return false, false, Answer{}, true
-	}
-	if _, desc, sorted = sortKey(v, viewedAt); !sorted {
-		return false, false, s.unmodelled("a history sort other than one viewedAt key"), false
-	}
-	return desc, true, Answer{}, true
-}
-
 func (s *Server) historyPage(r *http.Request) Answer {
 	q := parseQuery(r.URL.RawQuery)
-	desc, sorted, a, ok := s.checkHistory(q)
+	w, a, ok := s.check(r, q, historyRules)
 	if !ok {
 		return a
 	}
 	var rows []plexapi.HistoryEntry
 	for _, h := range s.history {
-		if n, ok := q.filters["viewedAt"]; ok && h.ViewedAt < n {
+		if n, ok := q.filters[viewedAt]; ok && h.ViewedAt < n {
 			continue
 		}
 		rows = append(rows, h)
 	}
-	if sorted {
+	if v, ok := q.values["sort"]; ok {
+		_, desc, _ := sortKey(v, viewedAt)
 		slices.SortStableFunc(rows, func(a, b plexapi.HistoryEntry) int {
 			if desc {
 				return cmp.Compare(b.ViewedAt, a.ViewedAt)
@@ -510,11 +572,26 @@ func (s *Server) historyPage(r *http.Request) Answer {
 			return cmp.Compare(a.ViewedAt, b.ViewedAt)
 		})
 	}
-	w := readWindow(r, q)
 	start, end := s.span(len(rows), w)
 	out := make([]any, 0, end-start)
 	for _, h := range rows[start:end] {
 		out = append(out, historyRow(h))
 	}
 	return s.encode(page(out, len(rows), w))
+}
+
+// fold lower-cases s and keeps each byte that is not UTF-8 as it is, where
+// strings.ToLower would turn it into U+FFFD and match another file name.
+func fold(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && n == 1 {
+			b.WriteByte(s[i])
+		} else {
+			b.WriteRune(unicode.ToLower(r))
+		}
+		i += n
+	}
+	return b.String()
 }
