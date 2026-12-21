@@ -72,6 +72,7 @@ func TestItemsByFilePathRefusesInput(t *testing.T) {
 		{name: "a bare UNC prefix", section: "1", mtype: MetadataTypeMovie, file: `\\`},
 		{name: "a UNC host with no share", section: "1", mtype: MetadataTypeMovie, file: `\\` + secret + `\`},
 		{name: "a UNC share with no host", section: "1", mtype: MetadataTypeMovie, file: `\\\` + secret},
+		{name: "a file that is not UTF-8", section: "1", mtype: MetadataTypeMovie, file: "/" + secret + "\xa9.mkv"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -324,6 +325,7 @@ func TestItemsByFile(t *testing.T) {
 			{section: "x", mtype: MetadataTypeMovie, file: probeMovie},
 			{section: "1", mtype: 2, file: probeMovie},
 			{section: "1", mtype: MetadataTypeMovie, file: "movies/a.mkv"},
+			{section: "1", mtype: MetadataTypeMovie, file: "/movies/caf\xa9.mkv"},
 		} {
 			if _, err := c.ItemsByFile(t.Context(), call.section, call.mtype, call.file); !IsInputError(err) {
 				t.Errorf("ItemsByFile(%q, %d, %q) err = %v, want *InputError", call.section, call.mtype, call.file, err)

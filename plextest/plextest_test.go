@@ -866,8 +866,7 @@ func TestFilePathsAreUTF8(t *testing.T) {
 			}
 		})
 	}
-	r := &recorder{TB: t}
-	s := plextest.New(r)
+	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
 	s.SetItems("1", movie("11", 1, 1, "/m/Café.mkv"))
 	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
@@ -876,10 +875,6 @@ func TestFilePathsAreUTF8(t *testing.T) {
 	}
 	if got, err := c.ItemsByFile(t.Context(), "1", plexapi.MetadataTypeMovie, "/m/Café.mkv"); err != nil || len(got) != 1 || got[0].RatingKey != "11" {
 		t.Errorf("ItemsByFile of a UTF-8 path = %+v, %v; want item 11", got, err)
-	}
-	got, err := c.ItemsByFile(t.Context(), "1", plexapi.MetadataTypeMovie, "/m/caf\xa9.mkv")
-	if errs := r.errors(); err == nil || len(errs) != 1 || !strings.Contains(errs[0], "query term 2 of GET /library/sections/<key>/all is not modelled") {
-		t.Errorf("ItemsByFile of a path that is not UTF-8 = %+v, %v (errors %q); want an error and the verdict on term 2", got, err, errs)
 	}
 }
 
