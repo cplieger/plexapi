@@ -705,8 +705,8 @@ func decodeFailure(method, route string, err error, target any) error {
 			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
 		}
 	}
-	// Permanent, which httpclient's predicate reads before an AttemptTimeout
-	// mark a field type's own error may carry; Error delegates, so the
+	// Permanent keeps the refusal terminal under a caller's MarkTransient or
+	// AttemptTimeout and past the rate-limit options; Error delegates, so the
 	// message a consumer logs is answerDecodeError's own.
 	return httpclient.Permanent(&answerDecodeError{method: method, route: route, cause: err})
 }
@@ -735,11 +735,8 @@ func (e *answerDecodeError) Unwrap() error { return e.cause }
 
 var _ httpclient.Transient = (*answerDecodeError)(nil)
 
-// IsTransient is false: the answer that was refused is the one the server
-// holds, so a retry decodes the same bytes. The method answers a direct call,
-// and decodeFailure's Permanent mark answers httpclient's predicate, which
-// reads a cause's shape and an AttemptTimeout mark a field type returned
-// before it reads this method.
+// IsTransient is false: the field refused a value the server holds, which a
+// retry reads again until the item changes.
 func (*answerDecodeError) IsTransient() bool { return false }
 
 // answerSafe returns ute carrying only the strings and the type this package

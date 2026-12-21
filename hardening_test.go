@@ -1327,6 +1327,15 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			if httpclient.IsTransient(fmt.Errorf("listing a section: %w", err)) {
 				t.Errorf("err = %v reports retryable under a caller's own wrap", err)
 			}
+			if !httpclient.IsPermanent(err) {
+				t.Errorf("err = %v, want it marked permanent", err)
+			}
+			if httpclient.IsTransient(httpclient.MarkTransient(err)) {
+				t.Errorf("err = %v reports retryable under a caller's MarkTransient", err)
+			}
+			if httpclient.IsTransient(httpclient.AttemptTimeout(err)) {
+				t.Errorf("err = %v reports retryable under a caller's AttemptTimeout", err)
+			}
 			if ade, ok := errors.AsType[*answerDecodeError](err); !ok {
 				t.Errorf("err = %v, want this package's decode error in the chain", err)
 			} else if ade.IsTransient() {
@@ -1551,9 +1560,8 @@ func (*invalidTargetField) UnmarshalJSON(b []byte) error {
 }
 
 // resetWrappingField is a caller-owned field type whose unmarshaler wraps a
-// connection reset, one of the causes httpclient.CauseOf reads as worth
-// another attempt, so a decode error that let the predicate reach its cause
-// would have a consumer re-send a request whose answer cannot change.
+// connection reset, a cause httpclient retries; the refusal stays terminal
+// whatever its cause reads.
 type resetWrappingField struct{}
 
 func (*resetWrappingField) UnmarshalJSON(b []byte) error {
@@ -1561,9 +1569,8 @@ func (*resetWrappingField) UnmarshalJSON(b []byte) error {
 }
 
 // timeoutMarkingField is a caller-owned field type whose unmarshaler returns
-// an error marked httpclient.AttemptTimeout, which httpclient's predicate
-// reads ahead of any IsTransient method, so a decode error carrying no
-// permanent mark reports a refused answer as worth another attempt.
+// an error marked httpclient.AttemptTimeout; the refusal stays terminal while
+// the mark stays in the chain.
 type timeoutMarkingField struct{}
 
 func (*timeoutMarkingField) UnmarshalJSON(b []byte) error {
