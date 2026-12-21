@@ -11,18 +11,22 @@
 // The setters take plexapi's own types and store deep copies. The fake
 // serves the identity, the sections, each section's listings, the item by
 // key and its refresh, the sessions and the history from them, each in
-// Plex's shape for its endpoint.
+// Plex's shape for its endpoint. A TranscodeSession flag that decoded from
+// no accepted form, or a Part.File that is not UTF-8, has no wire form and
+// fails the test at its setter.
 //
 // Answer, Queue and Hang script a request by its key, "METHOD target",
 // before the data. The target is exact unless its query is exactly "*",
 // which matches the path with any query. Requests lists every request
 // line in arrival order.
 //
-// Unless a script answers it, a data request with a query term or value
-// the fake does not model, a window header that supplies a count and holds
-// none or is sent twice, a listing of a section kind it does not list, or
-// a script-only route fails the test and answers a marked 500. Any other
-// path gets Plex's marked 404 for a route it does not serve.
+// Unless a script answers it, a request with the fake's token fails the
+// test and answers a marked 500 when it is a data request with a query
+// term or value the fake does not model, a listing or history read with a
+// window header the query does not override that is sent twice or holds
+// no row count, a listing of a section kind the fake does not list, or a
+// request to a script-only route. Any other path gets Plex's marked 404
+// for a route it does not serve.
 //
 // The rules, each endpoint's shape and the conventions no recorded Plex
 // answer measures are in

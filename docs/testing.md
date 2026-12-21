@@ -71,14 +71,14 @@ Every request needs the header `X-Plex-Token: plextest.Token`. A request with an
 - A marked 404 for a by-key path whose key `SetItems` does not hold, and for a route plexapi never reads.
 - A marked 401 otherwise.
 
-The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` and `/allLeaves`, and `/library/parts/<id>`. A key in a session or a script does not count as held. A request the token check refuses takes no hang and uses no script.
+The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` and `/allLeaves`, and `/library/parts/<id>`. A key in a session or a script does not count as held. A request the token check refuses takes no hang, uses no script and fails no test.
 
 ### Listings
 
 - `type=<n>` lists the section's items whose `Type` is that word: 1 `movie`, 2 `show`, 3 `season`, 4 `episode`. With no `type`, a movie section lists its movies and a show section its shows. A home-video section lists as a movie section.
 - A filter is `addedAt>=N` or `updatedAt>=N`, as Plex reads it in the raw query, with a literal `>=` and N in decimal digits, an optional `-` first, within an `int64`. Plex ignores a term whose comparator is encoded or doubled, such as `addedAt%3E=200`, `addedAt%3E%3D200` or `addedAt>>=200`, whatever its operand. So does the fake, on a field the route filters and an operand that decodes. On any other field such a term is unmodelled. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
 - `sort` takes one key, `addedAt` or `updatedAt`, with `:asc` or `:desc`. Items that tie keep the order you set them in.
-- `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A byte that is not UTF-8 matches only itself. A show section answers 500 to a file search with no `type`, as Plex does.
+- `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A show section answers 500 to a file search with no `type`, as Plex does.
 - A parameter's value is percent-decoded, so `+` and `%20` both read as a space and `%2B` as a plus. A filter's bound is read raw. plexapi sends a space as `%20`, because how Plex reads a bare `+` is not measured.
 - The window is `X-Plex-Container-Start` and `X-Plex-Container-Size`, each a row count in decimal digits within a Go `int`, read from the query or from the headers. When both are present, the query wins and the header is not read. A missing start is 0, and a missing size means every row from the start.
 - `SetPageCap(n)` caps every listing and history page served from data to n rows, an unwindowed one included. A cap of 0 or less removes it. A scripted answer is sent as given.
@@ -101,6 +101,7 @@ Each answer is written the way Plex writes that endpoint:
 - Every number keeps its exact digits. An empty string, a nil pointer and an empty array are left out, and so are an item's `addedAt` and `updatedAt` at 0 or less. Any other numeric zero is written, so a season 0 survives.
 - A stream's `selected`, `default`, `forced`, `hearingImpaired` and `visualImpaired` are sent only when true.
 - A session's hardware transcode flags are sent as `true` or `false`, and left out when nil. A flag that decoded from no accepted form fails the test at the setter.
+- A `Part.File` that is not UTF-8 fails the test at `SetItems` or `SetSessions`. JSON writes such a byte as U+FFFD, so the path a file search matched would not be the path your code reads.
 
 ## Script an answer
 
@@ -123,17 +124,17 @@ net/http then frames it as it frames any handler's answer, so the rules of [http
 
 ## Requests that fail your test
 
-Some requests plexapi can send are not modelled by the fake. Such a request fails your test with an error that names what to script, and the code under test gets a marked 500, unless a script answers it:
+Some requests plexapi can send are not modelled by the fake. Such a request, sent with the fake's token, fails your test with an error that names what to script, and the code under test gets a marked 500, unless a script answers it:
 
 - A route the fake serves only from scripts: `GET /library/metadata/<key>/children`, `GET /library/metadata/<key>/allLeaves`, `GET /library/all` with any query, `PUT /library/parts/<id>`, `GET /accounts`, `GET /media/providers`, `GET /statistics/resources`, `GET /statistics/bandwidth`, `GET /activities`, `GET /updater/status`, `GET /:/prefs` and `GET /identity`.
 - A query term the fake does not model, on any route it serves from data. The error names the first such term by its position, counted from 1, and never its text. Only listings and history model any term:
   - The window, on both, takes a row count.
-  - A listing's `type` takes a type the section lists: 1 in a movie section, and 2, 3 or 4 in a show section. Its `sort` takes one `addedAt` or `updatedAt` key, its `file` a path that is not empty, and its `includeGuids` only `1`. Its filters are `addedAt>=` and `updatedAt>=`.
+  - A listing's `type` takes a type the section lists: 1 in a movie section, and 2, 3 or 4 in a show section. Its `sort` takes one `addedAt` or `updatedAt` key, its `file` a path that is valid UTF-8 and not empty, and its `includeGuids` only `1`. Its filters are `addedAt>=` and `updatedAt>=`.
   - History's `sort` takes one `viewedAt` key, and its filter is `viewedAt>=`.
 
   Any other parameter is unmodelled, such as Plex's `id=` filter on a listing or `includePreferences=1` on an item by key. So are a parameter or filter sent twice, a filter whose bound is not a decimal integer, a term that does not decode, and an empty term such as the one a trailing `&` leaves. A bare `?` carries no term.
 - A listing with no `type` in a section the fake does not list, such as an artist or photo section. The error names the section's kind.
-- On a listing or history read, a window header that supplies a count the query does not, when it holds no row count or is sent twice. The error names the header.
+- On a listing or history read, a window header the query does not override, when it is sent twice, whatever its values, or holds no row count. The error names the header.
 
 Every other path gets Plex's marked 404 for a route it does not serve, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
 

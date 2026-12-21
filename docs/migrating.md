@@ -5,10 +5,15 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## plextest refuses file paths that are not UTF-8
+
+- A listing's `file` value that is not UTF-8 once decoded, such as `file=%A9.mkv`, now fails your test with a marked 500, named by its position. Before, plextest matched its bytes, so `%A9` matched a path holding `é`. A typed `ItemsByFile` sends such a value for a path that is not UTF-8.
+- `SetItems` and `SetSessions` fail your test on a `Part.File` that is not UTF-8. JSON writes such a byte as U+FFFD, so a typed `ItemsByFile` with that path found nothing and returned no error. Give the fixture a UTF-8 path.
+
 ## plextest refuses query values it does not model
 
-- Each of these requests now fails your test with a marked 500 and no longer gets an answer from data. Typed plexapi calls send none of them, so only a test that builds its own path or headers is affected. Fix the request, or script the answer.
-  - A blank or malformed window value, in the query or in a header the query does not override, which read as no window. Such a header sent twice fails the same way.
+- Each of these requests, sent with plextest's token, now fails your test with a marked 500 and no longer gets an answer from data. A request with another token, or none, still gets Plex's refusal. Typed plexapi calls send none of them, so only a test that builds its own path or headers is affected. Fix the request, or script the answer.
+  - A blank or malformed window value, in the query or in a header the query does not override, which read as no window. A header the query does not override that is sent twice fails the same way, whatever its values.
   - A listing's empty `file`, which matched every item with a part, and an `includeGuids` other than `1`, which read as absent.
   - Any query term on the identity, sections, sessions, item-by-key and refresh routes, such as `includePreferences=1` on an item, which these routes ignored.
   - An unmodelled query term on a listing of a key no section has, which got the 404.

@@ -2,6 +2,7 @@ package plextest
 
 import (
 	"slices"
+	"unicode/utf8"
 
 	"github.com/cplieger/plexapi/v4"
 )
@@ -31,7 +32,7 @@ func (s *Server) SetSections(sections ...plexapi.Section) {
 
 // SetItems replaces the items of one section. They are the catalog: the
 // section's listings, the item by key and its refresh, and the keys the
-// token check holds.
+// token check holds. A Part.File that is not UTF-8 fails the test.
 func (s *Server) SetItems(section string, items ...plexapi.Item) {
 	s.tb.Helper()
 	out := s.cloneItems(items)
@@ -41,7 +42,7 @@ func (s *Server) SetItems(section string, items ...plexapi.Item) {
 }
 
 // SetSessions replaces the playing items GET /status/sessions lists. They
-// are not catalog data.
+// are not catalog data. A Part.File that is not UTF-8 fails the test.
 func (s *Server) SetSessions(items ...plexapi.Item) {
 	s.tb.Helper()
 	out := s.cloneItems(items)
@@ -91,6 +92,11 @@ func (s *Server) cloneItems(items []plexapi.Item) []plexapi.Item {
 			it.Media[m].Part = slices.Clone(it.Media[m].Part)
 			for p := range it.Media[m].Part {
 				part := &it.Media[m].Part[p]
+				// JSON writes a byte that is not UTF-8 as U+FFFD, so the path a
+				// file search matched would not be the path the client reads.
+				if !utf8.ValidString(part.File) {
+					s.tb.Errorf("plextest: item %q: a Part.File that is not UTF-8 has no JSON form", it.RatingKey)
+				}
 				part.Size = clonePtr(part.Size)
 				part.Stream = slices.Clone(part.Stream)
 			}
