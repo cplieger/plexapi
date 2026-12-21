@@ -76,8 +76,8 @@ func (s *Server) cloneItems(items []plexapi.Item) []plexapi.Item {
 	out := make([]plexapi.Item, len(items))
 	for i := range items {
 		it := items[i]
-		// The wire leaves out a timestamp at 0 or less, which the client reads
-		// as 0, so the fake filters and sorts on 0 too.
+		// The wire leaves out an AddedAt or UpdatedAt at 0 or less, which the
+		// client reads as 0, so the fake filters and sorts on 0 too.
 		it.AddedAt, it.UpdatedAt = max(it.AddedAt, 0), max(it.UpdatedAt, 0)
 		it.LastViewedAt = clonePtr(it.LastViewedAt)
 		it.ViewCount = clonePtr(it.ViewCount)

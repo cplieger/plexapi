@@ -136,7 +136,7 @@ Some requests plexapi can send are not modelled by the fake. Such a request, sen
 - A listing with no `type` in a section the fake does not list, such as an artist or photo section. The error names the section's kind.
 - On a listing or history read, a window header the query does not override, when it is sent twice, whatever its values, or holds no row count. The error names the header.
 
-A route the fake does not serve gets Plex's marked 404, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
+A route the fake does not serve gets Plex's marked 404 when no script answers it, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
 
 ## Fixture conventions
 

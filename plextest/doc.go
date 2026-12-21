@@ -8,9 +8,9 @@
 //
 // The setters take plexapi's own types and store deep copies, from which
 // the fake serves the identity, the sections, their listings, the
-// item by key and its refresh, the sessions and the history, each in
-// Plex's shape for its endpoint. A TranscodeSession flag or a Part.File
-// with no wire form fails the test at its setter.
+// item by key and its refresh, the sessions and the history, in Plex's
+// shape for each endpoint. A TranscodeSession flag or a Part.File with no
+// wire form fails the test at its setter.
 //
 // Answer, Queue and Hang script a request by its key, "METHOD target",
 // before the data. The target is exact unless its query is exactly "*",
@@ -18,11 +18,11 @@
 //
 // Unless a script answers it, a request with the fake's token that the
 // fake does not model fails the test and answers a marked 500: a query
-// term or value it does not read, a window header the query does not
-// override that is sent twice or holds no row count, a listing of a
-// section kind it does not list, or a script-only route. A route it does
-// not serve gets Plex's marked 404.
+// term or value a data route does not read, a listing or history window
+// header the query does not override that is sent twice or holds no row
+// count, a listing of a section kind it does not list, or a script-only
+// route. An unscripted route it does not serve gets Plex's marked 404.
 //
-// The rules, the shapes and the conventions no recording measures are in
+// The rules, shapes and unmeasured conventions are in
 // https://github.com/cplieger/plexapi/blob/dev/docs/testing.md.
 package plextest

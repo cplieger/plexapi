@@ -831,7 +831,7 @@ func TestInvalidFlagIsASetupError(t *testing.T) {
 
 func TestFilePathsAreUTF8(t *testing.T) {
 	bad := movie("21", 1, 1, "/m/ok.mkv")
-	bad.Media[0].Part = append(bad.Media[0].Part, plexapi.Part{ID: 11, File: "/m/secretvalue\xa9.mkv"})
+	bad.Media = append(bad.Media, plexapi.Media{ID: 2, Part: []plexapi.Part{{ID: 12, File: "/m/two.mkv"}, {ID: 13, File: "/m/secretvalue\xa9.mkv"}}})
 	for name, tc := range map[string]struct {
 		set  func(*plextest.Server)
 		line string
@@ -844,11 +844,25 @@ func TestFilePathsAreUTF8(t *testing.T) {
 			s := plextest.New(r)
 			tc.set(s)
 			errs := r.errors()
-			if len(errs) != 1 || !strings.Contains(errs[0], `item "21", media 0, part 1: Part.File is not UTF-8`) || strings.Contains(errs[0], "secretvalue") {
+			if len(errs) != 1 || !strings.Contains(errs[0], `item "21", media 1, part 1: Part.File is not UTF-8`) || strings.Contains(errs[0], "secretvalue") {
 				t.Errorf("a Part.File that is not UTF-8: errors %q, want one setup error naming the part and not its path", errs)
 			}
-			if got := do(t, s, tc.line, true).body; !strings.Contains(got, `"file":"/m/ok.mkv"`) || strings.Contains(got, "secretvalue") {
-				t.Errorf("%s = %s, want the bad part stored with no file and the other kept", tc.line, got)
+			var files [][]string
+			for _, row := range rows(t, do(t, s, tc.line, true)) {
+				for _, m := range row["Media"].([]any) {
+					var parts []string
+					for _, p := range m.(map[string]any)["Part"].([]any) {
+						f, ok := p.(map[string]any)["file"].(string)
+						if !ok {
+							f = "(none)"
+						}
+						parts = append(parts, f)
+					}
+					files = append(files, parts)
+				}
+			}
+			if want := [][]string{{"/m/ok.mkv"}, {"/m/two.mkv", "(none)"}}; !reflect.DeepEqual(files, want) {
+				t.Errorf("%s part files = %q, want %q: the bad part stored with no file, every other part kept", tc.line, files, want)
 			}
 		})
 	}
