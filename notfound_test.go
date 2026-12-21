@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/masked"
 )
 
 // Every 404 flavour the library distinguishes, each driven by a recorded
@@ -1612,6 +1614,133 @@ func TestBodyCutAfterItsValueIsAnUnfinishedTransfer(t *testing.T) {
 	if strings.Contains(err.Error(), "data after the JSON value") {
 		t.Errorf("message %q names appended data, which a cut transfer does not carry", err)
 	}
+}
+
+// TestFailedReadIsAFailedTransfer pins the other edge of that rule: a body
+// ends only on io.EOF itself. A read that fails, joining or wrapping io.EOF,
+// arriving with the value's last bytes before an io.EOF, or under a value a
+// field refused, is a transfer that failed, and its text reaches the error
+// only as httpclient reduces it. An app's own WithHTTPClient transport is what
+// hands back such a body.
+func TestFailedReadIsAFailedTransfer(t *testing.T) {
+	const (
+		value   = `{"MediaContainer":{"size":1}}`
+		refused = `{"MediaContainer":{"size":"one"}}`
+		planted = "reader-planted-text"
+	)
+	errRead := errors.New("checksum mismatch")
+	tests := []struct {
+		name  string
+		reads []bodyRead
+		// want is the start of the error's message, empty for a body that
+		// decodes.
+		want string
+	}{
+		{name: "io.EOF with the value's last bytes", reads: []bodyRead{{value, io.EOF}}},
+		{
+			name:  "a joined io.EOF after the value",
+			reads: []bodyRead{{value, nil}, {"", errors.Join(io.EOF, errRead)}},
+			want:  "plex GET /x: reading body: ",
+		},
+		{
+			name:  "a wrapped io.EOF after the value",
+			reads: []bodyRead{{value, nil}, {"", fmt.Errorf("closing: %w", io.EOF)}},
+			want:  "plex GET /x: reading body: ",
+		},
+		{
+			name:  "a failed read with the value's last bytes, then io.EOF",
+			reads: []bodyRead{{value, errRead}, {"", io.EOF}},
+			want:  "plex GET /x: reading body: ",
+		},
+		{
+			name:  "a failed read with the value's last bytes, then more bytes",
+			reads: []bodyRead{{value, errRead}, {" {}", nil}},
+			want:  "plex GET /x: reading body: ",
+		},
+		{
+			name:  "a failed read with the last bytes of a value a field refuses",
+			reads: []bodyRead{{refused, errRead}, {"", io.EOF}},
+			want:  "plex GET /x: reading body: ",
+		},
+		{
+			name:  "a wrapper of io.ErrUnexpectedEOF with text of its own",
+			reads: []bodyRead{{value, nil}, {"", fmt.Errorf("cut at %s: %w", planted, io.ErrUnexpectedEOF)}},
+			want:  "plex GET /x: reading body: ",
+		},
+		{
+			name:  "io.ErrUnexpectedEOF itself after the value",
+			reads: []bodyRead{{value, nil}, {"", io.ErrUnexpectedEOF}},
+			want:  "plex GET /x: decoding response: unexpected EOF",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := New("http://127.0.0.1:32400", masked.NewSecret("tok"), WithMaxAttempts(1),
+				WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(&scriptedBody{reads: tt.reads}),
+						Request:    r,
+					}, nil
+				})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				MediaContainer struct {
+					Size int `json:"size"`
+				} `json:"MediaContainer"`
+			}
+			err = c.Get(t.Context(), "/x", &got)
+			if tt.want == "" {
+				if err != nil || got.MediaContainer.Size != 1 {
+					t.Fatalf("Get = %v with size %d, want the value decoded", err, got.MediaContainer.Size)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Get = nil error, want the failed transfer reported")
+			}
+			if !strings.HasPrefix(err.Error(), tt.want) {
+				t.Errorf("err = %q, want it to start with %q", err, tt.want)
+			}
+			if IsUnknownAnswer(err) {
+				t.Errorf("err = %v reads as an unusable answer, want a transfer that did not finish", err)
+			}
+			for _, r := range []string{err.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%#v", err)} {
+				if strings.Contains(r, planted) {
+					t.Errorf("%q renders the reader's own text", r)
+				}
+			}
+		})
+	}
+}
+
+// bodyRead is one result scriptedBody returns.
+type bodyRead struct {
+	data string
+	err  error
+}
+
+// scriptedBody returns its reads in order, each read's error with its last
+// byte, then io.EOF, the way an app's own body reader may, whose error does
+// not stand once returned.
+type scriptedBody struct{ reads []bodyRead }
+
+func (b *scriptedBody) Read(p []byte) (int, error) {
+	if len(b.reads) == 0 {
+		return 0, io.EOF
+	}
+	r := &b.reads[0]
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if r.data != "" {
+		return n, nil
+	}
+	err := r.err
+	b.reads = b.reads[1:]
+	return n, err
 }
 
 // TestUnusable200IsUnknownAnswer pins the one rule a 200 follows: a body that

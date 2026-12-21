@@ -1048,12 +1048,12 @@ func hostnameMismatchServer(t *testing.T) (base string, pemBytes []byte) {
 	return strings.Replace(srv.URL, "127.0.0.1", "localhost", 1), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// TestReasonPhraseNeverReachesError plants credentialToken in each place a
+// TestHostileAnswerNeverRendersTheToken plants credentialToken in each place a
 // hostile server, a proxy or a man in the middle writes into an answer, then
 // asserts that no rendering a consumer logs carries it: the message, %+v and
 // %#v of every error in the chain, and every slog line the call wrote. The
 // transport shapes this package has not closed are the tripwire's below.
-func TestReasonPhraseNeverReachesError(t *testing.T) {
+func TestHostileAnswerNeverRendersTheToken(t *testing.T) {
 	const tok = credentialToken
 	client := func(t *testing.T, base string, opts ...Option) *Client {
 		t.Helper()
@@ -1307,9 +1307,6 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			if !errors.Is(err, syscall.ECONNRESET) {
 				t.Errorf("err = %v, want the field type's wrapped reset in the chain", err)
 			}
-			if httpclient.IsTransient(err) {
-				t.Errorf("err = %v reports a value a field refused as worth another attempt", err)
-			}
 			return err
 		}},
 		{name: "JSON field type returning an attempt timeout", causeUnbounded: true, call: func(t *testing.T) error {
@@ -1321,26 +1318,6 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			if !httpclient.IsAttemptTimeout(err) {
 				t.Errorf("err = %v, want the field type's own retry mark in the chain", err)
 			}
-			if httpclient.IsTransient(err) {
-				t.Errorf("err = %v reports a value a field refused as worth another attempt", err)
-			}
-			if httpclient.IsTransient(fmt.Errorf("listing a section: %w", err)) {
-				t.Errorf("err = %v reports retryable under a caller's own wrap", err)
-			}
-			if !httpclient.IsPermanent(err) {
-				t.Errorf("err = %v, want it marked permanent", err)
-			}
-			if httpclient.IsTransient(httpclient.MarkTransient(err)) {
-				t.Errorf("err = %v reports retryable under a caller's MarkTransient", err)
-			}
-			if httpclient.IsTransient(httpclient.AttemptTimeout(err)) {
-				t.Errorf("err = %v reports retryable under a caller's AttemptTimeout", err)
-			}
-			if ade, ok := errors.AsType[*answerDecodeError](err); !ok {
-				t.Errorf("err = %v, want this package's decode error in the chain", err)
-			} else if ade.IsTransient() {
-				t.Error("answerDecodeError.IsTransient() = true, want false")
-			}
 			return err
 		}},
 		{name: "JSON field type wrapping the body's EOF", causeUnbounded: true, call: func(t *testing.T) error {
@@ -1351,9 +1328,6 @@ func TestReasonPhraseNeverReachesError(t *testing.T) {
 			err := c.Get(t.Context(), "/x", &out)
 			if !errors.Is(err, io.EOF) {
 				t.Errorf("err = %v, want the field type's wrapped io.EOF in the chain", err)
-			}
-			if strings.Contains(err.Error(), "reading body") {
-				t.Errorf("err = %q reports a value a field refused as a failed transfer", err)
 			}
 			return err
 		}},
@@ -1422,6 +1396,65 @@ func (*typeErrorField) UnmarshalJSON(b []byte) error {
 		Type:   reflect.TypeFor[typeErrorField](),
 		Struct: value,
 		Field:  value,
+	}
+}
+
+// TestRefusedFieldIsFinal pins the verdict on an answer whose value a field
+// type refused: the same answer comes back next time, so whatever the field
+// type's own error carries, a reset, an attempt mark or the body's io.EOF, no
+// reading of the error, under a caller's own wrap or mark included, asks for
+// another attempt, and none reads as a transfer that failed.
+func TestRefusedFieldIsFinal(t *testing.T) {
+	tests := []struct {
+		name string
+		out  any
+	}{
+		{name: "a wrapped connection reset", out: &struct {
+			Field resetWrappingField `json:"field"`
+		}{}},
+		{name: "an attempt timeout", out: &struct {
+			Field timeoutMarkingField `json:"field"`
+		}{}},
+		{name: "the body's io.EOF", out: &struct {
+			Field eofQuotingField `json:"field"`
+		}{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := New(rawServer(t, answer200("application/json", `{"field":"v"}`)), masked.NewSecret("tok"), WithMaxAttempts(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.Get(t.Context(), "/x", tt.out)
+			if err == nil {
+				t.Fatal("Get = nil error, want the refused field reported")
+			}
+			readings := []struct {
+				name string
+				err  error
+			}{
+				{name: "the error", err: err},
+				{name: "a caller's wrap", err: fmt.Errorf("listing a section: %w", err)},
+				{name: "a caller's MarkTransient", err: httpclient.MarkTransient(err)},
+				{name: "a caller's AttemptTimeout", err: httpclient.AttemptTimeout(err)},
+			}
+			for _, r := range readings {
+				if httpclient.IsTransient(r.err) {
+					t.Errorf("%s reports a value a field refused as worth another attempt: %v", r.name, r.err)
+				}
+			}
+			if !httpclient.IsPermanent(err) {
+				t.Errorf("err = %v, want it marked permanent", err)
+			}
+			if ade, ok := errors.AsType[*answerDecodeError](err); !ok {
+				t.Errorf("err = %v, want this package's decode error in the chain", err)
+			} else if ade.IsTransient() {
+				t.Error("answerDecodeError.IsTransient() = true, want false")
+			}
+			if strings.Contains(err.Error(), "reading body") {
+				t.Errorf("err = %q reports a value a field refused as a failed transfer", err)
+			}
+		})
 	}
 }
 
