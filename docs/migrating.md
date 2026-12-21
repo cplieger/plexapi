@@ -8,7 +8,9 @@ between the version you pin and the one you are moving to, run
 ## ItemsByFile refuses a path that is not UTF-8
 
 - `ItemsByFile` returns `*InputError` for a path that is not valid UTF-8, before any request, as it does for a path that is not absolute. Before, it sent the path and returned an empty slice with no error, because JSON decodes such a byte as U+FFFD, so no answer could name the file. Handle it where you handle the other `*InputError` refusals, since `ItemsByFile` cannot search for such a path.
-- plexapi now requires httpclient/v2 v2.0.0-dev.24, so your module builds with it too. Code that only calls plexapi changes nothing. If your code calls httpclient itself, follow the section "Each failed attempt is read once" of httpclient's [migrating notes](https://github.com/cplieger/go/blob/main/httpclient/docs/migrating.md). It asks for `errors.As` in place of a type assertion on a `LogSafeError` result or a `GetBytes` status error, and for `errors.Is` in place of `==` on a reduced error. Under `WithAttemptTimeout`, return the deadline itself.
+- plexapi now requires at least `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.24, so your module builds with it too. Code that only calls plexapi and matches its errors with `errors.Is` and `errors.As` changes nothing.
+- An observer you pass to `WithObserver` receives the built-in transport's httpclient records, and an error your `WithProxy` or `WithTVProxy` function returns is read by httpclient's rules. Treat both as code that calls httpclient itself.
+- For code that calls httpclient itself, follow the section "Each failed attempt is read once, and every answer comes from that read" of httpclient's [migrating notes](https://github.com/cplieger/go/blob/dev/httpclient/docs/migrating.md#each-failed-attempt-is-read-once-and-every-answer-comes-from-that-read). It asks for `errors.As` in place of a type assertion on a `LogSafeError` result or a `GetBytes` status error, and for `errors.Is` in place of `==` on a reduced error. Under `WithAttemptTimeout`, return the deadline itself.
 
 ## plextest refuses file paths that are not UTF-8
 
