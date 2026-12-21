@@ -324,6 +324,7 @@ func TestItemsByFile(t *testing.T) {
 			{section: "x", mtype: MetadataTypeMovie, file: probeMovie},
 			{section: "1", mtype: 2, file: probeMovie},
 			{section: "1", mtype: MetadataTypeMovie, file: "movies/a.mkv"},
+			{section: "1", mtype: MetadataTypeMovie, file: "/movies/caf\xa9.mkv"},
 		} {
 			if _, err := c.ItemsByFile(t.Context(), call.section, call.mtype, call.file); !IsInputError(err) {
 				t.Errorf("ItemsByFile(%q, %d, %q) err = %v, want *InputError", call.section, call.mtype, call.file, err)

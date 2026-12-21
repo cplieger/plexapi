@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Path builders own every modelled endpoint's wire grammar: its path, Plex's
@@ -240,8 +241,8 @@ const fileSearchRows = 100
 // section's items of metadataType whose part's file Plex matches against
 // file. It refuses an invalid section key, a type other than
 // MetadataTypeMovie or MetadataTypeEpisode (a show section answers 500 to no
-// type, testdata/README.md) and a file that is not absolute, each as
-// *InputError rendering neither the key nor the file.
+// type, testdata/README.md) and a file that is not absolute or not valid
+// UTF-8, each as *InputError rendering neither the key nor the file.
 func itemsByFilePath(section RatingKey, metadataType int, file string) (Path, error) {
 	if err := section.Validate(); err != nil {
 		return Path{}, err
@@ -251,6 +252,11 @@ func itemsByFilePath(section RatingKey, metadataType int, file string) (Path, er
 	}
 	if !serverAbsolute(file) {
 		return Path{}, refuse("invalid file path for a file search: it must be absolute on the server")
+	}
+	// encoding/json decodes a byte that is not UTF-8 as U+FFFD, so no
+	// answer's part file could equal such a path.
+	if !utf8.ValidString(file) {
+		return Path{}, refuse("invalid file path for a file search: it must be valid UTF-8")
 	}
 	// The captures sent a space as %20; how Plex reads a '+' there is
 	// unmeasured. QueryEscape writes a literal '+' as %2B, so none is lost.

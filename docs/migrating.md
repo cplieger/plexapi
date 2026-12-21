@@ -5,6 +5,10 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## ItemsByFile refuses a path that is not UTF-8
+
+- `ItemsByFile` returns `*InputError` for a path that is not valid UTF-8, before any request, as it does for a path that is not absolute. Before, it sent the path and returned an empty slice with no error, because JSON decodes such a byte as U+FFFD, so no answer could name the file. Handle it where you handle the other `*InputError` refusals. Plex cannot be asked about such a path.
+
 ## plextest refuses file paths that are not UTF-8
 
 - A listing's `file` value that is not UTF-8 once decoded, such as `file=%A9.mkv`, sent with plextest's token and answered by no script, now fails your test with a marked 500, named by its position. Before, plextest matched its bytes, so `%A9` matched a path holding `é`. A typed `ItemsByFile` sends such a value for a path that is not UTF-8. Use a UTF-8 path, or script the answer to test malformed input.

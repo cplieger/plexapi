@@ -258,8 +258,8 @@ func itemsByGUIDPath(guid string) string {
 // case-insensitive substring, so a row it matched on another file is dropped.
 // No match is an empty, non-nil slice. An answer that does not account for
 // every match is *UnknownAnswerError with code 200 (docs/how-it-works.md), and
-// an invalid key, another type or a file not absolute on the server is
-// *InputError, nothing sent.
+// an invalid key, another type, or a file that is not absolute on the server
+// or not valid UTF-8 is *InputError, nothing sent.
 func (c *Client) ItemsByFile(ctx context.Context, section RatingKey, metadataType int, file string) ([]Item, error) {
 	path, err := itemsByFilePath(section, metadataType, file)
 	if err != nil {
