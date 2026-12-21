@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,8 +31,9 @@ var errClosed = errors.New("plextest: server closed")
 // (http.ResponseWriter): it may add Date, Content-Length and a sniffed
 // Content-Type, and sends no body where HTTP allows none.
 type Answer struct {
-	// Header is copied with each name canonicalised. X-Plex-Protocol: 1.0 is
-	// set when it is absent or blank.
+	// Header is copied with each name canonicalised, names that differ only
+	// in case merging in sorted order. Blank X-Plex-Protocol values are
+	// dropped, and X-Plex-Protocol: 1.0 is set when none is left.
 	Header http.Header
 	Body   string
 	// Status 0 is 200.
@@ -256,14 +259,18 @@ func (s *Server) validKey(key string) bool {
 
 func prepare(a Answer) Answer {
 	h := http.Header{}
-	for name, values := range a.Header {
+	for _, name := range slices.Sorted(maps.Keys(a.Header)) {
 		key := http.CanonicalHeaderKey(name)
-		h[key] = append(h[key], values...)
+		h[key] = append(h[key], a.Header[name]...)
 	}
-	if a.Unmarked {
-		h.Del(protocolHeader)
-	} else if strings.TrimSpace(h.Get(protocolHeader)) == "" {
-		h.Set(protocolHeader, protocolVersion)
+	marker := slices.DeleteFunc(h[protocolHeader], func(v string) bool { return strings.TrimSpace(v) == "" })
+	switch {
+	case a.Unmarked:
+		delete(h, protocolHeader)
+	case len(marker) == 0:
+		h[protocolHeader] = []string{protocolVersion}
+	default:
+		h[protocolHeader] = marker
 	}
 	a.Header = h
 	return a

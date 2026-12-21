@@ -27,15 +27,35 @@ import (
 // out (docs/testing.md: a numeric zero is written).
 var zeroWritten = []string{"channels", "index", "librarySectionID", "parentIndex", "year"}
 
-// reads are wire names plexapi reads, by level. Where a recording carries
-// one, plexapi's model must hold it too: a tag that stops matching drops
-// the field from the seed and the model alike, so the comparison would no
-// longer see it.
+// reads are the wire names plexapi's types model, by level, written out
+// apart from the Go tags. Where a recording carries one, plexapi's model
+// must hold it too: a tag that stops matching drops the field from the
+// seed and the model alike, so the comparison would no longer see it.
 var reads = map[string][]string{
-	"row":    {"ratingKey", "key", "type", "title", "addedAt", "updatedAt", "Media", "Guid", "Label"},
-	"Media":  {"id", "videoResolution", "videoCodec", "bitrate", "Part"},
-	"Part":   {"id", "file", "size", "decision", "Stream"},
-	"Stream": {"id", "streamType", "languageCode", "codec", "selected", "default", "forced", "key"},
+	"row": {
+		"lastViewedAt", "viewCount", "User", "TranscodeSession", "Session", "Player", "grandparentRatingKey", "key",
+		"ratingKey", "grandparentKey", "title", "parentTitle", "grandparentTitle", "type", "guid", "librarySectionTitle",
+		"sessionKey", "parentRatingKey", "Guid", "Media", "Label", "addedAt", "updatedAt", "viewedAt", "year", "index",
+		"parentIndex", "librarySectionID", "accountID",
+	},
+	"Guid":  {"id"},
+	"Label": {"tag"},
+	"Media": {"videoResolution", "videoCodec", "Part", "id", "bitrate"},
+	"Part":  {"size", "file", "decision", "Stream", "id"},
+	"Stream": {
+		"key", "languageCode", "languageTag", "displayTitle", "extendedDisplayTitle", "title", "codec",
+		"audioChannelLayout", "id", "streamType", "channels", "selected", "default", "forced", "hearingImpaired",
+		"visualImpaired",
+	},
+	"User":    {"title", "id"},
+	"Player":  {"device", "product", "state", "machineIdentifier", "local"},
+	"Session": {"location", "bandwidth"},
+	"TranscodeSession": {
+		"transcodeHwRequested", "transcodeHwFullPipeline", "transcodeHwDecoding", "transcodeHwEncoding", "videoDecision",
+		"audioDecision", "subtitleDecision", "sourceVideoCodec", "sourceAudioCodec", "videoCodec", "audioCodec",
+	},
+	"Directory": {"scannedAt", "key", "title", "type", "Location"},
+	"Location":  {"path", "id"},
 }
 
 // holds checks, level by level, that m models every name reads lists that
@@ -184,12 +204,11 @@ func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
 	}
 	var typed envelope
 	decodeNumbers(t, want, &typed)
-	m := model(t, typed.MediaContainer.Metadata)
+	m, level := model(t, typed.MediaContainer.Metadata), "row"
 	if rowsKey == "Directory" {
-		m = model(t, typed.MediaContainer.Directory)
-	} else {
-		holds(t, name, "row", m, w.MediaContainer[rowsKey])
+		m, level = model(t, typed.MediaContainer.Directory), "Directory"
 	}
+	holds(t, name, level, m, w.MediaContainer[rowsKey])
 	same(t, name, m, g.MediaContainer[rowsKey], w.MediaContainer[rowsKey])
 }
 

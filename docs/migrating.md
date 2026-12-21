@@ -5,6 +5,14 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## plextest refuses query values it does not model
+
+- A listing or history read whose window, `type`, `sort`, `file` or `includeGuids` value plextest does not model now fails your test and answers a marked 500, as an unknown query term does. Before, a blank or malformed window read as none, an empty `file` matched every item, and an `includeGuids` other than `1` read as absent. Typed plexapi calls never send these values, so only a test that builds its own path or headers is affected. Fix the value, or script the answer. [Testing with plextest](testing.md#requests-that-fail-your-test) lists the values each parameter takes.
+- A window header that holds no row count, or is sent twice, fails your test the same way, and the error names the header.
+- The error names the first term plextest does not read, by its position.
+- A term whose comparator is encoded or doubled, such as `addedAt%3E=200`, is ignored however its number is spelled, as Plex ignores it.
+- In a scripted `Answer`, header names that differ only in case merge in sorted order, and a blank `X-Plex-Protocol` value no longer hides another one.
+
 ## A fake Plex server for tests
 
 - The new package `github.com/cplieger/plexapi/v4/plextest` is a fake Plex Media Server for your tests. Nothing changes for code that does not import it. To replace a fake of your own, see [Testing with plextest](testing.md).
