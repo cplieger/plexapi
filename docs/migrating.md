@@ -7,10 +7,10 @@ between the version you pin and the one you are moving to, run
 
 ## A body ends only on io.EOF itself
 
-- A body whose reader returns an error that wraps or joins `io.EOF`, or returns an error with its last bytes and then `io.EOF`, now fails the read as `reading body`, with the error reduced by `httpclient.LogSafeError` and its retry verdict as httpclient reads it. Before, the read decoded the value and returned no error. Only a body from your own `WithHTTPClient` transport does this: net/http's own bodies end with `io.EOF` itself and keep returning a read error once it happened.
-- An error that wraps `io.ErrUnexpectedEOF` with text of its own now arrives the same way, under `reading body` and reduced, so that text no longer reaches the message. `io.ErrUnexpectedEOF` itself, a transfer cut short of its promised length, still arrives under `decoding response` and unwraps to it.
-- A read that fails with the last bytes of a value one of your field types refuses is reported as the failed read, not as the refusal.
-- plexapi now requires at least `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.26. Code that only calls plexapi and matches its errors with `errors.Is` and `errors.As` changes nothing.
+- A read that fails is now reported as `reading body`, with the error reduced by `httpclient.LogSafeError` and its retry verdict as httpclient reads it. That includes an error that wraps or joins `io.EOF`, and an error that comes with the body's last bytes when the next read returns `io.EOF`. Before, the value decoded and the call returned no error. Only a body from your own `WithHTTPClient` transport reads this way.
+- When a read fails with the last bytes of a value that one of your field types also refuses, the call reports the failed read, not the refusal. `errors.As` no longer finds the field's error, and `IsTransient` follows the read error. This can happen with the built-in transport too, for example when a compressed body's last bytes are cut off.
+- An error that wraps `io.ErrUnexpectedEOF` with text of its own is reported the same way, so its text no longer reaches the message. `io.ErrUnexpectedEOF` itself, a transfer cut short of its promised length, still arrives under `decoding response` and unwraps to it.
+- plexapi now requires at least `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.26.
 
 ## ItemsByFile refuses a path that is not UTF-8
 

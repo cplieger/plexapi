@@ -1051,7 +1051,8 @@ func hostnameMismatchServer(t *testing.T) (base string, pemBytes []byte) {
 // TestHostileAnswerNeverRendersTheToken plants credentialToken in each place a
 // hostile server, a proxy or a man in the middle writes into an answer, then
 // asserts that no rendering a consumer logs carries it: the message, %+v and
-// %#v of every error in the chain, and every slog line the call wrote. The
+// %#v of every error in the chain (of the returned error alone where a row's
+// cause is unbounded), and every slog line the call wrote. The
 // transport shapes this package has not closed are the tripwire's below.
 func TestHostileAnswerNeverRendersTheToken(t *testing.T) {
 	const tok = credentialToken
@@ -1399,35 +1400,39 @@ func (*typeErrorField) UnmarshalJSON(b []byte) error {
 	}
 }
 
-// TestRefusedFieldIsFinal pins the verdict on an answer whose value a field
-// type refused: the same answer comes back next time, so whatever the field
-// type's own error carries, a reset, an attempt mark or the body's io.EOF, no
-// reading of the error, under a caller's own wrap or mark included, asks for
-// another attempt, and none reads as a transfer that failed.
+// TestRefusedFieldIsFinal pins the verdict on a value a field type refused:
+// the same answer comes back next time, whatever the field's own error carries.
 func TestRefusedFieldIsFinal(t *testing.T) {
 	tests := []struct {
 		name string
+		body string
 		out  any
 	}{
-		{name: "a wrapped connection reset", out: &struct {
+		{name: "a wrapped connection reset", body: `{"field":"v"}`, out: &struct {
 			Field resetWrappingField `json:"field"`
 		}{}},
-		{name: "an attempt timeout", out: &struct {
+		{name: "an attempt timeout", body: `{"field":"v"}`, out: &struct {
 			Field timeoutMarkingField `json:"field"`
 		}{}},
-		{name: "the body's io.EOF", out: &struct {
+		{name: "the body's io.EOF", body: `{"field":"v"}`, out: &struct {
 			Field eofQuotingField `json:"field"`
+		}{}},
+		{name: "a wrapped io.ErrUnexpectedEOF", body: `{"field":"{\"a\":"}`, out: &struct {
+			Field embeddingField `json:"field"`
 		}{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := New(rawServer(t, answer200("application/json", `{"field":"v"}`)), masked.NewSecret("tok"), WithMaxAttempts(1))
+			c, err := New(rawServer(t, answer200("application/json", tt.body)), masked.NewSecret("tok"), WithMaxAttempts(1))
 			if err != nil {
 				t.Fatal(err)
 			}
 			err = c.Get(t.Context(), "/x", tt.out)
 			if err == nil {
 				t.Fatal("Get = nil error, want the refused field reported")
+			}
+			if !strings.HasPrefix(err.Error(), "plex GET /x: decoding response: ") {
+				t.Errorf("err = %q, want a decoding-response error", err)
 			}
 			readings := []struct {
 				name string
@@ -1445,14 +1450,6 @@ func TestRefusedFieldIsFinal(t *testing.T) {
 			}
 			if !httpclient.IsPermanent(err) {
 				t.Errorf("err = %v, want it marked permanent", err)
-			}
-			if ade, ok := errors.AsType[*answerDecodeError](err); !ok {
-				t.Errorf("err = %v, want this package's decode error in the chain", err)
-			} else if ade.IsTransient() {
-				t.Error("answerDecodeError.IsTransient() = true, want false")
-			}
-			if strings.Contains(err.Error(), "reading body") {
-				t.Errorf("err = %q reports a value a field refused as a failed transfer", err)
 			}
 		})
 	}

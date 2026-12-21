@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/cplieger/go/httpclient/v2"
@@ -1617,73 +1618,79 @@ func TestBodyCutAfterItsValueIsAnUnfinishedTransfer(t *testing.T) {
 }
 
 // TestFailedReadIsAFailedTransfer pins the other edge of that rule: a body
-// ends only on io.EOF itself. A read that fails, joining or wrapping io.EOF,
-// arriving with the value's last bytes before an io.EOF, or under a value a
-// field refused, is a transfer that failed, and its text reaches the error
-// only as httpclient reduces it. An app's own WithHTTPClient transport is what
-// hands back such a body.
+// ends only on io.EOF itself, and any other read error is a transfer that
+// failed, reduced by httpclient, unless the cap or data after the value
+// already decided the answer.
 func TestFailedReadIsAFailedTransfer(t *testing.T) {
 	const (
 		value   = `{"MediaContainer":{"size":1}}`
 		refused = `{"MediaContainer":{"size":"one"}}`
 		planted = "reader-planted-text"
+		failed  = "plex GET /x: reading body: "
 	)
-	errRead := errors.New("checksum mismatch")
+	errRead := errors.New("checksum mismatch at " + planted)
 	tests := []struct {
-		name  string
-		reads []bodyRead
-		// want is the start of the error's message, empty for a body that
-		// decodes.
-		want string
+		name     string
+		reads    []bodyRead
+		maxBytes int64
+		// says is part of the error's message, empty for a body that decodes.
+		says      string
+		transient bool
+		unknown   bool
+		is        []error
 	}{
 		{name: "io.EOF with the value's last bytes", reads: []bodyRead{{value, io.EOF}}},
 		{
-			name:  "a joined io.EOF after the value",
-			reads: []bodyRead{{value, nil}, {"", errors.Join(io.EOF, errRead)}},
-			want:  "plex GET /x: reading body: ",
+			name:      "a connection reset joined with io.EOF after the value",
+			reads:     []bodyRead{{value, nil}, {"", errors.Join(io.EOF, syscall.ECONNRESET)}},
+			says:      failed,
+			transient: true,
+			is:        []error{syscall.ECONNRESET},
 		},
 		{
 			name:  "a wrapped io.EOF after the value",
-			reads: []bodyRead{{value, nil}, {"", fmt.Errorf("closing: %w", io.EOF)}},
-			want:  "plex GET /x: reading body: ",
+			reads: []bodyRead{{value, nil}, {"", fmt.Errorf("closing %s: %w", planted, io.EOF)}},
+			says:  failed,
+		},
+		{name: "a failed read with the value's last bytes, then io.EOF", reads: []bodyRead{{value, errRead}, {"", io.EOF}}, says: failed},
+		{name: "a failed read with the value's last bytes, then more bytes", reads: []bodyRead{{value, errRead}, {" {}", nil}}, says: failed},
+		{name: "a failed read with the last bytes of a value a field refuses", reads: []bodyRead{{refused, errRead}, {"", io.EOF}}, says: failed},
+		{
+			name:      "a wrapper of io.ErrUnexpectedEOF with text of its own",
+			reads:     []bodyRead{{value, nil}, {"", fmt.Errorf("cut at %s: %w", planted, io.ErrUnexpectedEOF)}},
+			says:      failed,
+			transient: true,
+			is:        []error{io.ErrUnexpectedEOF},
 		},
 		{
-			name:  "a failed read with the value's last bytes, then io.EOF",
-			reads: []bodyRead{{value, errRead}, {"", io.EOF}},
-			want:  "plex GET /x: reading body: ",
+			name:      "io.ErrUnexpectedEOF itself after the value",
+			reads:     []bodyRead{{value, nil}, {"", io.ErrUnexpectedEOF}},
+			says:      "plex GET /x: decoding response: unexpected EOF",
+			transient: true,
+			is:        []error{io.ErrUnexpectedEOF},
 		},
 		{
-			name:  "a failed read with the value's last bytes, then more bytes",
-			reads: []bodyRead{{value, errRead}, {" {}", nil}},
-			want:  "plex GET /x: reading body: ",
+			name:    "a failed read carrying data after the value",
+			reads:   []bodyRead{{value + " {}", errRead}},
+			says:    "data after the JSON value",
+			unknown: true,
 		},
-		{
-			name:  "a failed read with the last bytes of a value a field refuses",
-			reads: []bodyRead{{refused, errRead}, {"", io.EOF}},
-			want:  "plex GET /x: reading body: ",
-		},
-		{
-			name:  "a wrapper of io.ErrUnexpectedEOF with text of its own",
-			reads: []bodyRead{{value, nil}, {"", fmt.Errorf("cut at %s: %w", planted, io.ErrUnexpectedEOF)}},
-			want:  "plex GET /x: reading body: ",
-		},
-		{
-			name:  "io.ErrUnexpectedEOF itself after the value",
-			reads: []bodyRead{{value, nil}, {"", io.ErrUnexpectedEOF}},
-			want:  "plex GET /x: decoding response: unexpected EOF",
-		},
+		{name: "a failed read carrying the byte past the cap", reads: []bodyRead{{value, errRead}}, maxBytes: 16, says: "exceeds"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := New("http://127.0.0.1:32400", masked.NewSecret("tok"), WithMaxAttempts(1),
-				WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Header:     http.Header{"Content-Type": {"application/json"}},
-						Body:       io.NopCloser(&scriptedBody{reads: tt.reads}),
-						Request:    r,
-					}, nil
-				})}))
+			opts := []Option{WithMaxAttempts(1), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(&scriptedBody{reads: tt.reads}),
+					Request:    r,
+				}, nil
+			})})}
+			if tt.maxBytes > 0 {
+				opts = append(opts, WithMaxBodyBytes(tt.maxBytes))
+			}
+			c, err := New("http://127.0.0.1:32400", masked.NewSecret("tok"), opts...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1693,24 +1700,37 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 				} `json:"MediaContainer"`
 			}
 			err = c.Get(t.Context(), "/x", &got)
-			if tt.want == "" {
+			if tt.says == "" {
 				if err != nil || got.MediaContainer.Size != 1 {
 					t.Fatalf("Get = %v with size %d, want the value decoded", err, got.MediaContainer.Size)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatal("Get = nil error, want the failed transfer reported")
+				t.Fatal("Get = nil error, want the answer refused")
 			}
-			if !strings.HasPrefix(err.Error(), tt.want) {
-				t.Errorf("err = %q, want it to start with %q", err, tt.want)
+			if !strings.Contains(err.Error(), tt.says) {
+				t.Errorf("err = %q, want it to say %q", err, tt.says)
 			}
-			if IsUnknownAnswer(err) {
-				t.Errorf("err = %v reads as an unusable answer, want a transfer that did not finish", err)
+			if got := httpclient.IsTransient(err); got != tt.transient {
+				t.Errorf("IsTransient(%v) = %v, want %v", err, got, tt.transient)
 			}
-			for _, r := range []string{err.Error(), fmt.Sprintf("%+v", err), fmt.Sprintf("%#v", err)} {
-				if strings.Contains(r, planted) {
-					t.Errorf("%q renders the reader's own text", r)
+			if got := IsUnknownAnswer(err); got != tt.unknown {
+				t.Errorf("IsUnknownAnswer(%v) = %v, want %v", err, got, tt.unknown)
+			}
+			if _, tooLarge := errors.AsType[*ResponseTooLargeError](err); tooLarge != (tt.maxBytes > 0) {
+				t.Errorf("err = %v, *ResponseTooLargeError in the chain %v, want %v", err, tooLarge, tt.maxBytes > 0)
+			}
+			for _, target := range tt.is {
+				if !errors.Is(err, target) {
+					t.Errorf("err = %v, want it to match %v", err, target)
+				}
+			}
+			for _, e := range append([]error{err}, causeTree(err)...) {
+				for _, r := range []string{e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e)} {
+					if strings.Contains(r, planted) {
+						t.Errorf("%q renders the reader's own text", r)
+					}
 				}
 			}
 		})
