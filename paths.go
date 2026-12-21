@@ -239,14 +239,12 @@ const fileSearchRows = 100
 
 // itemsByFilePath returns the file search's request: one page of the
 // section's items of metadataType whose part's file Plex matches against
-// file. It refuses an invalid section key, a type other than
-// MetadataTypeMovie or MetadataTypeEpisode (a show section answers 500 to no
-// type, testdata/README.md) and a file that is not absolute or not valid
-// UTF-8, each as *InputError rendering neither the key nor the file.
+// file. Its refusals render neither the key nor the file.
 func itemsByFilePath(section RatingKey, metadataType int, file string) (Path, error) {
 	if err := section.Validate(); err != nil {
 		return Path{}, err
 	}
+	// A show section answers 500 to a search with no type (testdata/README.md).
 	if metadataType != MetadataTypeMovie && metadataType != MetadataTypeEpisode {
 		return Path{}, refuse("invalid metadata type %d for a file search", metadataType)
 	}

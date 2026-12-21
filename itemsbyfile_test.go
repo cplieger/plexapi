@@ -72,6 +72,7 @@ func TestItemsByFilePathRefusesInput(t *testing.T) {
 		{name: "a bare UNC prefix", section: "1", mtype: MetadataTypeMovie, file: `\\`},
 		{name: "a UNC host with no share", section: "1", mtype: MetadataTypeMovie, file: `\\` + secret + `\`},
 		{name: "a UNC share with no host", section: "1", mtype: MetadataTypeMovie, file: `\\\` + secret},
+		{name: "a file that is not UTF-8", section: "1", mtype: MetadataTypeMovie, file: "/" + secret + "\xa9.mkv"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
