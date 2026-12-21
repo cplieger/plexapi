@@ -7,8 +7,9 @@ between the version you pin and the one you are moving to, run
 
 ## plextest refuses file paths that are not UTF-8
 
-- A listing's `file` value that is not UTF-8 once decoded, such as `file=%A9.mkv`, now fails your test with a marked 500, named by its position. Before, plextest matched its bytes, so `%A9` matched a path holding `é`. A typed `ItemsByFile` sends such a value for a path that is not UTF-8.
-- `SetItems` and `SetSessions` fail your test on a `Part.File` that is not UTF-8. JSON writes such a byte as U+FFFD, so a typed `ItemsByFile` with that path found nothing and returned no error. Give the fixture a UTF-8 path.
+- A listing's `file` value that is not UTF-8 once decoded, such as `file=%A9.mkv`, sent with plextest's token and answered by no script, now fails your test with a marked 500, named by its position. Before, plextest matched its bytes, so `%A9` matched a path holding `é`. A typed `ItemsByFile` sends such a value for a path that is not UTF-8. Use a UTF-8 path, or script the answer to test malformed input.
+- `SetItems` and `SetSessions` fail your test on a `Part.File` that is not UTF-8, and store it empty. JSON writes such a byte as U+FFFD, so a typed `ItemsByFile` with that path found nothing and returned no error. Give the fixture a UTF-8 path.
+- An item's `AddedAt` or `UpdatedAt` at 0 or less is stored as 0, the value your code reads when the answer leaves the field out. Before, a filter or a sort told `-1` from `0`, which your code cannot see.
 
 ## plextest refuses query values it does not model
 

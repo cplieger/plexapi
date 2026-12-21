@@ -345,8 +345,8 @@ func parseQuery(raw string) query {
 }
 
 // readTerm reads a filter in the raw query, where Plex reads its ">=" and
-// ignores an encoded or doubled comparator whatever its operand
-// (docs/how-it-works.md, "Sessions, history and server calls").
+// ignores an encoded or doubled comparator (docs/how-it-works.md,
+// "Sessions, history and server calls").
 func readTerm(tok string) term {
 	if m := comparatorTerm.FindStringSubmatch(tok); m != nil {
 		if m[2] == ">=" {

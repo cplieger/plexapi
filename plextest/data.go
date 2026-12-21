@@ -32,7 +32,8 @@ func (s *Server) SetSections(sections ...plexapi.Section) {
 
 // SetItems replaces the items of one section. They are the catalog: the
 // section's listings, the item by key and its refresh, and the keys the
-// token check holds. A Part.File that is not UTF-8 fails the test.
+// token check holds. A Part.File that is not UTF-8 fails the test and is
+// stored empty.
 func (s *Server) SetItems(section string, items ...plexapi.Item) {
 	s.tb.Helper()
 	out := s.cloneItems(items)
@@ -42,7 +43,8 @@ func (s *Server) SetItems(section string, items ...plexapi.Item) {
 }
 
 // SetSessions replaces the playing items GET /status/sessions lists. They
-// are not catalog data. A Part.File that is not UTF-8 fails the test.
+// are not catalog data. A Part.File that is not UTF-8 fails the test and
+// is stored empty.
 func (s *Server) SetSessions(items ...plexapi.Item) {
 	s.tb.Helper()
 	out := s.cloneItems(items)
@@ -74,6 +76,9 @@ func (s *Server) cloneItems(items []plexapi.Item) []plexapi.Item {
 	out := make([]plexapi.Item, len(items))
 	for i := range items {
 		it := items[i]
+		// The wire leaves out a timestamp at 0 or less, which the client reads
+		// as 0, so the fake filters and sorts on 0 too.
+		it.AddedAt, it.UpdatedAt = max(it.AddedAt, 0), max(it.UpdatedAt, 0)
 		it.LastViewedAt = clonePtr(it.LastViewedAt)
 		it.ViewCount = clonePtr(it.ViewCount)
 		it.User = clonePtr(it.User)
@@ -92,10 +97,11 @@ func (s *Server) cloneItems(items []plexapi.Item) []plexapi.Item {
 			it.Media[m].Part = slices.Clone(it.Media[m].Part)
 			for p := range it.Media[m].Part {
 				part := &it.Media[m].Part[p]
-				// JSON writes a byte that is not UTF-8 as U+FFFD, so the path a
-				// file search matched would not be the path the client reads.
+				// JSON writes a byte that is not UTF-8 as U+FFFD, so no file search
+				// may match such a path: the client could not read it back.
 				if !utf8.ValidString(part.File) {
-					s.tb.Errorf("plextest: item %q: a Part.File that is not UTF-8 has no JSON form", it.RatingKey)
+					s.tb.Errorf("plextest: item %q, media %d, part %d: Part.File is not UTF-8, which JSON needs", it.RatingKey, m, p)
+					part.File = ""
 				}
 				part.Size = clonePtr(part.Size)
 				part.Stream = slices.Clone(part.Stream)

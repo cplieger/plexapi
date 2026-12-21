@@ -77,7 +77,7 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 
 - `type=<n>` lists the section's items whose `Type` is that word: 1 `movie`, 2 `show`, 3 `season`, 4 `episode`. With no `type`, a movie section lists its movies and a show section its shows. A home-video section lists as a movie section.
 - A filter is `addedAt>=N` or `updatedAt>=N`, as Plex reads it in the raw query, with a literal `>=` and N in decimal digits, an optional `-` first, within an `int64`. Plex ignores a term whose comparator is encoded or doubled, such as `addedAt%3E=200`, `addedAt%3E%3D200` or `addedAt>>=200`, whatever its operand. So does the fake, on a field the route filters and an operand that decodes. On any other field such a term is unmodelled. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
-- `sort` takes one key, `addedAt` or `updatedAt`, with `:asc` or `:desc`. Items that tie keep the order you set them in.
+- `sort` takes one key, `addedAt` or `updatedAt`, with `:asc` or `:desc`. Items that tie keep the order you set them in. An item's `AddedAt` or `UpdatedAt` at 0 or less is stored as 0, the value your code reads when the answer leaves the field out, so a filter and a sort see 0 too.
 - `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A show section answers 500 to a file search with no `type`, as Plex does.
 - A parameter's value is percent-decoded, so `+` and `%20` both read as a space and `%2B` as a plus. A filter's bound is read raw. plexapi sends a space as `%20`, because how Plex reads a bare `+` is not measured.
 - The window is `X-Plex-Container-Start` and `X-Plex-Container-Size`, each a row count in decimal digits within a Go `int`, read from the query or from the headers. When both are present, the query wins and the header is not read. A missing start is 0, and a missing size means every row from the start.
@@ -86,7 +86,7 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 
 ### History
 
-- A filter is `viewedAt>=N`. `sort` takes one key, `viewedAt:asc` or `viewedAt:desc`. The window, the page cap and the envelope work as for listings, and `totalSize` counts the filtered rows.
+- A filter is `viewedAt>=N`. `sort` takes one key, `viewedAt:asc` or `viewedAt:desc`, and rows that tie keep the order you set them in. The window, the page cap and the envelope work as for listings, and `totalSize` counts the filtered rows.
 - A row carries `viewedAt` and `accountID`, plus `ratingKey` and `historyKey` when they are set. The fake does not join a play with the items you set, so a test that needs a play's title scripts its answer.
 - One measured history read, whose answer is not stored here, carried no `ratingKey` on any of its 24,545 rows. Set one only where the code under test must cope with it.
 
@@ -101,7 +101,7 @@ Each answer is written the way Plex writes that endpoint:
 - Every number keeps its exact digits. An empty string, a nil pointer and an empty array are left out, and so are an item's `addedAt` and `updatedAt` at 0 or less. Any other numeric zero is written, so a season 0 survives.
 - A stream's `selected`, `default`, `forced`, `hearingImpaired` and `visualImpaired` are sent only when true.
 - A session's hardware transcode flags are sent as `true` or `false`, and left out when nil. A flag that decoded from no accepted form fails the test at the setter.
-- A `Part.File` that is not UTF-8 fails the test at `SetItems` or `SetSessions`. JSON writes such a byte as U+FFFD, so the path a file search matched would not be the path your code reads.
+- A `Part.File` that is not UTF-8 fails the test at `SetItems` or `SetSessions`, and is stored empty. JSON writes such a byte as U+FFFD, so the path a file search matched would not be the path your code reads.
 
 ## Script an answer
 
@@ -136,7 +136,7 @@ Some requests plexapi can send are not modelled by the fake. Such a request, sen
 - A listing with no `type` in a section the fake does not list, such as an artist or photo section. The error names the section's kind.
 - On a listing or history read, a window header the query does not override, when it is sent twice, whatever its values, or holds no row count. The error names the header.
 
-Every other path gets Plex's marked 404 for a route it does not serve, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
+A route the fake does not serve gets Plex's marked 404, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
 
 ## Fixture conventions
 
@@ -149,6 +149,8 @@ No recorded Plex answer measures these behaviours. A test that relies on a diffe
 - Window headers read only on listing and history reads.
 - Listing rows carrying `Guid` only under `includeGuids=1`, and never `Label`.
 - History's `totalSize` counting the filtered rows.
+- An item with no `addedAt` passing an `addedAt>=` bound of 0 or less, and no other.
+- A file search lower-casing both paths with Go's Unicode mapping (`strings.ToLower`). The recordings measure ASCII case only.
 - History rows carrying `ratingKey` and `historyKey` when you set them.
 - The sessions route writing every field of the items you set except `viewedAt` and `accountID`, under the presence rules above, beyond the fields the one checked session answer shows.
 - File-search rows carrying `lastViewedAt` and `viewCount`, as the recorded listing rows do.
