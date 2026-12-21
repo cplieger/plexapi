@@ -5,6 +5,13 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A body ends only on io.EOF itself
+
+- A read that fails is now reported as `reading body`, with the error reduced by `httpclient.LogSafeError` and its retry verdict as httpclient reads it. That includes an error that wraps or joins `io.EOF`, and an error that comes with the body's last bytes when the next read returns `io.EOF`. Before, the value decoded and the call returned no error. Only a body from your own `WithHTTPClient` transport reads this way.
+- When a read fails with the last bytes of a value that one of your field types also refuses, the call reports the failed read, not the refusal. `errors.As` no longer finds the field's error, and `IsTransient` follows the read error. This can happen with the built-in transport too, for example when a compressed body's last bytes are cut off.
+- An error that wraps `io.ErrUnexpectedEOF` with text of its own is reported the same way, so its text no longer reaches the message. `io.ErrUnexpectedEOF` itself, a transfer cut short of its promised length, still arrives under `decoding response` and unwraps to it.
+- plexapi now requires at least `github.com/cplieger/go/httpclient/v2` v2.0.0-dev.26.
+
 ## ItemsByFile refuses a path that is not UTF-8
 
 - `ItemsByFile` returns `*InputError` for a path that is not valid UTF-8, before any request, as it does for a path that is not absolute. Before, it sent the path and returned an empty slice with no error, because JSON decodes such a byte as U+FFFD, so no answer could name the file. Handle it where you handle the other `*InputError` refusals, since `ItemsByFile` cannot search for such a path.

@@ -607,7 +607,9 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 // value, and a non-empty body starting no JSON value, are each a 200 no read
 // can use, so they answer as the other such 200s do. A body cut short of its
 // promised length, mid-value or after one, is an unfinished transfer and
-// stays a decode error.
+// stays a decode error. The body ends only on io.EOF itself: below the cap
+// and with no data after the value, any other read error is a transfer that
+// failed, whatever the decoder made of the bytes.
 func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64, result any) error {
 	// The probe reads one byte past the cap to detect an over-cap body. At the
 	// int64 maximum maxBytes+1 would wrap negative, which reads as no bytes.
@@ -618,68 +620,49 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	cr := &countingReader{r: io.LimitReader(body, limit)}
 	dec := json.NewDecoder(cr)
 	decErr := dec.Decode(result)
-	// The read error standing when the decode stopped, taken before the drain
-	// below reads on and replaces it. It is how a transfer that failed is told
-	// from an answer whose value a field refused, without asking what either
-	// error turns out to be.
+	// Whether the answer carried anything after the first value is a question
+	// about bytes, not about what they parse as: encoding/json synthesises
+	// io.ErrUnexpectedEOF both for a trailing scalar cut mid-token and for a
+	// transfer cut after the value. The probe reads the decoder's buffer before
+	// the raw remainder, since the drain below bypasses that buffer.
+	extra := decErr == nil && firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
+	// The read error standing once the value and the probe are read, taken
+	// before the drain, which only measures the body against the cap.
 	readErr := cr.err
-
-	overCap := func() error {
+	// The drain consumes the capped remainder without buffering, so an over-cap
+	// body outranks any decode error without the body being held.
+	_, _ = io.Copy(io.Discard, cr)
+	if cr.n > maxBytes {
 		c.logger.Warn("plexapi: response exceeded read cap",
 			"method", method, "route", route, "cap_bytes", maxBytes)
 		return &ResponseTooLargeError{Method: method, Path: route, Limit: maxBytes}
 	}
-	// drain consumes the capped remainder without buffering, so an over-cap
-	// body outranks any decode error without the body being held.
-	drain := func() { _, _ = io.Copy(io.Discard, cr) }
-
-	if decErr == nil {
-		// Whether the answer carried anything after the first value is a
-		// question about bytes, not about what they parse as: encoding/json
-		// synthesises io.ErrUnexpectedEOF both for a trailing scalar cut
-		// mid-token and for a transfer cut after the value. Probe the
-		// decoder's buffer before the raw remainder, since the drain below
-		// bypasses that buffer.
-		extra, probeErr := firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
-		drain()
-		if cr.n > maxBytes {
-			return overCap()
-		}
-		switch {
-		// A byte after the value is data, whether or not it parses as one.
-		case extra:
-			return trailingDataAnswer(method, route)
-		case errors.Is(probeErr, io.EOF):
-			return nil // the value is the whole body
-		// Whitespace alone followed the value and the body then stopped short
-		// of its promised length, so the transfer is unfinished.
-		case errors.Is(probeErr, io.ErrUnexpectedEOF):
-			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, probeErr)
-		default:
-			return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(probeErr))
-		}
-	}
-	drain()
 	switch {
-	case cr.n > maxBytes:
-		return overCap()
+	// A byte after the value is data, whether or not it parses as one.
+	case extra:
+		return trailingDataAnswer(method, route)
+	// io.ErrUnexpectedEOF itself is a transfer cut short of its promised
+	// length, so it stays a decode error unwrapping to its io sentinel, from
+	// the reader as from the decoder below. Identity, not a chain match: an
+	// error wrapping it carries text this package did not write.
+	case readErr == io.ErrUnexpectedEOF:
+		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, readErr)
+	// Any other read error is the transfer failing, and reducing its text is
+	// the HTTP client's job.
+	case readErr != nil:
+		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(readErr))
+	case decErr == nil:
+		return nil // the value is the whole body
 	case decErr == io.EOF && cr.n == 0:
 		return nil // empty body
 	// io.EOF on a non-empty body is a complete answer that starts no JSON
 	// value, a body of whitespace alone, so it answers as the other unusable
-	// 200s do. It is compared, not matched down the chain, for the reason below.
+	// 200s do. It is compared, not matched down the chain: a field type's
+	// error may wrap it, and that is the failure below.
 	case decErr == io.EOF:
 		return valuelessAnswer(method, route)
-	// io.ErrUnexpectedEOF is an unfinished transfer rather than a complete
-	// answer no read can use, so it stays a decode error unwrapping to its io
-	// sentinel; a field type wrapping either sentinel is the failure below.
 	case decErr == io.ErrUnexpectedEOF:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
-	// The reader's own error is the transfer failing, and reducing its text is
-	// the HTTP client's job. Identity, not a chain match: net/http leaves
-	// io.EOF standing on a complete answer, which a field type's error may wrap.
-	case readErr != nil && decErr == readErr:
-		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(decErr))
 	default:
 		return decodeFailure(method, route, decErr, result)
 	}
@@ -907,18 +890,16 @@ func jsonFieldType(t reflect.Type, name string) (string, reflect.Type) {
 }
 
 // firstNonSpaceByte reports whether r holds a byte that is not JSON
-// whitespace. The returned error is the read's own, so a caller can tell a
-// clean end (io.EOF) from a transfer cut short of its promised length
-// (io.ErrUnexpectedEOF); it is nil when a byte is found.
-func firstNonSpaceByte(r io.Reader) (bool, error) {
+// whitespace before its reads end.
+func firstNonSpaceByte(r io.Reader) bool {
 	var b [1]byte
 	for {
 		n, err := r.Read(b[:])
 		if n > 0 && !isJSONSpace(b[0]) {
-			return true, nil
+			return true
 		}
 		if err != nil {
-			return false, err
+			return false
 		}
 	}
 }
@@ -930,9 +911,11 @@ func isJSONSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-// countingReader counts the bytes read through it and keeps its last read
-// error, so decodeBody can detect an over-cap body after a streaming decode
-// and tell a failed transfer from a refused value.
+// countingReader counts the bytes read through it, so decodeBody can detect
+// an over-cap body after a streaming decode, and keeps the first read error
+// other than io.EOF, which tells a transfer that failed from a body that
+// ended. It reads nothing after that error, so a later io.EOF cannot make a
+// failed transfer read as complete.
 type countingReader struct {
 	r   io.Reader
 	err error
@@ -940,9 +923,12 @@ type countingReader struct {
 }
 
 func (cr *countingReader) Read(p []byte) (int, error) {
+	if cr.err != nil {
+		return 0, cr.err
+	}
 	n, err := cr.r.Read(p)
 	cr.n += int64(n)
-	if err != nil {
+	if err != nil && err != io.EOF { //nolint:errorlint // io.Reader returns io.EOF itself; anything else is a failed read
 		cr.err = err
 	}
 	return n, err

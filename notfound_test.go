@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -14,9 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/masked"
 )
 
 // Every 404 flavour the library distinguishes, each driven by a recorded
@@ -1612,6 +1615,152 @@ func TestBodyCutAfterItsValueIsAnUnfinishedTransfer(t *testing.T) {
 	if strings.Contains(err.Error(), "data after the JSON value") {
 		t.Errorf("message %q names appended data, which a cut transfer does not carry", err)
 	}
+}
+
+// TestFailedReadIsAFailedTransfer pins the other edge of that rule: a body
+// ends only on io.EOF itself, and any other read error is a transfer that
+// failed, reduced by httpclient, unless the cap or data after the value
+// already decided the answer.
+func TestFailedReadIsAFailedTransfer(t *testing.T) {
+	const (
+		value   = `{"MediaContainer":{"size":1}}`
+		refused = `{"MediaContainer":{"size":"one"}}`
+		planted = "reader-planted-text"
+		failed  = "plex GET /x: reading body: "
+	)
+	errRead := errors.New("checksum mismatch at " + planted)
+	tests := []struct {
+		name     string
+		reads    []bodyRead
+		maxBytes int64
+		// says is part of the error's message, empty for a body that decodes.
+		says      string
+		transient bool
+		unknown   bool
+		is        []error
+	}{
+		{name: "io.EOF with the value's last bytes", reads: []bodyRead{{value, io.EOF}}},
+		{
+			name:      "a connection reset joined with io.EOF after the value",
+			reads:     []bodyRead{{value, nil}, {"", errors.Join(io.EOF, syscall.ECONNRESET)}},
+			says:      failed,
+			transient: true,
+			is:        []error{syscall.ECONNRESET},
+		},
+		{
+			name:  "a wrapped io.EOF after the value",
+			reads: []bodyRead{{value, nil}, {"", fmt.Errorf("closing %s: %w", planted, io.EOF)}},
+			says:  failed,
+		},
+		{name: "a failed read with the value's last bytes, then io.EOF", reads: []bodyRead{{value, errRead}, {"", io.EOF}}, says: failed},
+		{name: "a failed read with the value's last bytes, then more bytes", reads: []bodyRead{{value, errRead}, {" {}", nil}}, says: failed},
+		{name: "a failed read with the last bytes of a value a field refuses", reads: []bodyRead{{refused, errRead}, {"", io.EOF}}, says: failed},
+		{
+			name:      "a wrapper of io.ErrUnexpectedEOF with text of its own",
+			reads:     []bodyRead{{value, nil}, {"", fmt.Errorf("cut at %s: %w", planted, io.ErrUnexpectedEOF)}},
+			says:      failed,
+			transient: true,
+			is:        []error{io.ErrUnexpectedEOF},
+		},
+		{
+			name:      "io.ErrUnexpectedEOF itself after the value",
+			reads:     []bodyRead{{value, nil}, {"", io.ErrUnexpectedEOF}},
+			says:      "plex GET /x: decoding response: unexpected EOF",
+			transient: true,
+			is:        []error{io.ErrUnexpectedEOF},
+		},
+		{
+			name:    "a failed read carrying data after the value",
+			reads:   []bodyRead{{value + " {}", errRead}},
+			says:    "data after the JSON value",
+			unknown: true,
+		},
+		{name: "a failed read carrying the byte past the cap", reads: []bodyRead{{value, errRead}}, maxBytes: 16, says: "exceeds"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := []Option{WithMaxAttempts(1), WithHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(&scriptedBody{reads: tt.reads}),
+					Request:    r,
+				}, nil
+			})})}
+			if tt.maxBytes > 0 {
+				opts = append(opts, WithMaxBodyBytes(tt.maxBytes))
+			}
+			c, err := New("http://127.0.0.1:32400", masked.NewSecret("tok"), opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				MediaContainer struct {
+					Size int `json:"size"`
+				} `json:"MediaContainer"`
+			}
+			err = c.Get(t.Context(), "/x", &got)
+			if tt.says == "" {
+				if err != nil || got.MediaContainer.Size != 1 {
+					t.Fatalf("Get = %v with size %d, want the value decoded", err, got.MediaContainer.Size)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Get = nil error, want the answer refused")
+			}
+			if !strings.Contains(err.Error(), tt.says) {
+				t.Errorf("err = %q, want it to say %q", err, tt.says)
+			}
+			if got := httpclient.IsTransient(err); got != tt.transient {
+				t.Errorf("IsTransient(%v) = %v, want %v", err, got, tt.transient)
+			}
+			if got := IsUnknownAnswer(err); got != tt.unknown {
+				t.Errorf("IsUnknownAnswer(%v) = %v, want %v", err, got, tt.unknown)
+			}
+			if _, tooLarge := errors.AsType[*ResponseTooLargeError](err); tooLarge != (tt.maxBytes > 0) {
+				t.Errorf("err = %v, *ResponseTooLargeError in the chain %v, want %v", err, tooLarge, tt.maxBytes > 0)
+			}
+			for _, target := range tt.is {
+				if !errors.Is(err, target) {
+					t.Errorf("err = %v, want it to match %v", err, target)
+				}
+			}
+			for _, e := range append([]error{err}, causeTree(err)...) {
+				for _, r := range []string{e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e)} {
+					if strings.Contains(r, planted) {
+						t.Errorf("%q renders the reader's own text", r)
+					}
+				}
+			}
+		})
+	}
+}
+
+// bodyRead is one result scriptedBody returns.
+type bodyRead struct {
+	data string
+	err  error
+}
+
+// scriptedBody returns its reads in order, each read's error with its last
+// byte, then io.EOF, the way an app's own body reader may, whose error does
+// not stand once returned.
+type scriptedBody struct{ reads []bodyRead }
+
+func (b *scriptedBody) Read(p []byte) (int, error) {
+	if len(b.reads) == 0 {
+		return 0, io.EOF
+	}
+	r := &b.reads[0]
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if r.data != "" {
+		return n, nil
+	}
+	err := r.err
+	b.reads = b.reads[1:]
+	return n, err
 }
 
 // TestUnusable200IsUnknownAnswer pins the one rule a 200 follows: a body that
