@@ -519,10 +519,8 @@ func exported(t *testing.T) (methods, builders []string) {
 	return methods, builders
 }
 
-// notRequests are the Client methods that send nothing, and the two that
-// read any path a caller names; rawBuilders are the hand-built paths;
-// scriptOnlyRows are the rows whose requests the fake serves only from
-// scripts. Every other row is served from data.
+// notRequests send nothing or read any path a caller names. A row outside
+// scriptOnlyRows is served from data.
 var (
 	notRequests    = []string{"BaseTransport", "BaseURL", "ForToken", "Get", "GetInto", "RedirectPolicy", "Token"}
 	rawBuilders    = []string{"RawListPath", "RawPath"}
@@ -711,8 +709,10 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			if len(s.Requests()) == 0 {
 				t.Fatal("the call sent nothing")
 			}
+			// No recorded answer measures a rowless page's count, so a history
+			// walk ends unconfirmed (testdata/README.md).
 			ir, walkEnd := errors.AsType[*plexapi.IncompleteReadError](err)
-			served := err == nil || walkEnd && ir.Stop == plexapi.StopEndUnconfirmed
+			served := err == nil && name != "WalkHistory" || name == "WalkHistory" && walkEnd && ir.Stop == plexapi.StopEndUnconfirmed
 			if want := !slices.Contains(scriptOnlyRows, name); served != want || served == (rec.unmodelled() > 0) {
 				t.Errorf("err = %v with %d unmodelled verdicts, want served from data %t (requests %q)", err, rec.unmodelled(), want, s.Requests())
 			}

@@ -18,11 +18,11 @@
 // which matches the path with any query. Requests lists every request
 // line in arrival order.
 //
-// Unless a script answers it, a listing or history read with a query term
-// or value the fake does not model, a listing of a section kind or type it
-// does not model, or a script-only route fails the test and answers a
-// marked 500. The other data routes ignore their query. Any other path
-// gets Plex's marked 404 for a route it does not serve.
+// Unless a script answers it, a data read with a query term or value the
+// fake does not model, a listing or history window header holding no row
+// count, a listing of a section kind it does not list, or a script-only
+// route fails the test and answers a marked 500. Any other path gets
+// Plex's marked 404 for a route it does not serve.
 //
 // The rules, each endpoint's shape and the conventions no recorded Plex
 // answer measures are in

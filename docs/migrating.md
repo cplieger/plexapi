@@ -7,11 +7,14 @@ between the version you pin and the one you are moving to, run
 
 ## plextest refuses query values it does not model
 
-- A listing or history read whose window, `type`, `sort`, `file` or `includeGuids` value plextest does not model now fails your test and answers a marked 500, as an unknown query term does. Before, a blank or malformed window read as none, an empty `file` matched every item, and an `includeGuids` other than `1` read as absent. Typed plexapi calls never send these values, so only a test that builds its own path or headers is affected. Fix the value, or script the answer. [Testing with plextest](testing.md#requests-that-fail-your-test) lists the values each parameter takes.
-- A window header that holds no row count, or is sent twice, fails your test the same way, and the error names the header.
-- The error names the first term plextest does not read, by its position.
-- A term whose comparator is encoded or doubled, such as `addedAt%3E=200`, is ignored however its number is spelled, as Plex ignores it.
-- In a scripted `Answer`, header names that differ only in case merge in sorted order, and a blank `X-Plex-Protocol` value no longer hides another one.
+- Each of these requests now fails your test with a marked 500 and no longer gets an answer from data. Typed plexapi calls send none of them, so only a test that builds its own path or headers is affected. Fix the request, or script the answer.
+  - A blank or malformed window value, in the query or in a header the query does not override, which read as no window. A window header sent twice fails the same way.
+  - A listing's empty `file`, which matched every item with a part, and an `includeGuids` other than `1`, which read as absent.
+  - Any query term on the identity, sections, sessions, item-by-key and refresh routes, such as `includePreferences=1` on an item, which these routes ignored.
+  - An unmodelled query term on a listing of a key no section has, which got the 404.
+- The error names the first term plextest does not read, by its position, and a window header by its name. A `type` the section does not list is now named by its position too.
+- A term whose comparator is encoded or doubled, such as `addedAt%3E=200`, is ignored whatever its operand, as Plex ignores it. Before, only an operand spelled in digits was ignored.
+- In a scripted `Answer`, the header names are sorted before they are canonicalised, so names that differ only in case merge in that order, each keeping its own order of values. Blank `X-Plex-Protocol` values are dropped, so a blank one no longer hides another.
 
 ## A fake Plex server for tests
 

@@ -21,7 +21,7 @@ func request(ctx context.Context) *http.Request {
 func TestHeldHandlerEndsWithItsClient(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t)
-		s.Hang("GET /")
+		release := s.Hang("GET /")
 		ctx, cancel := context.WithCancel(t.Context())
 		exited := make(chan struct{})
 		go func() {
@@ -36,6 +36,10 @@ func TestHeldHandlerEndsWithItsClient(t *testing.T) {
 		default:
 			t.Error("a held handler outlived its client until release")
 		}
+		// Released before cleanup, so a handler still held ends on its
+		// context, not in cleanup's abort outside net/http.
+		release()
+		<-exited
 	})
 }
 

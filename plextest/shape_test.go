@@ -149,10 +149,17 @@ func model(t *testing.T, v any) any {
 // same compares got with the recording want over the fields of m.
 func same(t *testing.T, path string, m, got, want any) {
 	t.Helper()
+	w, isMap := want.(map[string]any)
 	switch mt := m.(type) {
 	case map[string]any:
+		if !isMap {
+			// A decode-only type, such as plexapi.FlexBool, marshals as {}.
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s = %#v, recorded %#v", path, got, want)
+			}
+			return
+		}
 		g, _ := got.(map[string]any)
-		w, _ := want.(map[string]any)
 		for k, mv := range mt {
 			gv, inGot := g[k]
 			wv, inWant := w[k]
@@ -285,7 +292,7 @@ func TestShapeSession(t *testing.T) {
 		 "User":{"id":"7","title":"alice"},
 		 "Player":{"device":"TV","product":"Plex for LG","state":"playing","machineIdentifier":"m1","local":true},
 		 "Session":{"location":"lan","bandwidth":20000},
-		 "TranscodeSession":{"videoDecision":"transcode","audioDecision":"copy"},
+		 "TranscodeSession":{"videoDecision":"transcode","audioDecision":"copy","transcodeHwRequested":true,"transcodeHwFullPipeline":false},
 		 "Media":[{"id":"55","videoResolution":"1080","bitrate":8000,
 			"Part":[{"id":"66","decision":"transcode","Stream":[
 				{"id":"77","streamType":2,"languageCode":"eng","selected":true}]}]}]}]}}`)
