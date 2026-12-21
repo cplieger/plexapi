@@ -709,8 +709,8 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			if len(s.Requests()) == 0 {
 				t.Fatal("the call sent nothing")
 			}
-			// No recorded answer measures a rowless page's count, so a history
-			// walk ends unconfirmed (testdata/README.md).
+			// A history walk weighs no history count, so its rowless last
+			// page ends it unconfirmed (docs/walks.md).
 			ir, walkEnd := errors.AsType[*plexapi.IncompleteReadError](err)
 			served := err == nil && name != "WalkHistory" || name == "WalkHistory" && walkEnd && ir.Stop == plexapi.StopEndUnconfirmed
 			if want := !slices.Contains(scriptOnlyRows, name); served != want || served == (rec.unmodelled() > 0) {

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/cplieger/plexapi/v4"
@@ -175,7 +176,6 @@ func (s *Server) unmodelled(what string) Answer {
 	return status(http.StatusInternalServerError)
 }
 
-// queryless are the data routes that model no query term.
 var queryless = map[routeKind]string{
 	identityRoute: "GET /",
 	sectionsRoute: "GET /library/sections",
@@ -311,9 +311,8 @@ type query struct {
 	terms   []term
 }
 
-// term is a parameter, a filter or a comparator spelling Plex ignores. bad
-// marks one the fake cannot read: undecodable, repeated, or a filter with
-// no integer bound.
+// bad marks a term the fake cannot read: undecodable, repeated, or a
+// filter with no integer bound.
 type term struct {
 	name, value          string
 	bound                int64
@@ -333,6 +332,7 @@ func parseQuery(raw string) query {
 	for tok := range strings.SplitSeq(raw, "&") {
 		t := readTerm(tok)
 		switch {
+		case t.ignored:
 		case t.filter:
 			_, seen := q.filters[t.name]
 			t.bad = t.bad || seen
@@ -349,7 +349,7 @@ func parseQuery(raw string) query {
 
 // readTerm reads a filter as Plex does, in the raw query: a literal ">="
 // and an integer bound. Plex ignores a comparator that is encoded or
-// doubled, whatever its operand.
+// doubled, whatever its operand; the fake does so on the route's filters.
 func readTerm(tok string) term {
 	if m := comparatorTerm.FindStringSubmatch(tok); m != nil {
 		if m[2] == ">=" {
@@ -357,7 +357,7 @@ func readTerm(tok string) term {
 			return term{name: m[1], bound: n, filter: true, bad: err != nil || !integer.MatchString(m[3])}
 		}
 		_, err := url.QueryUnescape(m[3])
-		return term{ignored: err == nil, bad: err != nil}
+		return term{name: m[1], ignored: true, bad: err != nil}
 	}
 	name, value, _ := strings.Cut(tok, "=")
 	name, err1 := url.QueryUnescape(name)
@@ -375,9 +375,7 @@ func (rl rules) models(t term) bool {
 	switch {
 	case t.bad:
 		return false
-	case t.ignored:
-		return true
-	case t.filter:
+	case t.ignored, t.filter:
 		return slices.Contains(rl.filters, t.name)
 	}
 	valid, known := rl.params[t.name]
@@ -396,8 +394,8 @@ func sortOf(fields ...string) func(string) bool {
 	}
 }
 
-// listingRules are a listing's terms in a section of kind. A key no
-// section has (held false) answers the 404 whatever its type.
+// A key no section has (held false) takes any type plexapi names, since
+// its answer is the 404.
 func listingRules(kind string, held bool) rules {
 	return rules{
 		template: "GET /library/sections/<key>/all",
@@ -406,7 +404,7 @@ func listingRules(kind string, held bool) rules {
 			sizeParam:      isRowCount,
 			"type":         func(v string) bool { return typeWords[v] != "" && (!held || listable(kind, v)) },
 			"sort":         sortOf(addedAt, updatedAt),
-			"file":         func(v string) bool { return v != "" && utf8.ValidString(v) },
+			"file":         func(v string) bool { return v != "" },
 			"includeGuids": func(v string) bool { return v == "1" },
 		},
 		filters: []string{addedAt, updatedAt},
@@ -438,8 +436,6 @@ func (s *Server) check(r *http.Request, q query, rl rules) (window, Answer, bool
 
 var typeWords = map[string]string{"1": "movie", "2": "show", "3": "season", "4": plexapi.TypeEpisode}
 
-// listable reports whether the fake lists typ ("" for none) in a section
-// of kind.
 func listable(kind, typ string) bool {
 	switch kind {
 	case plexapi.SectionTypeMovie:
@@ -543,10 +539,10 @@ func (s *Server) selectItems(key, word string, q query) []*plexapi.Item {
 }
 
 func holdsFile(it *plexapi.Item, file string) bool {
-	f := strings.ToLower(file)
+	f := fold(file)
 	for _, m := range it.Media {
 		for _, p := range m.Part {
-			if strings.Contains(strings.ToLower(p.File), f) {
+			if strings.Contains(fold(p.File), f) {
 				return true
 			}
 		}
@@ -582,4 +578,20 @@ func (s *Server) historyPage(r *http.Request) Answer {
 		out = append(out, historyRow(h))
 	}
 	return s.encode(page(out, len(rows), w))
+}
+
+// fold lower-cases s and keeps each byte that is not UTF-8 as it is, where
+// strings.ToLower would turn it into U+FFFD and match another file name.
+func fold(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && n == 1 {
+			b.WriteByte(s[i])
+		} else {
+			b.WriteRune(unicode.ToLower(r))
+		}
+		i += n
+	}
+	return b.String()
 }

@@ -195,11 +195,14 @@ func TestKeyGrammar(t *testing.T) {
 	if got := do(t, s, "GET /x?b=2", true); got.status != http.StatusInternalServerError || got.header.Get("X-Plex-Protocol") != "1.0" {
 		t.Errorf("an exhausted queue = %d %v, want a marked 500", got.status, got.header)
 	}
-	if got := do(t, s, "GET /library/sections?x=1", true); got.body == "bare" || len(r.errors()) != 1 {
-		t.Errorf("GET /library/sections?x=1 = %q, errors %q; want the unmodelled term, not the queryless exact key", got.body, r.errors())
+	if got := do(t, s, "GET /library/sections?x=1", true); got.body == "bare" || got.status != http.StatusInternalServerError {
+		t.Errorf("GET /library/sections?x=1 = %d %q; want the unmodelled term, not the queryless exact key", got.status, got.body)
 	}
-	if got := do(t, s, "GET /z?q=1", true); got.body == "literal" {
-		t.Error(`"?q=?*" matched as a route key`)
+	if got := do(t, s, "GET /z?q=1", true); got.body == "literal" || got.status != http.StatusNotFound {
+		t.Errorf(`GET /z?q=1 = %d %q; want the 404 of a route the fake does not serve, not "?q=?*" as a route key`, got.status, got.body)
+	}
+	if errs := r.errors(); len(errs) != 1 || !strings.Contains(errs[0], "query term 1 of GET /library/sections ") {
+		t.Errorf("errors %q, want the one verdict of GET /library/sections?x=1", errs)
 	}
 }
 
@@ -225,9 +228,9 @@ func TestAnswerHeaders(t *testing.T) {
 	// Map order varies from one range to the next, so the merge is read many
 	// times.
 	for range 32 {
-		s.Answer("GET /g", plextest.Answer{Header: http.Header{"x-plex-protocol": {"2.0"}, "X-Plex-Protocol": {"", "1.0"}, "x-a": {"2"}, "X-A": {"1"}}})
+		s.Answer("GET /g", plextest.Answer{Header: http.Header{"x-plex-protocol": {"3.0"}, "X-Plex-Protocol": {"1.0", "", "2.0"}, "x-a": {"2"}, "X-A": {"1"}}})
 		got := do(t, s, "GET /g", true)
-		if !slices.Equal(got.header.Values("X-Plex-Protocol"), []string{"1.0", "2.0"}) || !slices.Equal(got.header.Values("X-A"), []string{"1", "2"}) {
+		if !slices.Equal(got.header.Values("X-Plex-Protocol"), []string{"1.0", "2.0", "3.0"}) || !slices.Equal(got.header.Values("X-A"), []string{"1", "2"}) {
 			t.Fatalf("names differing in case = %v, want them merged in sorted order with the blank marker dropped", got.header)
 		}
 	}
@@ -437,7 +440,9 @@ func TestUnmodelled(t *testing.T) {
 		{"GET /library/sections/1/all?type=4&bogus=1", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/9/all?id=1", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?type=1&type=1", nil, "query term 2 of GET /library/sections/<key>/all"},
-		{"GET /library/sections/1/all?type=1&file=%FF", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?viewedAt%3E=5", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?bogus%3E=abc&bogus=1", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /status/sessions/history/all?addedAt%3E=5", nil, "query term 1 of GET /status/sessions/history/all"},
 		{"GET /?x=1", nil, "query term 1 of GET /"},
 		{"GET /library/sections?type=1", nil, "query term 1 of GET /library/sections"},
 		{"GET /library/metadata/11?includePreferences=1", nil, "query term 1 of GET /library/metadata/<k>"},
@@ -563,15 +568,18 @@ func TestListingRules(t *testing.T) {
 func TestQuerySyntax(t *testing.T) {
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
-	s.SetItems("1", movie("11", 1, 1, "/m/Two Words.mkv"), movie("12", 1, 1, "/m/Two+Words.mkv"))
+	s.SetItems("1", movie("11", 1, 1, "/m/Two Words.mkv"), movie("12", 1, 1, "/m/Two+Words.mkv"),
+		movie("13", 1, 1, "/m/\xff.mkv"), movie("14", 1, 1, "/m/\uFFFD.mkv"))
 	for _, tc := range []struct {
 		line string
 		want []string
 	}{
-		{"GET /library/sections/1/all?", []string{"11", "12"}},
+		{"GET /library/sections/1/all?", []string{"11", "12", "13", "14"}},
 		{"GET /library/sections/1/all?type=1&file=Two+Words", []string{"11"}},
 		{"GET /library/sections/1/all?type=1&file=Two%20Words", []string{"11"}},
 		{"GET /library/sections/1/all?type=1&file=Two%2BWords", []string{"12"}},
+		{"GET /library/sections/1/all?type=1&file=%FF", []string{"13"}},
+		{"GET /library/sections/1/all?type=1&file=%EF%BF%BD", []string{"14"}},
 	} {
 		t.Run(strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
 			if got := keys(t, do(t, s, tc.line, true)); !slices.Equal(got, tc.want) {

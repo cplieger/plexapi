@@ -287,7 +287,7 @@ func TestShapeFileSearches(t *testing.T) {
 // TestSessionsDecodesSessionGraph), with the size every MediaContainer
 // carries: the quoted ids and the session fields.
 func TestShapeSession(t *testing.T) {
-	want := []byte(`{"MediaContainer":{"size":1,"Metadata":[
+	want := []byte(`{"MediaContainer":{"size":2,"Metadata":[
 		{"ratingKey":"1","sessionKey":"3","title":"Movie",
 		 "User":{"id":"7","title":"alice"},
 		 "Player":{"device":"TV","product":"Plex for LG","state":"playing","machineIdentifier":"m1","local":true},
@@ -295,7 +295,9 @@ func TestShapeSession(t *testing.T) {
 		 "TranscodeSession":{"videoDecision":"transcode","audioDecision":"copy","transcodeHwRequested":true,"transcodeHwFullPipeline":false},
 		 "Media":[{"id":"55","videoResolution":"1080","bitrate":8000,
 			"Part":[{"id":"66","decision":"transcode","Stream":[
-				{"id":"77","streamType":2,"languageCode":"eng","selected":true}]}]}]}]}}`)
+				{"id":"77","streamType":2,"languageCode":"eng","selected":true}]}]}]},
+		{"ratingKey":"2","sessionKey":"4","title":"Other",
+		 "TranscodeSession":{"transcodeHwRequested":false,"transcodeHwFullPipeline":true}}]}}`)
 	var typed envelope
 	decodeNumbers(t, want, &typed)
 	s := plextest.New(t)

@@ -56,7 +56,7 @@ The setters take plexapi's own types and store deep copies, so a test can change
 | --- | --- |
 | `GET /` | `SetIdentity`. Before it, `ServerIdentity{MachineIdentifier: "plextest"}` with its other fields at zero |
 | `GET /library/sections` | `SetSections` |
-| `GET /library/sections/<key>/all` | `SetItems` for that section key, under the listing rules below. A key no section has gets Plex's marked 404 once its query passes those rules |
+| `GET /library/sections/<key>/all` | `SetItems` for that key, under the listing rules below. A key no section has gets Plex's marked 404 once its request passes them |
 | `GET /library/metadata/<key>` | The item `SetItems` holds under that rating key, or Plex's marked 404 |
 | `PUT /library/metadata/<key>/refresh` | An empty 200 for a key `SetItems` holds, or Plex's marked 404 |
 | `GET /status/sessions` | `SetSessions` |
@@ -76,10 +76,10 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 ### Listings
 
 - `type=<n>` lists the section's items whose `Type` is that word: 1 `movie`, 2 `show`, 3 `season`, 4 `episode`. With no `type`, a movie section lists its movies and a show section its shows. A home-video section lists as a movie section.
-- A filter is `addedAt>=N` or `updatedAt>=N`, as Plex reads it in the raw query, with a literal `>=` and N in decimal digits, an optional `-` first, within an `int64`. Plex ignores a term whose comparator is encoded or doubled, such as `addedAt%3E=200`, `addedAt%3E%3D200` or `addedAt>>=200`, whatever its operand, and so does the fake on listings and history alike, as long as the operand decodes. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
+- A filter is `addedAt>=N` or `updatedAt>=N`, as Plex reads it in the raw query, with a literal `>=` and N in decimal digits, an optional `-` first, within an `int64`. Plex ignores a term whose comparator is encoded or doubled, such as `addedAt%3E=200`, `addedAt%3E%3D200` or `addedAt>>=200`, whatever its operand. So does the fake, on a field the route filters and an operand that decodes. On any other field such a term is unmodelled. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
 - `sort` takes one key, `addedAt` or `updatedAt`, with `:asc` or `:desc`. Items that tie keep the order you set them in.
-- `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A show section answers 500 to a file search with no `type`, as Plex does.
-- A value is percent-decoded, so `+` and `%20` both read as a space and `%2B` as a plus. plexapi sends a space as `%20`, because how Plex reads a bare `+` is not measured.
+- `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A byte that is not UTF-8 matches only itself. A show section answers 500 to a file search with no `type`, as Plex does.
+- A parameter's value is percent-decoded, so `+` and `%20` both read as a space and `%2B` as a plus. A filter's bound is read raw. plexapi sends a space as `%20`, because how Plex reads a bare `+` is not measured.
 - The window is `X-Plex-Container-Start` and `X-Plex-Container-Size`, each a row count in decimal digits within a Go `int`, read from the query or from the headers. When both are present, the query wins and the header is not read. A missing start is 0, and a missing size means every row from the start.
 - `SetPageCap(n)` caps every listing and history page served from data to n rows, an unwindowed one included. A cap of 0 or less removes it. A scripted answer is sent as given.
 - The envelope: `size` counts the rows sent. A request that asks for a window also gets `totalSize`, which counts every match, and `offset`, which echoes the start asked for. A request that asks for no window gets `size` only.
@@ -128,7 +128,7 @@ Some requests plexapi can send are not modelled by the fake. Such a request fail
 - A route the fake serves only from scripts: `GET /library/metadata/<key>/children`, `GET /library/metadata/<key>/allLeaves`, `GET /library/all` with any query, `PUT /library/parts/<id>`, `GET /accounts`, `GET /media/providers`, `GET /statistics/resources`, `GET /statistics/bandwidth`, `GET /activities`, `GET /updater/status`, `GET /:/prefs` and `GET /identity`.
 - A query term the fake does not model, on any route it serves from data. The error names the first such term by its position, counted from 1, and never its text. Only listings and history model any term:
   - The window, on both, takes a row count.
-  - A listing's `type` takes a type the section lists: 1 in a movie section, and 2, 3 or 4 in a show section. Its `sort` takes one `addedAt` or `updatedAt` key, its `file` a path that is not empty and is valid UTF-8, and its `includeGuids` only `1`. Its filters are `addedAt>=` and `updatedAt>=`.
+  - A listing's `type` takes a type the section lists: 1 in a movie section, and 2, 3 or 4 in a show section. Its `sort` takes one `addedAt` or `updatedAt` key, its `file` a path that is not empty, and its `includeGuids` only `1`. Its filters are `addedAt>=` and `updatedAt>=`.
   - History's `sort` takes one `viewedAt` key, and its filter is `viewedAt>=`.
 
   Any other parameter is unmodelled, such as Plex's `id=` filter on a listing or `includePreferences=1` on an item by key. So are a parameter or filter sent twice, a filter whose bound is not a decimal integer, a term that does not decode, and an empty term such as the one a trailing `&` leaves. A bare `?` carries no term.
