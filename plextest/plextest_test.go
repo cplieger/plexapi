@@ -147,6 +147,12 @@ func TestTokenOrder(t *testing.T) {
 		{"GET /status/sessions", http.StatusUnauthorized},
 		{"GET /no/such/route", http.StatusNotFound},
 		{"POST /library/sections", http.StatusNotFound},
+		{"GET /library/sections/1/all?bogus=1", http.StatusUnauthorized},
+		{"GET /library/sections/1/all?file=%A9", http.StatusUnauthorized},
+		{"GET /?x=1", http.StatusUnauthorized},
+		{"GET /library/metadata/404?includePreferences=1", http.StatusNotFound},
+		{"GET /library/metadata/11?includePreferences=1", http.StatusUnauthorized},
+		{"GET /status/sessions/history/all?sort=x", http.StatusUnauthorized},
 	} {
 		for name, header := range map[string][]string{"no token": nil, "a wrong token": {"X-Plex-Token", "wrong"}} {
 			t.Run(name+" "+strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
@@ -474,6 +480,11 @@ func TestUnmodelled(t *testing.T) {
 		{"GET /library/sections/1/all", []string{"X-Plex-Container-Start", "1", "X-Plex-Container-Start", "2"}, "the X-Plex-Container-Start header of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?file=", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?type=1&file", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&file=%A9.mkv", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?file=%FF&type=1", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&file=%2Fm%2Fsecretvalue%A9.mkv", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt%3E=5&bogus=1", nil, "query term 3 of GET /library/sections/<key>/all"},
+		{"GET /status/sessions/history/all?viewedAt%3E=5&x=1", nil, "query term 2 of GET /status/sessions/history/all"},
 		{"GET /library/sections/1/all?includeGuids=2", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?includeGuids=0", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?type=1&addedAt>=%32", nil, "query term 2 of GET /library/sections/<key>/all"},
@@ -502,6 +513,10 @@ func TestUnmodelled(t *testing.T) {
 	s.Answer("GET /library/sections/1/all?includeGuids=2", plextest.Answer{Body: "scripted"})
 	if got := do(t, s, "GET /library/sections/1/all?includeGuids=2", true); got.body != "scripted" || len(r.errors()) != 0 {
 		t.Errorf("a scripted listing with an unmodelled value = %q, errors %q; want the script", got.body, r.errors())
+	}
+	s.Answer("GET /library/sections/1/all?type=1&file=%A9", plextest.Answer{Body: "scripted"})
+	if got := do(t, s, "GET /library/sections/1/all?type=1&file=%A9", true); got.body != "scripted" || len(r.errors()) != 0 {
+		t.Errorf("a scripted file search that is not UTF-8 = %q, errors %q; want the script", got.body, r.errors())
 	}
 	s.Answer("GET /statistics/resources?*", plextest.Answer{Status: http.StatusNotFound, Body: "no Plex Pass"})
 	if got := do(t, s, "GET /statistics/resources?timespan=6", true); got.status != http.StatusNotFound || len(r.errors()) != 0 {
@@ -543,6 +558,9 @@ func TestListingRules(t *testing.T) {
 		{"GET /library/sections/1/all?type=1&addedAt%3E=%32%30%30", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&addedAt%3E=%2B200", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&addedAt%3E=abc", []string{"11", "12", "13"}},
+		{"GET /library/sections/1/all?type=1&addedAt%3E=999&addedAt>=200", []string{"12"}},
+		{"GET /library/sections/1/all?type=1&addedAt>=200&addedAt%3E=999", []string{"12"}},
+		{"GET /library/sections/1/all?type=1&addedAt>=200&updatedAt%3E=999", []string{"12"}},
 		{"GET /library/sections/1/all?type=1&updatedAt>=0", []string{"11", "13"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:asc", []string{"11", "13", "12"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:desc", []string{"12", "11", "13"}},
@@ -565,11 +583,31 @@ func TestListingRules(t *testing.T) {
 	}
 }
 
+func TestAbsentTimestamps(t *testing.T) {
+	s := plextest.New(t)
+	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
+	s.SetItems("1", movie("32", 0, -5, "/b.mkv"), movie("31", -1, 0, "/a.mkv"), movie("33", 5, 5, "/c.mkv"))
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{"GET /library/sections/1/all?type=1&addedAt>=0", []string{"32", "31", "33"}},
+		{"GET /library/sections/1/all?type=1&sort=addedAt:asc", []string{"32", "31", "33"}},
+		{"GET /library/sections/1/all?type=1&sort=updatedAt:desc", []string{"33", "32", "31"}},
+	} {
+		t.Run(strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
+			if got := keys(t, do(t, s, tc.line, true)); !slices.Equal(got, tc.want) {
+				t.Errorf("%s = %v, want %v: a timestamp at 0 or less reads as 0, ties in the order set", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestQuerySyntax(t *testing.T) {
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
 	s.SetItems("1", movie("11", 1, 1, "/m/Two Words.mkv"), movie("12", 1, 1, "/m/Two+Words.mkv"),
-		movie("13", 1, 1, "/m/\xff.mkv"), movie("14", 1, 1, "/m/\uFFFD.mkv"))
+		movie("13", 1, 1, "/m/Café.mkv"), movie("14", 1, 1, "/m/\uFFFD.mkv"))
 	for _, tc := range []struct {
 		line string
 		want []string
@@ -578,7 +616,7 @@ func TestQuerySyntax(t *testing.T) {
 		{"GET /library/sections/1/all?type=1&file=Two+Words", []string{"11"}},
 		{"GET /library/sections/1/all?type=1&file=Two%20Words", []string{"11"}},
 		{"GET /library/sections/1/all?type=1&file=Two%2BWords", []string{"12"}},
-		{"GET /library/sections/1/all?type=1&file=%FF", []string{"13"}},
+		{"GET /library/sections/1/all?type=1&file=CAF%C3%89", []string{"13"}},
 		{"GET /library/sections/1/all?type=1&file=%EF%BF%BD", []string{"14"}},
 	} {
 		t.Run(strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
@@ -605,6 +643,7 @@ func TestWindow(t *testing.T) {
 		{"GET /library/sections/1/all?X-Plex-Container-Start=1&X-Plex-Container-Size=1", nil, "1 3 1", []string{"12"}},
 		{"GET /library/sections/1/all", []string{"X-Plex-Container-Start", "2", "X-Plex-Container-Size", "5"}, "1 3 2", []string{"13"}},
 		{"GET /library/sections/1/all?X-Plex-Container-Start=0", []string{"X-Plex-Container-Start", "2"}, "3 3 0", []string{"11", "12", "13"}},
+		{"GET /library/sections/1/all?X-Plex-Container-Start=1&X-Plex-Container-Size=1", []string{"X-Plex-Container-Start", "x", "X-Plex-Container-Start", ""}, "1 3 1", []string{"12"}},
 		{"GET /library/sections/1/all?X-Plex-Container-Size=2", nil, "2 3 0", []string{"11", "12"}},
 		{"GET /library/sections/1/all?X-Plex-Container-Start=9&X-Plex-Container-Size=2", nil, "0 3 9", nil},
 	} {
@@ -635,12 +674,17 @@ func TestHistory(t *testing.T) {
 	s.SetHistory(
 		plexapi.HistoryEntry{ViewedAt: 20, AccountID: 1<<40 + 1, RatingKey: "5"},
 		plexapi.HistoryEntry{ViewedAt: 10, AccountID: 2, HistoryKey: "/status/sessions/history/9"},
-		plexapi.HistoryEntry{ViewedAt: 20, AccountID: 3},
+		plexapi.HistoryEntry{ViewedAt: 30, AccountID: 3},
+		plexapi.HistoryEntry{ViewedAt: 20, AccountID: 4},
 	)
-	got := do(t, s, "GET /status/sessions/history/all?sort=viewedAt:asc&viewedAt>=15&X-Plex-Container-Start=0&X-Plex-Container-Size=10", true)
-	want := `{"MediaContainer":{"Metadata":[{"accountID":1099511627777,"ratingKey":"5","viewedAt":20},{"accountID":3,"viewedAt":20}],"offset":0,"size":2,"totalSize":2}}`
-	if got.body != want {
-		t.Errorf("history page = %s, want %s", got.body, want)
+	got := container(t, do(t, s, "GET /status/sessions/history/all?sort=viewedAt:asc&viewedAt>=15&X-Plex-Container-Start=0&X-Plex-Container-Size=10", true))
+	want := map[string]any{"size": json.Number("3"), "totalSize": json.Number("3"), "offset": json.Number("0"), "Metadata": []any{
+		map[string]any{"accountID": json.Number("1099511627777"), "ratingKey": "5", "viewedAt": json.Number("20")},
+		map[string]any{"accountID": json.Number("4"), "viewedAt": json.Number("20")},
+		map[string]any{"accountID": json.Number("3"), "viewedAt": json.Number("30")},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("history page = %v, want %v", got, want)
 	}
 	for _, line := range []string{
 		"GET /status/sessions/history/all?viewedAt%3E=15",
@@ -648,13 +692,30 @@ func TestHistory(t *testing.T) {
 		"GET /status/sessions/history/all?viewedAt%3E=%31%35",
 	} {
 		t.Run(strings.ReplaceAll(line, "/", "_"), func(t *testing.T) {
-			if n := len(rows(t, do(t, s, line, true))); n != 3 {
-				t.Errorf("%s = %d rows, want 3: Plex ignores an encoded or doubled comparator", line, n)
+			if n := len(rows(t, do(t, s, line, true))); n != 4 {
+				t.Errorf("%s = %d rows, want 4: Plex ignores an encoded or doubled comparator", line, n)
 			}
 		})
 	}
-	if got := do(t, s, "GET /status/sessions/history/all?sort=viewedAt:desc", true); !strings.Contains(got.body, `"historyKey":"/status/sessions/history/9"`) || strings.Index(got.body, `"viewedAt":10`) < strings.Index(got.body, `"viewedAt":20`) {
-		t.Errorf("history newest first = %s, want ViewedAt 10 last with its historyKey", got.body)
+	for _, tc := range []struct {
+		sort string
+		want []string
+	}{
+		{"viewedAt:asc", []string{"2", "1099511627777", "4", "3"}},
+		{"viewedAt:desc", []string{"3", "1099511627777", "4", "2"}},
+	} {
+		t.Run(tc.sort, func(t *testing.T) {
+			var got []string
+			for _, row := range rows(t, do(t, s, "GET /status/sessions/history/all?sort="+tc.sort, true)) {
+				got = append(got, fmt.Sprint(row["accountID"]))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("sort=%s accounts = %v, want %v: ties keep the order set", tc.sort, got, tc.want)
+			}
+		})
+	}
+	if got := do(t, s, "GET /status/sessions/history/all", true); !strings.Contains(got.body, `"historyKey":"/status/sessions/history/9"`) {
+		t.Errorf("history = %s, want the play's historyKey", got.body)
 	}
 }
 
@@ -765,6 +826,60 @@ func TestInvalidFlagIsASetupError(t *testing.T) {
 	s.SetSessions(plexapi.Item{RatingKey: "1", TranscodeSession: &plexapi.TranscodeSession{TranscodeHwRequested: bad}})
 	if len(r.errors()) != 1 || strings.Contains(do(t, s, "GET /status/sessions", true).body, "transcodeHwRequested") {
 		t.Errorf("an invalid flag: errors %q; want one setup error and no flag sent", r.errors())
+	}
+}
+
+func TestFilePathsAreUTF8(t *testing.T) {
+	bad := movie("21", 1, 1, "/m/ok.mkv")
+	bad.Media = append(bad.Media, plexapi.Media{ID: 2, Part: []plexapi.Part{{ID: 12, File: "/m/two.mkv"}, {ID: 13, File: "/m/secretvalue\xa9.mkv"}}})
+	for name, tc := range map[string]struct {
+		set  func(*plextest.Server)
+		line string
+	}{
+		"SetItems":    {func(s *plextest.Server) { s.SetItems("1", bad) }, "GET /library/metadata/21"},
+		"SetSessions": {func(s *plextest.Server) { s.SetSessions(bad) }, "GET /status/sessions"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &recorder{TB: t}
+			s := plextest.New(r)
+			tc.set(s)
+			errs := r.errors()
+			if len(errs) != 1 || !strings.Contains(errs[0], `item "21", media 1, part 1: Part.File is not UTF-8`) || strings.Contains(errs[0], "secretvalue") {
+				t.Errorf("a Part.File that is not UTF-8: errors %q, want one setup error naming the part and not its path", errs)
+			}
+			var files [][]string
+			for _, row := range rows(t, do(t, s, tc.line, true)) {
+				for _, m := range row["Media"].([]any) {
+					var parts []string
+					for _, p := range m.(map[string]any)["Part"].([]any) {
+						f, ok := p.(map[string]any)["file"].(string)
+						if !ok {
+							f = "(none)"
+						}
+						parts = append(parts, f)
+					}
+					files = append(files, parts)
+				}
+			}
+			if want := [][]string{{"/m/ok.mkv"}, {"/m/two.mkv", "(none)"}}; !reflect.DeepEqual(files, want) {
+				t.Errorf("%s part files = %q, want %q: the bad part stored with no file, every other part kept", tc.line, files, want)
+			}
+		})
+	}
+	r := &recorder{TB: t}
+	s := plextest.New(r)
+	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
+	s.SetItems("1", movie("11", 1, 1, "/m/Café.mkv"))
+	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if got, err := c.ItemsByFile(t.Context(), "1", plexapi.MetadataTypeMovie, "/m/Café.mkv"); err != nil || len(got) != 1 || got[0].RatingKey != "11" {
+		t.Errorf("ItemsByFile of a UTF-8 path = %+v, %v; want item 11", got, err)
+	}
+	got, err := c.ItemsByFile(t.Context(), "1", plexapi.MetadataTypeMovie, "/m/caf\xa9.mkv")
+	if errs := r.errors(); err == nil || len(errs) != 1 || !strings.Contains(errs[0], "query term 2 of GET /library/sections/<key>/all is not modelled") {
+		t.Errorf("ItemsByFile of a path that is not UTF-8 = %+v, %v (errors %q); want an error and the verdict on term 2", got, err, errs)
 	}
 }
 

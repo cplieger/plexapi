@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/cplieger/plexapi/v4"
@@ -311,8 +310,6 @@ type query struct {
 	terms   []term
 }
 
-// bad marks a term the fake cannot read: undecodable, repeated, or a
-// filter with no integer bound.
 type term struct {
 	name, value          string
 	bound                int64
@@ -347,9 +344,9 @@ func parseQuery(raw string) query {
 	return q
 }
 
-// readTerm reads a filter as Plex does, in the raw query: a literal ">="
-// and an integer bound. Plex ignores a comparator that is encoded or
-// doubled, whatever its operand; the fake does so on the route's filters.
+// readTerm reads a filter in the raw query, where Plex reads its ">=" and
+// ignores an encoded or doubled comparator (docs/how-it-works.md,
+// "Sessions, history and server calls").
 func readTerm(tok string) term {
 	if m := comparatorTerm.FindStringSubmatch(tok); m != nil {
 		if m[2] == ">=" {
@@ -404,7 +401,7 @@ func listingRules(kind string, held bool) rules {
 			sizeParam:      isRowCount,
 			"type":         func(v string) bool { return typeWords[v] != "" && (!held || listable(kind, v)) },
 			"sort":         sortOf(addedAt, updatedAt),
-			"file":         func(v string) bool { return v != "" },
+			"file":         func(v string) bool { return v != "" && utf8.ValidString(v) },
 			"includeGuids": func(v string) bool { return v == "1" },
 		},
 		filters: []string{addedAt, updatedAt},
@@ -482,9 +479,6 @@ func (s *Server) listing(key string, r *http.Request) Answer {
 	return s.encode(page(rows, len(items), w))
 }
 
-// checkListing answers a listing the fake does not serve from data: an
-// unmodelled one fails the test, a key no section has gets Plex's 404, and
-// a show section's file search with no type gets Plex's measured 500.
 func (s *Server) checkListing(r *http.Request, q query, kind string, held bool) (window, Answer, bool) {
 	w, a, ok := s.check(r, q, listingRules(kind, held))
 	if !ok {
@@ -497,6 +491,8 @@ func (s *Server) checkListing(r *http.Request, q query, kind string, held bool) 
 	if !typed && !listable(kind, "") {
 		return w, s.unmodelled(fmt.Sprintf("a listing of a %q section", kind)), false
 	}
+	// Measured: a show section answers a file search with no type with a 500
+	// (testdata/README.md, "File search answers").
 	if _, search := q.values["file"]; search && !typed && kind == plexapi.SectionTypeShow {
 		return w, status(http.StatusInternalServerError), false
 	}
@@ -539,10 +535,10 @@ func (s *Server) selectItems(key, word string, q query) []*plexapi.Item {
 }
 
 func holdsFile(it *plexapi.Item, file string) bool {
-	f := fold(file)
+	f := strings.ToLower(file)
 	for _, m := range it.Media {
 		for _, p := range m.Part {
-			if strings.Contains(fold(p.File), f) {
+			if strings.Contains(strings.ToLower(p.File), f) {
 				return true
 			}
 		}
@@ -578,20 +574,4 @@ func (s *Server) historyPage(r *http.Request) Answer {
 		out = append(out, historyRow(h))
 	}
 	return s.encode(page(out, len(rows), w))
-}
-
-// fold lower-cases s and keeps each byte that is not UTF-8 as it is, where
-// strings.ToLower would turn it into U+FFFD and match another file name.
-func fold(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		r, n := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && n == 1 {
-			b.WriteByte(s[i])
-		} else {
-			b.WriteRune(unicode.ToLower(r))
-		}
-		i += n
-	}
-	return b.String()
 }
