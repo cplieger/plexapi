@@ -10,12 +10,12 @@ between the version you pin and the one you are moving to, run
 - `WalkSectionItems`, `UpdatedSince` and `WalkHistory` no longer take a `wait` argument. To pace a walk, read it under `plexapi.Paced(ctx, wait)` and drop the argument. Where you passed `nil`, drop it.
 - The wait has the type `func(context.Context)` and returns nothing. Where your wait returned an error to stop a walk, end the walk's context instead. The request then ends with the context's error.
 - The wait now runs before each request attempt, a retry included, where it ran once before each page. A request sent three times waits three times. Every call the client sends under a `Paced` context waits, not only a walk.
-- Under `WithHTTPClient`, `New` keeps a copy of your client with a pacing wrapper around its transport, and never changes your client. A change you make to your client after `New` no longer reaches the plexapi client.
+- Under `WithHTTPClient`, `New` copies your client's fields, keeps sharing its jar and transport, and wraps that transport for pacing. It never changes your client, and a change you make to your client's fields after `New` no longer reaches the plexapi client.
 - A `WithObserver` attempt's duration includes its wait, and an attempt that ended in its wait is reported with the context's error. `WithTimeout`'s limit counts the waits.
 
-## A field type's own io.EOF is its refusal
+## A field type's own io.ErrUnexpectedEOF is its refusal
 
-- A field type of yours whose `UnmarshalJSON` returns `io.EOF` or `io.ErrUnexpectedEOF` itself is now reported as that field's refusal: `decoding response: a field's type refused the answer's value`, not transient, and `errors.Is` still finds the sentinel. Before, `io.EOF` read as an answer holding no value and `io.ErrUnexpectedEOF` as a transfer cut short, which `IsTransient` called retryable. A field type that wraps the sentinel with text of its own was already reported this way.
+- A field type of yours whose `UnmarshalJSON` returns `io.ErrUnexpectedEOF` itself is now reported as that field's refusal: `decoding response: a field's type refused the answer's value`, not transient, and `errors.Is` still finds `io.ErrUnexpectedEOF`. Before, it read as a transfer cut short, which `IsTransient` called retryable. A field type that wraps it with text of its own was already reported this way.
 
 ## A body ends only on io.EOF itself
 

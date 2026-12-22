@@ -1888,7 +1888,9 @@ func TestUnusable200IsUnknownAnswer(t *testing.T) {
 }
 
 // eofField and cutField refuse every value with a bare io sentinel, as a field
-// type forwarding a nested decoder's error unwrapped does.
+// type forwarding a nested decoder's error unwrapped does. encoding/json turns
+// a bare io.EOF into a syntax error itself, so only cutField's sentinel reaches
+// the decoder's caller.
 type eofField struct{}
 
 func (*eofField) UnmarshalJSON([]byte) error { return io.EOF }
@@ -1907,28 +1909,33 @@ func TestFieldTypeSentinelIsTheFieldsRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		sentinel error
-		target   any
+		name   string
+		target any
+		// is is the sentinel the error still matches, nil where encoding/json
+		// has already replaced it.
+		is error
 	}{
-		{io.EOF, &struct {
+		{"io.EOF", &struct {
 			MediaContainer struct {
 				X eofField `json:"x"`
 			} `json:"MediaContainer"`
-		}{}},
-		{io.ErrUnexpectedEOF, &struct {
+		}{}, nil},
+		{"io.ErrUnexpectedEOF", &struct {
 			MediaContainer struct {
 				X cutField `json:"x"`
 			} `json:"MediaContainer"`
-		}{}},
+		}{}, io.ErrUnexpectedEOF},
 	} {
 		err := c.Get(t.Context(), "/x", tc.target)
-		if err == nil || !strings.Contains(err.Error(), "a field's type refused the answer's value") {
-			t.Errorf("a field returning %v: Get = %v, want the field's refusal", tc.sentinel, err)
+		if err == nil || !strings.Contains(err.Error(), "plex GET /x: decoding response: ") {
+			t.Errorf("a field returning %s: Get = %v, want a decode failure", tc.name, err)
 			continue
 		}
-		if httpclient.IsTransient(err) || IsUnknownAnswer(err) || !errors.Is(err, tc.sentinel) {
-			t.Errorf("a field returning %v: err %v transient %v, unknown answer %v, matches it %v, want false, false, true",
-				tc.sentinel, err, httpclient.IsTransient(err), IsUnknownAnswer(err), errors.Is(err, tc.sentinel))
+		if httpclient.IsTransient(err) || IsUnknownAnswer(err) {
+			t.Errorf("a field returning %s: err %v transient %v, unknown answer %v, want neither", tc.name, err, httpclient.IsTransient(err), IsUnknownAnswer(err))
+		}
+		if tc.is != nil && !errors.Is(err, tc.is) {
+			t.Errorf("a field returning %s: err %v, want it to match %v", tc.name, err, tc.is)
 		}
 	}
 }

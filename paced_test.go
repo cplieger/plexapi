@@ -3,8 +3,10 @@ package plexapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,21 +14,39 @@ import (
 	"github.com/cplieger/go/masked"
 )
 
-// newStatusServer answers each request with the next status of codes, then
-// 200, and counts the requests it received.
-func newStatusServer(t *testing.T, codes ...int) (*httptest.Server, *atomic.Int32) {
+// pacedServer answers each request with the next of codes, then 200. Each
+// request records how many waits had returned when it arrived.
+type pacedServer struct {
+	waitsDone atomic.Int32
+	mu        sync.Mutex
+	seen      []int32
+}
+
+func (s *pacedServer) arrivals() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fmt.Sprint(s.seen)
+}
+
+func newPacedServer(t *testing.T, codes ...int) (*pacedServer, string) {
 	t.Helper()
-	var n atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if i := int(n.Add(1)) - 1; i < len(codes) {
+	s := &pacedServer{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.seen = append(s.seen, s.waitsDone.Load())
+		i := len(s.seen) - 1
+		s.mu.Unlock()
+		switch {
+		case i < len(codes):
 			w.WriteHeader(codes[i])
-			return
+		case r.URL.Path == "/moved":
+			http.Redirect(w, r, "/identity", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte(`{"MediaContainer":{"size":0}}`))
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"MediaContainer":{"size":0}}`))
 	}))
 	t.Cleanup(srv.Close)
-	return srv, &n
+	return s, srv.URL
 }
 
 func newPacedClient(t *testing.T, url string, opts ...Option) *Client {
@@ -39,44 +59,42 @@ func newPacedClient(t *testing.T, url string, opts ...Option) *Client {
 }
 
 func TestPacedWaitsBeforeEveryAttempt(t *testing.T) {
-	srv, sent := newStatusServer(t, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
-	c := newPacedClient(t, srv.URL)
-	var sentAtWait []int32
-	wait := func(context.Context) { sentAtWait = append(sentAtWait, sent.Load()) }
-	if err := c.Get(Paced(t.Context(), wait), "/identity", nil); err != nil {
+	s, url := newPacedServer(t, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+	c := newPacedClient(t, url)
+	if err := c.Get(Paced(t.Context(), func(context.Context) { s.waitsDone.Add(1) }), "/identity", nil); err != nil {
 		t.Fatalf("Get after two 503s = %v, want nil", err)
 	}
-	if got, want := len(sentAtWait), 3; got != want {
-		t.Fatalf("waits = %d, want %d (one per attempt of a request sent three times)", got, want)
-	}
-	for i, n := range sentAtWait {
-		if n != int32(i) {
-			t.Errorf("requests already sent at wait %d = %d, want %d (each wait right before its attempt)", i, n, i)
-		}
+	if got, want := s.arrivals(), "[1 2 3]"; got != want {
+		t.Errorf("waits returned at each attempt's arrival = %s, want %s (each of three attempts after its own wait)", got, want)
 	}
 }
 
 func TestPacedContextEndingInTheWaitSendsNothingMore(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		codes    []int
-		endAt    int
-		wantSent int32
+		name  string
+		codes []int
+		endAt int
+		want  string
 	}{
-		{"at the first wait", nil, 1, 0},
-		{"at the wait after a retry backoff", []int{http.StatusServiceUnavailable}, 2, 1},
+		{"at the first wait", nil, 1, "[]"},
+		{"at the wait after a retry backoff", []int{http.StatusServiceUnavailable}, 2, "[0]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, sent := newStatusServer(t, tc.codes...)
-			c := newPacedClient(t, srv.URL)
+			s, url := newPacedServer(t, tc.codes...)
+			c := newPacedClient(t, url)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
+			stop := make(chan struct{})
+			t.Cleanup(func() { close(stop) })
 			entered := make(chan struct{})
-			calls := 0
+			var calls atomic.Int32
 			wait := func(ctx context.Context) {
-				if calls++; calls == tc.endAt {
+				if calls.Add(1) == int32(tc.endAt) {
 					entered <- struct{}{}
-					<-ctx.Done()
+					select {
+					case <-ctx.Done():
+					case <-stop:
+					}
 				}
 			}
 			done := make(chan error, 1)
@@ -87,23 +105,28 @@ func TestPacedContextEndingInTheWaitSendsNothingMore(t *testing.T) {
 				t.Fatalf("Get = %v without reaching wait %d", err, tc.endAt)
 			}
 			cancel()
-			err := <-done
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Get did not return within 10s after its context ended in the wait")
+			}
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("Get whose context ended in wait %d = %v, want context.Canceled", tc.endAt, err)
 			}
-			if n := sent.Load(); n != tc.wantSent {
-				t.Errorf("requests sent = %d, want %d (none after the context ended)", n, tc.wantSent)
+			if got := s.arrivals(); got != tc.want {
+				t.Errorf("arrivals = %s, want %s (none after the context ended)", got, tc.want)
 			}
-			if calls != tc.endAt {
-				t.Errorf("waits = %d, want %d (no attempt after the context ended)", calls, tc.endAt)
+			if n := calls.Load(); n != int32(tc.endAt) {
+				t.Errorf("waits = %d, want %d (no attempt after the context ended)", n, tc.endAt)
 			}
 		})
 	}
 }
 
 func TestPacedNearestWaitDecides(t *testing.T) {
-	srv, sent := newStatusServer(t)
-	c := newPacedClient(t, srv.URL)
+	s, url := newPacedServer(t)
+	c := newPacedClient(t, url)
 	outer := func(context.Context) { t.Error("the outer wait ran under a nearer Paced") }
 	inner := 0
 	cases := []struct {
@@ -127,52 +150,39 @@ func TestPacedNearestWaitDecides(t *testing.T) {
 			t.Errorf("%s: inner waits = %d, want %d", tc.name, inner, tc.wantInner)
 		}
 	}
-	if n := sent.Load(); n != int32(len(cases)) {
-		t.Errorf("requests sent = %d, want %d (each sent once)", n, len(cases))
+	if got, want := s.arrivals(), "[0 0 0 0]"; got != want {
+		t.Errorf("arrivals = %s, want %s (each sent once)", got, want)
 	}
 }
 
-// A supplied client is paced on each call to its transport, a redirect hop
-// included, through a copy: the caller's client keeps its own fields.
 func TestPacedWithHTTPClientPacesEachHopOfACopy(t *testing.T) {
-	var hops atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hops.Add(1)
-		if r.URL.Path == "/moved" {
-			http.Redirect(w, r, "/identity", http.StatusFound)
-			return
-		}
-		_, _ = w.Write([]byte(`{"MediaContainer":{"size":0}}`))
-	}))
-	t.Cleanup(srv.Close)
 	hc := &http.Client{}
-	c := newPacedClient(t, srv.URL, WithHTTPClient(hc))
 	for _, tc := range []struct {
-		path      string
-		wantWaits int
+		path string
+		want string
 	}{
-		{"/identity", 1},
-		{"/moved", 2},
+		{"/identity", "[1]"},
+		{"/moved", "[1 2]"},
 	} {
-		hops.Store(0)
-		waits := 0
-		if err := c.Get(Paced(t.Context(), func(context.Context) { waits++ }), tc.path, nil); err != nil {
+		s, url := newPacedServer(t)
+		c := newPacedClient(t, url, WithHTTPClient(hc))
+		if err := c.Get(Paced(t.Context(), func(context.Context) { s.waitsDone.Add(1) }), tc.path, nil); err != nil {
 			t.Fatalf("Get %s = %v, want nil", tc.path, err)
 		}
-		if waits != tc.wantWaits || hops.Load() != int32(tc.wantWaits) {
-			t.Errorf("Get %s: waits %d over %d hops, want %d of each", tc.path, waits, hops.Load(), tc.wantWaits)
+		if got := s.arrivals(); got != tc.want {
+			t.Errorf("Get %s: waits returned at each hop's arrival = %s, want %s (each hop after its own wait)", tc.path, got, tc.want)
+		}
+		if c.RedirectPolicy() != nil {
+			t.Error("RedirectPolicy() = a policy, want the supplied client's nil CheckRedirect")
 		}
 	}
 	if hc.Transport != nil || hc.CheckRedirect != nil {
 		t.Errorf("the supplied client changed: Transport %v, CheckRedirect set %v", hc.Transport, hc.CheckRedirect != nil)
 	}
-	if c.RedirectPolicy() != nil {
-		t.Error("RedirectPolicy() = a policy, want the supplied client's nil CheckRedirect")
-	}
 }
 
-// A supplied transport that never reads the context is not called once the
-// context ended in the wait.
+// net/http's own transport checks the context before it sends, which would
+// hide a wrapper that forgot its check, so this transport never reads it.
 func TestPacedEndedContextNeverReachesTheTransport(t *testing.T) {
 	var calls atomic.Int32
 	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

@@ -18,7 +18,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 | `WithMaxListRows(n)` | 200,000 (`DefaultMaxListRows`) | The rows one paged listing read may go on accumulating, counted from its own `page.Start`. A value of 0 or less is ignored |
 | `WithLogger(l)` | `slog.Default()` | Where the client's own warnings go, the plain-HTTP warning and the over-cap warning |
 | `WithObserver(o)` | none | An `httpclient.Observer` the built-in transport reports each request to: one `Attempt` per try, whose `Wait` is the wait before the next try, the backoff or the server's `Retry-After`, then one `Outcome`. Count retries as attempts with a `Wait` above zero. The records hold no request or URL, see [Protecting the token](#protecting-the-token) |
-| `WithHTTPClient(hc)` | the built-in transport | Your own `*http.Client` in place of the retries, the CA pin, the proxy and the redirect policy, so `WithCACertPEM` and a non-nil `WithProxy` beside it are refused. The client keeps a copy that calls a `Paced` wait before each call to your transport, each redirect included, and never changes `hc`, so a change to `hc` after `New` does not reach the client. Meant for tests |
+| `WithHTTPClient(hc)` | the built-in transport | Your own `*http.Client` in place of the retries, the CA pin, the proxy and the redirect policy, so `WithCACertPEM` and a non-nil `WithProxy` beside it are refused. The client copies its fields, shares its jar and transport, and never changes `hc` ([Pacing requests](#pacing-requests)). Meant for tests |
 
 `ForToken(token)` returns a client for the same server and connection pool with a different token. Use it for track changes, which Plex records against the user whose token sent the request.
 
@@ -57,7 +57,9 @@ Each attempt times out after 15 seconds without response headers. That turns a s
 - Each attempt first calls `wait` with the request's context, a retry included, and `wait` blocks until the attempt may go. A context without a wait sends at once.
 - `wait` returns nothing. When the context ends, the request ends with the context's error, sent no further and never retried, and `errors.Is` still finds `context.Canceled` or `context.DeadlineExceeded` in it.
 - The nearest `Paced` decides: it replaces a wait the context already carries, and `Paced(ctx, nil)` sends at once. To apply two limits, call both from one `wait`. `wait` can run in several goroutines at once.
-- The plex.tv client and your own dialer on `BaseTransport()` are not paced. A `CheckRedirect` of yours that gives a redirect a new context drops the wait for that hop.
+- Under `WithHTTPClient`, an attempt is one call to your transport, so each redirect hop waits, and a transport that retries inside itself waits once for its whole sequence. A change to `hc`'s fields after `New` does not reach the client.
+- Go's own replay of a request on a reused connection does not wait again.
+- The plex.tv client and your own dialer on `BaseTransport()` are not paced. A `CheckRedirect` of yours that gives a hop a context not derived from the hop's own drops the wait for that hop.
 - A `WithObserver` attempt's duration includes its wait, and an attempt that ended in its wait is still reported, with the context's error. `WithTimeout`'s limit counts the waits, and the 15-second header timeout does not.
 
 ## Read caps

@@ -82,12 +82,12 @@ type options struct {
 
 // WithHTTPClient supplies a caller-owned *http.Client in place of the
 // built-in stack: no retry round-tripper, CA pinning or redirect policy is
-// installed. New keeps a copy whose Transport is the [Paced] wrapper around
-// hc.Transport (http.DefaultTransport when nil), one wait per call to it, so
-// each redirect hop is paced; hc itself is never changed, and later changes
-// to it do not reach the Client. Intended for tests and callers with bespoke
-// transport needs. New refuses it beside WithCACertPEM or a non-nil
-// WithProxy, which configure the built-in transport.
+// installed. New copies hc's fields, sharing its Jar and Transport, and wraps
+// that Transport (http.DefaultTransport when nil) so a [Paced] wait runs once
+// per call to it, each redirect hop included; hc itself is never changed, and
+// later changes to its fields do not reach the Client. Intended for tests and
+// callers with bespoke transport needs. New refuses it beside WithCACertPEM
+// or a non-nil WithProxy, which configure the built-in transport.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(o *options) { o.httpClient = hc }
 }
@@ -327,8 +327,6 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	}), base, nil
 }
 
-// pacedCopy returns a copy of hc whose Transport is the pacing wrapper around
-// hc's, so the caller's client is left as it was.
 func pacedCopy(hc *http.Client) *http.Client {
 	c := *hc
 	next := c.Transport

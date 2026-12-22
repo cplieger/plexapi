@@ -67,10 +67,6 @@ func identities[T any](rows []listedRow[T]) []rowID {
 	return ids
 }
 
-// listWalk is one offset-paged read: where it starts and how wide its
-// requests are (page), the rows one read may go on accumulating (rowCap, see
-// capped), the two measured route facts its ends rest on and the fetch that
-// sends each request.
 type listWalk[T any] struct {
 	fetch func(ctx context.Context, page Page) (listedPage[T], error)
 	// route names the walk's requests in the one error no answer produced,
@@ -513,10 +509,6 @@ func rowLimit(total int64, size int) int64 {
 	return total + int64(size)
 }
 
-// updatedRead is one incremental read: the bound it starts at and the new
-// rows one request asks for (size), the rows the read may go on accumulating
-// (rowCap, see capped), the route its stops name and the fetch that sends
-// each request.
 type updatedRead struct {
 	fetch  func(ctx context.Context, since int64, size int) ([]Item, *int64, error)
 	route  string
