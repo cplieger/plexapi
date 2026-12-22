@@ -1032,7 +1032,7 @@ func TestUpdatedSinceFindsUpgradedFile(t *testing.T) {
 	c := newTestClient(t, recordedFilterServer(t, "upgraded-file-after.json"))
 
 	var got []Item
-	for it, err := range c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, since, 100, nil) {
+	for it, err := range c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, since, 100) {
 		if err != nil {
 			t.Fatalf("UpdatedSince(%d) error %v", since, err)
 		}
@@ -1060,7 +1060,7 @@ func TestUpdatedSinceFindsUpgradedFile(t *testing.T) {
 func TestUpdatedSinceRecordedAnswer(t *testing.T) {
 	const since = 1792200404
 	var got []Item
-	for it, err := range newTestClient(t, recordedServer(t, "updated-since.json")).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, since, 50, nil) {
+	for it, err := range newTestClient(t, recordedServer(t, "updated-since.json")).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, since, 50) {
 		if err != nil {
 			t.Fatalf("UpdatedSince error %v", err)
 		}
@@ -1189,11 +1189,8 @@ func TestUpdatedSincePages(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(8)}
 		c := newUpdatedServer(t, s)
 		var sentAtWait []int
-		wait := func(context.Context) error {
-			sentAtWait = append(sentAtWait, len(s.recorded()))
-			return nil
-		}
-		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, wait))
+		wait := func(context.Context) { sentAtWait = append(sentAtWait, len(s.recorded())) }
+		keys, errs := collectItems(c.UpdatedSince(Paced(t.Context(), wait), "2", MetadataTypeEpisode, 1000, 3))
 		if len(errs) != 0 {
 			t.Fatalf("UpdatedSince errors = %v, want none", errs)
 		}
@@ -1213,23 +1210,23 @@ func TestUpdatedSincePages(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed wait ends the walk", func(t *testing.T) {
+	t.Run("a context ended in the wait ends the walk", func(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(8)}
 		c := newUpdatedServer(t, s)
-		errStop := errors.New("budget closed")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		calls := 0
-		wait := func(context.Context) error {
+		wait := func(context.Context) {
 			if calls++; calls == 2 {
-				return errStop
+				cancel()
 			}
-			return nil
 		}
-		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, wait))
-		if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 1 || !errors.Is(errs[0], errStop) {
-			t.Errorf("keys %s, errors %v, want keys 0,1,2 and the wait's error once", got, errs)
+		keys, errs := collectItems(c.UpdatedSince(Paced(ctx, wait), "2", MetadataTypeEpisode, 1000, 3))
+		if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 1 || !errors.Is(errs[0], context.Canceled) {
+			t.Errorf("keys %s, errors %v, want keys 0,1,2 and context.Canceled once", got, errs)
 		}
 		if n := len(s.recorded()); n != 1 {
-			t.Errorf("requests = %d, want 1 (none after the failed wait)", n)
+			t.Errorf("requests = %d, want 1 (none after the context ended)", n)
 		}
 	})
 
@@ -1238,7 +1235,7 @@ func TestUpdatedSincePages(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 		}))
 		t.Cleanup(srv.Close)
-		keys, errs := collectItems(newTestClient(t, srv, WithMaxAttempts(1)).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		keys, errs := collectItems(newTestClient(t, srv, WithMaxAttempts(1)).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 		if se, ok := errors.AsType[*StatusError](errors.Join(errs...)); len(keys) != 0 || len(errs) != 1 || !ok || se.Code != http.StatusBadGateway {
 			t.Errorf("keys %q, errors %v, want one *StatusError 502", keys, errs)
 		}
@@ -1247,7 +1244,7 @@ func TestUpdatedSincePages(t *testing.T) {
 	t.Run("a consumer break sends no more requests", func(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(8)}
 		c := newUpdatedServer(t, s)
-		for range c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil) {
+		for range c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3) {
 			break
 		}
 		if n := len(s.recorded()); n != 1 {
@@ -1262,7 +1259,7 @@ func TestUpdatedSincePages(t *testing.T) {
 			}
 			return rows
 		}}
-		keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 		if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 0 {
 			t.Errorf("keys %s, errors %v, want 0,1,2 and none", got, errs)
 		}
@@ -1270,7 +1267,7 @@ func TestUpdatedSincePages(t *testing.T) {
 
 	t.Run("a server capping its pages is read in full", func(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(8), pageCap: 3}
-		keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, math.MaxInt, nil))
+		keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, math.MaxInt))
 		if got, want := strings.Join(keys, ","), "0,1,2,3,4,5,6,7"; got != want || len(errs) != 0 {
 			t.Errorf("keys %s, errors %v, want %s and none", got, errs, want)
 		}
@@ -1286,7 +1283,7 @@ func TestUpdatedSincePages(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(5)}
 		c := newUpdatedServer(t, s)
 		for _, size := range []int{0, -1, math.MinInt} {
-			if keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, size, nil)); len(keys) != 0 || len(errs) != 1 {
+			if keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, size)); len(keys) != 0 || len(errs) != 1 {
 				t.Errorf("UpdatedSince(size %d) = keys %q, errors %v, want one error", size, keys, errs)
 			}
 		}
@@ -1307,7 +1304,7 @@ func TestUpdatedSinceStaticListingEverySize(t *testing.T) {
 	want := "a,b,c,d,e,f,g,h,i,j,k"
 	for size := 1; size <= len(rows)+1; size++ {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
-			keys, errs := collectItems(newUpdatedServer(t, &updatedServer{rows: slices.Clone(rows)}).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, size, nil))
+			keys, errs := collectItems(newUpdatedServer(t, &updatedServer{rows: slices.Clone(rows)}).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, size))
 			if got := strings.Join(keys, ","); got != want || len(errs) != 0 {
 				t.Errorf("keys %s, errors %v, want %s and none", got, errs, want)
 			}
@@ -1321,7 +1318,7 @@ func TestUpdatedSinceTiesSpanPages(t *testing.T) {
 		rows[i].updated = 1000
 	}
 	s := &updatedServer{rows: rows}
-	keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeMovie, 1000, 3, nil))
+	keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeMovie, 1000, 3))
 	if got, want := strings.Join(keys, ","), "0,1,2,3,4,5,6,7,8"; got != want || len(errs) != 0 {
 		t.Errorf("keys %s, errors %v, want %s and none", got, errs, want)
 	}
@@ -1355,7 +1352,7 @@ func TestUpdatedSinceChangeBehindWalkSkipsNothing(t *testing.T) {
 				}
 				return rows
 			}}
-			keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+			keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 			if got := strings.Join(keys, ","); got != tt.want || len(errs) != 0 {
 				t.Errorf("keys %s, errors %v, want %s and none", got, errs, tt.want)
 			}
@@ -1396,7 +1393,7 @@ func TestUpdatedSinceTieChangeSkipsNothing(t *testing.T) {
 				}
 				return rows
 			}}
-			keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+			keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 			if got := strings.Join(keys, ","); got != tt.want || len(errs) != 0 {
 				t.Errorf("keys %s, errors %v, want %s and none", got, errs, tt.want)
 			}
@@ -1446,11 +1443,8 @@ func TestUpdatedSinceYieldsAtMostSizePerRequest(t *testing.T) {
 			var keys []string
 			var errs []error
 			yieldedAtWait := []int{}
-			wait := func(context.Context) error {
-				yieldedAtWait = append(yieldedAtWait, len(keys))
-				return nil
-			}
-			for it, err := range newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, size, wait) {
+			wait := func(context.Context) { yieldedAtWait = append(yieldedAtWait, len(keys)) }
+			for it, err := range newUpdatedServer(t, s).UpdatedSince(Paced(t.Context(), wait), "2", MetadataTypeEpisode, 1000, size) {
 				if err != nil {
 					errs = append(errs, err)
 					continue
@@ -1530,7 +1524,7 @@ func TestUpdatedSinceRefusesUntrustedAnswer(t *testing.T) {
 				_, _ = w.Write([]byte(tt.answers[n]))
 			}))
 			t.Cleanup(srv.Close)
-			keys, errs := collectItems(newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+			keys, errs := collectItems(newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 			if got := strings.Join(keys, ","); got != tt.keys || len(errs) != 1 || !strings.Contains(errs[0].Error(), tt.want) {
 				t.Errorf("keys %q, errors %v, want keys %q and one error naming %q", got, errs, tt.keys, tt.want)
 			}
@@ -1554,7 +1548,7 @@ func TestUpdatedSinceRefusesASizeAndNamesTheCall(t *testing.T) {
 		"/library/sections/2/all": `{"MediaContainer":{"size":0,"totalSize":0,"Metadata":[]}}`,
 	})
 	var errs []error
-	for _, err := range newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1700000000, 0, nil) {
+	for _, err := range newTestClient(t, srv).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1700000000, 0) {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -1584,7 +1578,7 @@ func TestUpdatedSinceGrowthBound(t *testing.T) {
 		}
 		return rows
 	}}
-	keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+	keys, errs := collectItems(newUpdatedServer(t, s).UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 	if len(keys) != 9 || len(errs) != 1 || !strings.Contains(errs[0].Error(), "still growing") {
 		t.Errorf("%d keys, errors %v, want 9 keys (6+3) and one growth error", len(keys), errs)
 	}
@@ -1599,7 +1593,7 @@ func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
 	t.Run("a count above the cap", func(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(8)}
 		c := newUpdatedServer(t, s, WithMaxListRows(4))
-		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 		if got, want := strings.Join(keys, ","), "0,1,2"; got != want || len(errs) != 1 {
 			t.Fatalf("UpdatedSince = %s, errors %v, want %s and one error", got, errs, want)
 		}
@@ -1627,7 +1621,7 @@ func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
 			return rows
 		}}
 		c := newUpdatedServer(t, s, WithMaxListRows(5))
-		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 		if got, want := strings.Join(keys, ","), "0,1,2,3,4,a"; got != want || len(errs) != 1 {
 			t.Fatalf("UpdatedSince = %s, errors %v, want %s and one error", got, errs, want)
 		}
@@ -1658,7 +1652,7 @@ func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
 	t.Run("a bound the rows already read cannot move", func(t *testing.T) {
 		s := &updatedServer{rows: tiedRows(1000, wide+"1", wide+"2", wide+"3")}
 		c := newUpdatedServer(t, s, WithMaxListBodyBytes(420))
-		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1))
 		if len(keys) != 1 || len(errs) != 1 {
 			t.Fatalf("UpdatedSince = %d keys, errors %v, want 1 key and one error", len(keys), errs)
 		}
@@ -1677,7 +1671,7 @@ func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
 	t.Run("a first answer over the cap is the cap's own error", func(t *testing.T) {
 		s := &updatedServer{rows: tiedRows(1000, wide+wide)}
 		c := newUpdatedServer(t, s, WithMaxListBodyBytes(420))
-		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1))
 		if len(keys) != 0 || len(errs) != 1 {
 			t.Fatalf("UpdatedSince = %d keys, errors %v, want no key and one error", len(keys), errs)
 		}
@@ -1703,7 +1697,7 @@ func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
 			}
 		}
 		c := newUpdatedServer(t, &updatedServer{rows: staircase()}, WithMaxListBodyBytes(800))
-		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3, nil))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
 		if len(keys) != 3 || len(errs) != 1 {
 			t.Fatalf("UpdatedSince(size 3) = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
 		}
@@ -1712,7 +1706,7 @@ func TestUpdatedSinceWedgedBoundNamesTheBodyCap(t *testing.T) {
 		}
 
 		small := newUpdatedServer(t, &updatedServer{rows: staircase()}, WithMaxListBodyBytes(800))
-		keys, errs = collectItems(small.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1, nil))
+		keys, errs = collectItems(small.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 1))
 		if len(keys) != 5 || len(errs) != 0 {
 			t.Errorf("UpdatedSince(size 1) = %d keys, errors %v, want all 5 keys and no error: a smaller size moved the bound", len(keys), errs)
 		}

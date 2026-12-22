@@ -55,7 +55,7 @@ func collectRows(rows iter.Seq2[Item, error]) ([]Item, error) {
 // wanting a bounded footprint walks instead. An item added, removed or updated
 // mid-read can be skipped or read twice.
 func (c *Client) SectionItems(ctx context.Context, sectionKey RatingKey) ([]Item, error) {
-	return collectRows(c.WalkSectionItems(ctx, sectionKey, 0, Page{Size: listingPageRows}, nil))
+	return collectRows(c.WalkSectionItems(ctx, sectionKey, 0, Page{Size: listingPageRows}))
 }
 
 // SectionItemsPage returns one page of a section listing (see
@@ -108,8 +108,8 @@ func (c *Client) listPage(ctx context.Context, path ListPath) ([]Item, envelope,
 // its answers advertised, each exactly once, as far as the listing's rows did
 // not change under the read; *IncompleteReadError ends one an answer stopped
 // short, left unidentified, unmeasured or answered an unnamed window, and a
-// plain error one whose answer, request or wait broke a docs/walks.md rule.
-func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page, wait func(context.Context) error) iter.Seq2[Item, error] {
+// plain error one whose answer or request broke a docs/walks.md rule.
+func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metadataType int, page Page) iter.Seq2[Item, error] {
 	listing, err := SectionItemsPath(section)
 	if err != nil {
 		return func(yield func(Item, error) bool) { yield(Item{}, err) }
@@ -125,7 +125,6 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 		// The filtered count is measured on this route (testdata/README.md),
 		// so an end may be judged against it.
 		countedEnds: true,
-		wait:        wait,
 		fetch: func(ctx context.Context, p Page) (listedPage[Item], error) {
 			path := sectionItemsPagePath(section, metadataType, p) // the key is validated above, the origin page by walkPages; later starts only rise, bounded in advance
 			items, env, err := c.listPage(ctx, path)
@@ -157,19 +156,17 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 
 // UpdatedSince walks a section's items of metadataType updated at or after
 // sinceUnix (UpdatedSincePath), oldest update first, up to size new items per
-// request, calling a non-nil wait before each, under the row cap
-// [WithMaxListRows] sets. Each request reads from the first item updated at
+// request, under the row cap [WithMaxListRows] sets. Each request reads from the first item updated at
 // or after the newest updatedAt yielded, so an item that changes mid-walk
 // never hides an unread one; an updated one comes again. docs/walks.md lists
 // every error that ends it, its two *IncompleteReadError stops among them.
-func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int, wait func(context.Context) error) iter.Seq2[Item, error] {
+func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int) iter.Seq2[Item, error] {
 	path, err := UpdatedSincePath(section, metadataType, sinceUnix)
 	if err != nil {
 		return func(yield func(Item, error) bool) { yield(Item{}, err) }
 	}
 	return walkUpdated(ctx, updatedRead{
 		route:  requestRoute(path.path),
-		wait:   wait,
 		bound:  sinceUnix,
 		rowCap: c.maxListRows,
 		size:   size,

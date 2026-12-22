@@ -1114,7 +1114,7 @@ func rowReads() []rowRead {
 		}},
 		{name: "WalkSectionItems", path: "GET /library/sections/5/all", paged: true, call: func(t *testing.T, c *Client) (int, error) {
 			n := 0
-			for _, err := range c.WalkSectionItems(t.Context(), "5", MetadataTypeEpisode, page, nil) {
+			for _, err := range c.WalkSectionItems(t.Context(), "5", MetadataTypeEpisode, page) {
 				if err != nil {
 					return n, err
 				}
@@ -1128,7 +1128,7 @@ func rowReads() []rowRead {
 		}},
 		{name: "UpdatedSince", path: "GET /library/sections/5/all", paged: true, call: func(t *testing.T, c *Client) (int, error) {
 			n := 0
-			for _, err := range c.UpdatedSince(t.Context(), "5", MetadataTypeEpisode, 1700000000, 100, nil) {
+			for _, err := range c.UpdatedSince(t.Context(), "5", MetadataTypeEpisode, 1700000000, 100) {
 				if err != nil {
 					return n, err
 				}
@@ -1162,7 +1162,7 @@ func rowReads() []rowRead {
 		}},
 		{name: "WalkHistory", path: "GET /status/sessions/history/all", paged: true, call: func(t *testing.T, c *Client) (int, error) {
 			n := 0
-			for _, err := range c.WalkHistory(t.Context(), 1700000000, page, nil) {
+			for _, err := range c.WalkHistory(t.Context(), 1700000000, page) {
 				if err != nil {
 					return n, err
 				}
@@ -1645,7 +1645,7 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 			reads:     []bodyRead{{value, nil}, {"", errors.Join(io.EOF, syscall.ECONNRESET)}},
 			says:      failed,
 			transient: true,
-			is:        []error{syscall.ECONNRESET},
+			is:        []error{syscall.ECONNRESET, io.EOF},
 		},
 		{
 			name:  "a wrapped io.EOF after the value",
@@ -1883,6 +1883,52 @@ func TestUnusable200IsUnknownAnswer(t *testing.T) {
 					t.Errorf("message %q does not name the call", err)
 				}
 			})
+		}
+	}
+}
+
+// eofField and cutField refuse every value with a bare io sentinel, as a field
+// type forwarding a nested decoder's error unwrapped does.
+type eofField struct{}
+
+func (*eofField) UnmarshalJSON([]byte) error { return io.EOF }
+
+type cutField struct{}
+
+func (*cutField) UnmarshalJSON([]byte) error { return io.ErrUnexpectedEOF }
+
+func TestFieldTypeSentinelIsTheFieldsRefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"MediaContainer":{"size":1,"x":1}}`))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(srv.URL, masked.NewSecret("tok"), WithMaxAttempts(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		sentinel error
+		target   any
+	}{
+		{io.EOF, &struct {
+			MediaContainer struct {
+				X eofField `json:"x"`
+			} `json:"MediaContainer"`
+		}{}},
+		{io.ErrUnexpectedEOF, &struct {
+			MediaContainer struct {
+				X cutField `json:"x"`
+			} `json:"MediaContainer"`
+		}{}},
+	} {
+		err := c.Get(t.Context(), "/x", tc.target)
+		if err == nil || !strings.Contains(err.Error(), "a field's type refused the answer's value") {
+			t.Errorf("a field returning %v: Get = %v, want the field's refusal", tc.sentinel, err)
+			continue
+		}
+		if httpclient.IsTransient(err) || IsUnknownAnswer(err) || !errors.Is(err, tc.sentinel) {
+			t.Errorf("a field returning %v: err %v transient %v, unknown answer %v, matches it %v, want false, false, true",
+				tc.sentinel, err, httpclient.IsTransient(err), IsUnknownAnswer(err), errors.Is(err, tc.sentinel))
 		}
 	}
 }

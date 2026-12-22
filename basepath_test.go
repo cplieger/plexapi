@@ -37,7 +37,6 @@ func prefixHost(t *testing.T, prefix string) (srv *httptest.Server, plex, other 
 // are ignored: an answer holding no rows is refused by some reads, and only the
 // request each one sent is under test.
 func callEveryRoute(ctx context.Context, c *Client) {
-	wait := func(context.Context) error { return nil }
 	var into MC[struct{}]
 	calls := []func() error{
 		func() error { _, err := c.Sections(ctx); return err },
@@ -80,15 +79,15 @@ func callEveryRoute(ctx context.Context, c *Client) {
 	for _, call := range calls {
 		_ = call()
 	}
-	for _, err := range c.WalkSectionItems(ctx, "1", 1, Page{Size: 10}, wait) {
+	for _, err := range c.WalkSectionItems(ctx, "1", 1, Page{Size: 10}) {
 		_ = err
 		break
 	}
-	for _, err := range c.UpdatedSince(ctx, "1", 1, 1700000000, 10, wait) {
+	for _, err := range c.UpdatedSince(ctx, "1", 1, 1700000000, 10) {
 		_ = err
 		break
 	}
-	for _, err := range c.WalkHistory(ctx, 1700000000, Page{Size: 10}, wait) {
+	for _, err := range c.WalkHistory(ctx, 1700000000, Page{Size: 10}) {
 		_ = err
 		break
 	}
