@@ -318,8 +318,6 @@ func TestWalkSectionItemsRowsPastTheTotalIsAWireFault(t *testing.T) {
 	}
 }
 
-// requestsBeforeEachWait returns a wait that records how many requests ps
-// had received at each call.
 func requestsBeforeEachWait(ps *pageServer, seen *[]int) func(context.Context) {
 	return func(context.Context) {
 		*seen = append(*seen, len(ps.recorded()))

@@ -59,7 +59,7 @@ A walk that weighs no count reports `Total` 0 however many rows its answers adve
 `Read` is the rows the read got through before it stopped. A one-shot read (`SectionItemsPage`, `CountSectionItems`) reads no page, so it reports 0, and `SectionItems` discards the rows it counts there rather than handing back half a listing. Match the `Stop` field rather than the numbers:
 
 ```go
-for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, page, nil) {
+for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, page) {
     if err != nil {
         if inc, ok := errors.AsType[*plexapi.IncompleteReadError](err); ok {
             // inc.Stop, inc.Read and inc.Total say what was read and why it stopped.
@@ -115,7 +115,7 @@ No read here turns such a server's sections into a complete listing. `WalkSectio
 ## Pacing a walk
 
 - To pace a walk, read it under the context `plexapi.Paced(ctx, wait)` returns. The client calls `wait` right before every request attempt, a retry included, after a page shorter than asked too.
-- `wait` returns nothing. To stop a walk from it, end the walk's context: the request then ends with the context's error, and the walk ends with it like a failed request.
+- `wait` returns nothing, and it must return once the request's context ends. To stop a walk from it, cancel the walk's context and return: the request then ends with the context's error, and the walk ends with it like a failed request.
 - [Pacing requests](how-it-works.md#pacing-requests) covers `Paced` for every call.
 
 ## Paging by offset

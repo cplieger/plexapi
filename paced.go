@@ -1,7 +1,9 @@
 package plexapi
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"net/http"
 )
 
@@ -17,20 +19,31 @@ func Paced(ctx context.Context, wait func(context.Context)) context.Context {
 	return context.WithValue(ctx, paceKey{}, wait)
 }
 
+// errNoTransport mirrors net/http's error for a client with no Transport
+// while http.DefaultTransport is nil.
+var errNoTransport = errors.New("plexapi: no Client.Transport or http.DefaultTransport")
+
+// pacedTransport runs the wait before next. A nil next is http.DefaultTransport,
+// read at each call as net/http reads it for a client with no Transport.
 type pacedTransport struct {
 	next http.RoundTripper
 }
 
 func (t pacedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
-	if wait, _ := ctx.Value(paceKey{}).(func(context.Context)); wait != nil {
+	next := cmp.Or(t.next, http.DefaultTransport)
+	var err error
+	if next == nil {
+		err = errNoTransport
+	} else if wait, _ := ctx.Value(paceKey{}).(func(context.Context)); wait != nil {
 		wait(ctx)
-		if err := ctx.Err(); err != nil {
-			if req.Body != nil {
-				_ = req.Body.Close()
-			}
-			return nil, err
-		}
+		err = ctx.Err()
 	}
-	return t.next.RoundTrip(req)
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	return next.RoundTrip(req)
 }

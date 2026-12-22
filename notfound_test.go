@@ -1655,6 +1655,14 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 		{name: "a failed read with the value's last bytes, then io.EOF", reads: []bodyRead{{value, errRead}, {"", io.EOF}}, says: failed},
 		{name: "a failed read with the value's last bytes, then more bytes", reads: []bodyRead{{value, errRead}, {" {}", nil}}, says: failed},
 		{name: "a failed read with the last bytes of a value a field refuses", reads: []bodyRead{{refused, errRead}, {"", io.EOF}}, says: failed},
+		{name: "a value a field refuses, then a failed read", reads: []bodyRead{{refused, nil}, {"", errRead}}, says: failed},
+		{
+			name:      "a value a field refuses, then io.ErrUnexpectedEOF itself",
+			reads:     []bodyRead{{refused, nil}, {"", io.ErrUnexpectedEOF}},
+			says:      "plex GET /x: decoding response: unexpected EOF",
+			transient: true,
+			is:        []error{io.ErrUnexpectedEOF},
+		},
 		{
 			name:      "a wrapper of io.ErrUnexpectedEOF with text of its own",
 			reads:     []bodyRead{{value, nil}, {"", fmt.Errorf("cut at %s: %w", planted, io.ErrUnexpectedEOF)}},

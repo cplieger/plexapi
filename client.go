@@ -81,13 +81,12 @@ type options struct {
 }
 
 // WithHTTPClient supplies a caller-owned *http.Client in place of the
-// built-in stack: no retry round-tripper, CA pinning or redirect policy is
-// installed. New copies hc's fields, sharing its Jar and Transport, and wraps
-// that Transport (http.DefaultTransport when nil) so a [Paced] wait runs once
-// per call to it, each redirect hop included; hc itself is never changed, and
-// later changes to its fields do not reach the Client. Intended for tests and
-// callers with bespoke transport needs. New refuses it beside WithCACertPEM
-// or a non-nil WithProxy, which configure the built-in transport.
+// built-in stack, so no retries, CA pin or redirect policy are installed.
+// New copies hc's fields, sharing its Jar and Transport, and wraps that
+// Transport (http.DefaultTransport when nil, read at each call) so each call
+// to it first runs the [Paced] wait its request's context carries. hc is
+// never changed, and later changes to its fields do not reach the Client.
+// New refuses it beside WithCACertPEM or a non-nil WithProxy.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(o *options) { o.httpClient = hc }
 }
@@ -126,16 +125,16 @@ func WithBaseDelay(d time.Duration) Option {
 }
 
 // WithTimeout sets the per-request ceiling applied ONLY when the caller's
-// context has no deadline (default 2m).
+// context has no deadline (default 2m). It counts every [Paced] wait.
 func WithTimeout(d time.Duration) Option {
 	return func(o *options) { o.timeout = d }
 }
 
-// WithObserver reports each request the built-in transport sends to o as
-// httpclient's transport reports a round trip: one httpclient.Attempt per try,
-// with the Wait before the next one, then one httpclient.Outcome. No record
-// holds the request or its URL; a nil func and the zero Observer report
-// nothing. WithHTTPClient's client replaces the transport that reports.
+// WithObserver reports each request on the built-in transport to o as
+// httpclient's retry loop reports it: one httpclient.Attempt per try, an
+// attempt that ended in its [Paced] wait included, then one
+// httpclient.Outcome. No record holds the request or its URL; a nil func and
+// the zero Observer report nothing. WithHTTPClient's client reports nothing.
 func WithObserver(o httpclient.Observer) Option {
 	return func(opt *options) { opt.observer = o }
 }
@@ -188,7 +187,7 @@ func WithMaxListRows(n int64) Option {
 }
 
 // New validates baseURL (an http or https URL with a host) and returns a
-// Client. Unless WithHTTPClient replaces it, the transport trusts the OS store
+// Client. Without WithHTTPClient, the built-in transport trusts the OS store
 // or WithCACertPEM's CA, dials direct unless WithProxy names a proxy, sets a
 // response-header timeout on each attempt, retries as httpclient's retry round
 // tripper does and refuses every redirect. A path on baseURL, such as a reverse
@@ -284,13 +283,12 @@ func (c *Client) RedirectPolicy() func(req *http.Request, via []*http.Request) e
 }
 
 // BaseTransport returns an independent clone of the hardened base transport
-// the client was constructed with — the same CA trust, proxy and per-attempt
+// the client was constructed with: the same CA trust, proxy and per-attempt
 // response-header timeout, without the retry round-tripper or the [Paced]
-// wait. It is the seam
-// for a caller-owned protocol upgrade (a WebSocket dialer) that must share
-// the client's trust settings while owning its own dial policy. Mutating
-// the returned clone never affects the client. Returns nil when the client
-// was built with WithHTTPClient.
+// wait. It is the seam for a caller-owned protocol upgrade (a WebSocket
+// dialer) that must share the client's trust settings while owning its own
+// dial policy. Mutating the clone never affects the client. Returns nil when
+// the client was built with WithHTTPClient.
 func (c *Client) BaseTransport() *http.Transport {
 	if c.baseTransport == nil {
 		return nil
@@ -298,8 +296,8 @@ func (c *Client) BaseTransport() *http.Transport {
 	return c.baseTransport.Clone()
 }
 
-// newHTTPClient assembles the hardened default transport stack, returning
-// the client and the base transport under its retry round-tripper.
+// newHTTPClient puts the pacer under the retry round-tripper, so each retry
+// waits as the first attempt does.
 func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	var base *http.Transport
 	if o.caSet {
@@ -329,11 +327,7 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 
 func pacedCopy(hc *http.Client) *http.Client {
 	c := *hc
-	next := c.Transport
-	if next == nil {
-		next = http.DefaultTransport
-	}
-	c.Transport = pacedTransport{next: next}
+	c.Transport = pacedTransport{next: c.Transport}
 	return &c
 }
 
@@ -616,16 +610,12 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 	return c.decodeBody(method, route, resp.Body, maxBytes, result)
 }
 
-// decodeBody stream-decodes a capped JSON body into result. The over-cap
-// check outranks every decode error, so an oversized body always surfaces
-// as the typed *ResponseTooLargeError. An empty body decodes to nothing,
-// since some Plex endpoints answer 200 with no payload. Data after the JSON
-// value, and a non-empty body starting no JSON value, are each a 200 no read
-// can use, so they answer as the other such 200s do. A body cut short of its
-// promised length, mid-value or after one, is an unfinished transfer and
-// stays a decode error. The body ends only on io.EOF itself: below the cap
-// and with no data after the value, any other read error is a transfer that
-// failed, whatever the decoder made of the bytes.
+// decodeBody stream-decodes a capped JSON body into result. The cap outranks
+// everything, as *ResponseTooLargeError; then data after the value; then a
+// failed read, since the body ends only on io.EOF itself and any other read
+// error is a transfer that failed, whatever the decoder made of the bytes; a
+// body cut short of its promised length stays a decode error. An empty body
+// decodes to nothing, since some Plex endpoints answer 200 with no payload.
 func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64, result any) error {
 	// The probe reads one byte past the cap to detect an over-cap body. At the
 	// int64 maximum maxBytes+1 would wrap negative, which reads as no bytes.
@@ -642,12 +632,12 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// transfer cut after the value. The probe reads the decoder's buffer before
 	// the raw remainder, since the drain below bypasses that buffer.
 	extra := decErr == nil && firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
-	// The read error standing once the value and the probe are read, taken
-	// before the drain, which only measures the body against the cap.
-	readErr := cr.err
 	// The drain consumes the capped remainder without buffering, so an over-cap
-	// body outranks any decode error without the body being held.
+	// body outranks any decode error without the body being held. The read
+	// error is taken after it: a transfer cut after a value the target refused
+	// is still a failed transfer.
 	_, _ = io.Copy(io.Discard, cr)
+	readErr := cr.err
 	if cr.n > maxBytes {
 		c.logger.Warn("plexapi: response exceeded read cap",
 			"method", method, "route", route, "cap_bytes", maxBytes)
@@ -956,7 +946,8 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 
 // Get fetches a server-relative path and decodes the JSON response into the
 // result you hand it, for an endpoint with no typed method, under the same
-// hardening (path guard, redirect refusal, retries, body cap). It judges no
+// path guard and body cap, and on the built-in transport the same redirect
+// refusal and retries. It judges no
 // answer's shape, so verifying a payload arrived is yours; [Client.GetInto]
 // is that read with the check built in. It sends a route call, so its 404
 // reads by the X-Plex-Protocol header: with it [ErrRouteNotServed], which a

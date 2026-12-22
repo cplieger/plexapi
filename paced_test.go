@@ -9,13 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/masked"
 )
 
-// pacedServer answers each request with the next of codes, then 200. Each
-// request records how many waits had returned when it arrived.
 type pacedServer struct {
 	waitsDone atomic.Int32
 	mu        sync.Mutex
@@ -69,6 +68,49 @@ func TestPacedWaitsBeforeEveryAttempt(t *testing.T) {
 	}
 }
 
+func TestPacedHeldWaitSendsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var sends atomic.Int32
+		hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			sends.Add(1)
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+		})}
+		c := newPacedClient(t, "http://127.0.0.1:32400", WithHTTPClient(hc))
+		release := make(chan struct{})
+		done := make(chan error, 1)
+		go func() { done <- c.Get(Paced(t.Context(), func(context.Context) { <-release }), "/identity", nil) }()
+		synctest.Wait()
+		if n := sends.Load(); n != 0 {
+			t.Fatalf("sends while the wait is held = %d, want 0", n)
+		}
+		close(release)
+		if err := <-done; err != nil || sends.Load() != 1 {
+			t.Errorf("Get once the wait returned = %v after %d sends, want nil after 1", err, sends.Load())
+		}
+	})
+}
+
+// TestPacedNoTransportIsAnError swaps http.DefaultTransport, so it must never
+// call t.Parallel.
+func TestPacedNoTransportIsAnError(t *testing.T) {
+	s, url := newPacedServer(t)
+	c := newPacedClient(t, url, WithHTTPClient(&http.Client{}))
+	saved := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = saved })
+	http.DefaultTransport = nil
+	err := c.Get(t.Context(), "/identity", nil)
+	http.DefaultTransport = saved
+	if err == nil {
+		t.Fatal("Get with no Transport and a nil http.DefaultTransport = nil, want an error")
+	}
+	if got := s.arrivals(); got != "[]" {
+		t.Errorf("arrivals = %s, want none", got)
+	}
+	if err := c.Get(t.Context(), "/identity", nil); err != nil || s.arrivals() != "[0]" {
+		t.Errorf("Get once http.DefaultTransport is back = %v with arrivals %s, want nil and [0] (the default is read at each call)", err, s.arrivals())
+	}
+}
+
 func TestPacedContextEndingInTheWaitSendsNothingMore(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -90,7 +132,7 @@ func TestPacedContextEndingInTheWaitSendsNothingMore(t *testing.T) {
 			var calls atomic.Int32
 			wait := func(ctx context.Context) {
 				if calls.Add(1) == int32(tc.endAt) {
-					entered <- struct{}{}
+					close(entered)
 					select {
 					case <-ctx.Done():
 					case <-stop:
@@ -103,6 +145,8 @@ func TestPacedContextEndingInTheWaitSendsNothingMore(t *testing.T) {
 			case <-entered:
 			case err := <-done:
 				t.Fatalf("Get = %v without reaching wait %d", err, tc.endAt)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("Get reached no wait %d within 10s", tc.endAt)
 			}
 			cancel()
 			var err error
