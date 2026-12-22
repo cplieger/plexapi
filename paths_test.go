@@ -238,7 +238,7 @@ func TestUpdatedSincePathValidates(t *testing.T) {
 				t.Errorf("UpdatedSincePath = %q, %v, want an error naming %q", p.String(), err, tt.wantErr)
 			}
 			before := requests.Load()
-			_, errs := collectItems(c.UpdatedSince(t.Context(), tt.section, tt.metadataType, tt.since, 10, nil))
+			_, errs := collectItems(c.UpdatedSince(t.Context(), tt.section, tt.metadataType, tt.since, 10))
 			if len(errs) != 1 || !strings.Contains(errs[0].Error(), tt.wantErr) {
 				t.Errorf("UpdatedSince errors = %v, want one naming %q", errs, tt.wantErr)
 			}

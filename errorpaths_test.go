@@ -456,7 +456,7 @@ func TestListingReadErrorsCarryTheRouteOnly(t *testing.T) {
 	c, _ := newPageServer(t, func(Page) pageReply { return pageReply{keys: []int{1}, noTotal: true} })
 	_, _, pageErr := c.SectionItemsPage(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2})
 	_, countErr := c.CountSectionItems(t.Context(), "2", MetadataTypeEpisode)
-	_, walkErrs := collectItems(c.WalkSectionItems(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2}, nil))
+	_, walkErrs := collectItems(c.WalkSectionItems(t.Context(), "2", MetadataTypeEpisode, Page{Size: 2}))
 	if len(walkErrs) != 1 {
 		t.Fatalf("WalkSectionItems errors = %v, want exactly one", walkErrs)
 	}
@@ -519,10 +519,10 @@ func inputRefusals(t *testing.T) []inputRefusal {
 		{"ShowForEpisodeGUID empty", "plex GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ShowForEpisodeGUID(ctx, ""); return err }},
 		{"UpdatedSincePath type", "invalid metadata type 2 for an updated-since listing", func() error { _, err := UpdatedSincePath("1", 2, 0); return err }},
 		{"UpdatedSincePath bound", "invalid updated-since bound -1", func() error { _, err := UpdatedSincePath("1", MetadataTypeMovie, -1); return err }},
-		{"UpdatedSince size", "plexapi: invalid page size 0 for /library/sections/1/all", func() error { return firstErr(c.UpdatedSince(ctx, "1", MetadataTypeMovie, 0, 0, nil)) }},
+		{"UpdatedSince size", "plexapi: invalid page size 0 for /library/sections/1/all", func() error { return firstErr(c.UpdatedSince(ctx, "1", MetadataTypeMovie, 0, 0)) }},
 		{"SectionItemsPagePath page", "invalid page: start -1, size 10", func() error { _, err := SectionItemsPagePath("1", 0, Page{Start: -1, Size: 10}); return err }},
 		{"HistoryPagePath page", "invalid page: start 0, size 0", func() error { _, err := HistoryPagePath(0, Page{}); return err }},
-		{"WalkSectionItems page", "plexapi: invalid page: start 0, size 0 for /library/sections/1/all", func() error { return firstErr(c.WalkSectionItems(ctx, "1", 0, Page{}, nil)) }},
+		{"WalkSectionItems page", "plexapi: invalid page: start 0, size 0 for /library/sections/1/all", func() error { return firstErr(c.WalkSectionItems(ctx, "1", 0, Page{})) }},
 	}
 }
 

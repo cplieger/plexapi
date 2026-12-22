@@ -173,7 +173,7 @@ func TestUpdatedSinceRoundTrip(t *testing.T) {
 	s.SetSections(plexapi.Section{Key: "2", Type: plexapi.SectionTypeShow})
 	s.SetItems("2", episode(1, 300), episode(2, 100), episode(3, 0), episode(4, 200))
 	var keys []string
-	for it, err := range client(t, s).UpdatedSince(t.Context(), "2", plexapi.MetadataTypeEpisode, 150, 50, nil) {
+	for it, err := range client(t, s).UpdatedSince(t.Context(), "2", plexapi.MetadataTypeEpisode, 150, 50) {
 		if err != nil {
 			t.Fatalf("UpdatedSince: %v", err)
 		}
@@ -191,7 +191,7 @@ func TestWalkSectionItemsRoundTrip(t *testing.T) {
 	t.Run("pages in order", func(t *testing.T) {
 		s := showServer(t, 7)
 		var keys []string
-		for it, err := range client(t, s).WalkSectionItems(t.Context(), "2", plexapi.MetadataTypeEpisode, plexapi.Page{Size: 3}, nil) {
+		for it, err := range client(t, s).WalkSectionItems(t.Context(), "2", plexapi.MetadataTypeEpisode, plexapi.Page{Size: 3}) {
 			if err != nil {
 				t.Fatalf("WalkSectionItems: %v", err)
 			}
@@ -221,7 +221,7 @@ func TestWalkSectionItemsRoundTrip(t *testing.T) {
 				s := showServer(t, tc.n)
 				s.SetPageCap(tc.cap)
 				read := 0
-				for _, err := range client(t, s).WalkSectionItems(t.Context(), "2", plexapi.MetadataTypeEpisode, plexapi.Page{Size: tc.size}, nil) {
+				for _, err := range client(t, s).WalkSectionItems(t.Context(), "2", plexapi.MetadataTypeEpisode, plexapi.Page{Size: tc.size}) {
 					if err != nil {
 						t.Fatalf("WalkSectionItems: %v", err)
 					}
@@ -358,7 +358,7 @@ func TestWalkHistoryRoundTrip(t *testing.T) {
 			s.SetPageCap(tc.cap)
 			var got []plexapi.HistoryEntry
 			var errs []error
-			for e, err := range client(t, s).WalkHistory(t.Context(), 1700000000, plexapi.Page{Size: tc.size}, nil) {
+			for e, err := range client(t, s).WalkHistory(t.Context(), 1700000000, plexapi.Page{Size: tc.size}) {
 				if err != nil {
 					errs = append(errs, err)
 					continue
@@ -624,13 +624,13 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 		},
 		"UpdateStatus": func(ctx context.Context, c *plexapi.Client) error { _, err := c.UpdateStatus(ctx); return err },
 		"UpdatedSince": func(ctx context.Context, c *plexapi.Client) error {
-			return first(c.UpdatedSince(ctx, "1", plexapi.MetadataTypeMovie, 0, 5, nil))
+			return first(c.UpdatedSince(ctx, "1", plexapi.MetadataTypeMovie, 0, 5))
 		},
 		"WalkHistory": func(ctx context.Context, c *plexapi.Client) error {
-			return first(c.WalkHistory(ctx, 0, plexapi.Page{Size: 5}, nil))
+			return first(c.WalkHistory(ctx, 0, plexapi.Page{Size: 5}))
 		},
 		"WalkSectionItems": func(ctx context.Context, c *plexapi.Client) error {
-			return first(c.WalkSectionItems(ctx, "1", plexapi.MetadataTypeMovie, plexapi.Page{Size: 5}, nil))
+			return first(c.WalkSectionItems(ctx, "1", plexapi.MetadataTypeMovie, plexapi.Page{Size: 5}))
 		},
 	}
 	list := func(p plexapi.ListPath, err error) call {

@@ -80,11 +80,14 @@ type options struct {
 	caSet       bool
 }
 
-// WithHTTPClient supplies a caller-owned *http.Client, replacing the
-// built-in transport entirely (no retry round-tripper, no CA pinning, no
-// redirect policy are installed). Intended for tests and callers with
-// bespoke transport needs. New refuses it beside WithCACertPEM or a non-nil
-// WithProxy, which configure the transport it replaces.
+// WithHTTPClient supplies a caller-owned *http.Client in place of the
+// built-in stack: no retry round-tripper, CA pinning or redirect policy is
+// installed. New copies hc's fields, sharing its Jar and Transport, and wraps
+// that Transport (http.DefaultTransport when nil) so a [Paced] wait runs once
+// per call to it, each redirect hop included; hc itself is never changed, and
+// later changes to its fields do not reach the Client. Intended for tests and
+// callers with bespoke transport needs. New refuses it beside WithCACertPEM
+// or a non-nil WithProxy, which configure the built-in transport.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(o *options) { o.httpClient = hc }
 }
@@ -230,6 +233,8 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		hc = pacedCopy(hc)
 	}
 	warnIfPlaintextURL(o.logger, parsed)
 	return &Client{
@@ -280,7 +285,8 @@ func (c *Client) RedirectPolicy() func(req *http.Request, via []*http.Request) e
 
 // BaseTransport returns an independent clone of the hardened base transport
 // the client was constructed with — the same CA trust, proxy and per-attempt
-// response-header timeout, without the retry round-tripper. It is the seam
+// response-header timeout, without the retry round-tripper or the [Paced]
+// wait. It is the seam
 // for a caller-owned protocol upgrade (a WebSocket dialer) that must share
 // the client's trust settings while owning its own dial policy. Mutating
 // the returned clone never affects the client. Returns nil when the client
@@ -314,11 +320,21 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 		attempts = -1
 	}
 
-	return httpclient.NewRetry(base, httpclient.RefuseAllRedirects, httpclient.TransportConfig{
+	return httpclient.NewRetry(pacedTransport{next: base}, httpclient.RefuseAllRedirects, httpclient.TransportConfig{
 		MaxAttempts: attempts,
 		BaseDelay:   o.baseDelay,
 		Observer:    o.observer,
 	}), base, nil
+}
+
+func pacedCopy(hc *http.Client) *http.Client {
+	c := *hc
+	next := c.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	c.Transport = pacedTransport{next: next}
+	return &c
 }
 
 // redactedRequest returns a clone of req without the credentials a Plex
@@ -653,12 +669,16 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(readErr))
 	case decErr == nil:
 		return nil // the value is the whole body
+	// The decoder's offset moves only once it has read a whole value, so an
+	// error after that is the target's refusal, even a field type's bare
+	// io.EOF or io.ErrUnexpectedEOF; before it, those two are the framing's.
+	case dec.InputOffset() > 0:
+		return decodeFailure(method, route, decErr, result)
 	case decErr == io.EOF && cr.n == 0:
 		return nil // empty body
 	// io.EOF on a non-empty body is a complete answer that starts no JSON
 	// value, a body of whitespace alone, so it answers as the other unusable
-	// 200s do. It is compared, not matched down the chain: a field type's
-	// error may wrap it, and that is the failure below.
+	// 200s do.
 	case decErr == io.EOF:
 		return valuelessAnswer(method, route)
 	case decErr == io.ErrUnexpectedEOF:

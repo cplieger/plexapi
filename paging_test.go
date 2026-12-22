@@ -118,7 +118,7 @@ func collectItems(seq func(func(Item, error) bool)) (keys []string, errs []error
 
 func TestWalkMovieSectionType(t *testing.T) {
 	c, ps := newPageServer(t, listing(2))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "1", MetadataTypeMovie, Page{Size: 5}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "1", MetadataTypeMovie, Page{Size: 5}))
 	if len(errs) != 0 {
 		t.Fatalf("WalkSectionItems errors = %v, want none", errs)
 	}
@@ -135,7 +135,7 @@ func TestWalkMovieSectionType(t *testing.T) {
 // cleanly after one request.
 func TestWalkSectionItemsOversizedFirstPageComplete(t *testing.T) {
 	c, ps := newPageServer(t, func(Page) pageReply { return pageReply{keys: window(Page{Size: 7}, 7), total: 7} })
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(errs) != 0 || len(keys) != 7 {
 		t.Errorf("WalkSectionItems over an oversized first page = %d keys, errors %v, want 7 keys and none", len(keys), errs)
 	}
@@ -152,7 +152,7 @@ func TestWalkSectionItemsOversizedFirstPageFromStartComplete(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		return pageReply{keys: window(Page{Start: p.Start, Size: 100}, 7), total: 7}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 3, Size: 2}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 3, Size: 2}))
 	if len(errs) != 0 {
 		t.Errorf("WalkSectionItems(Start 3, Size 2) over a 4-row first page of 7 errors = %v, want none", errs)
 	}
@@ -170,7 +170,7 @@ func TestWalkSectionItemsOversizedFirstPageFromStartComplete(t *testing.T) {
 // with an error rather than re-reading rows from another offset.
 func TestWalkSectionItemsOversizedFirstPageShortOfTotal(t *testing.T) {
 	c, ps := newPageServer(t, func(Page) pageReply { return pageReply{keys: window(Page{Size: 5}, 5), total: 10} })
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 5 || len(errs) != 1 {
 		t.Errorf("WalkSectionItems = %d keys, errors %v, want 5 keys and one error", len(keys), errs)
 	}
@@ -195,7 +195,7 @@ func TestWalkSectionItemsOversizedPagePastTotalFromStart(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, ps := newPageServer(t, func(Page) pageReply { return tt.reply })
-			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, tt.page, nil))
+			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, tt.page))
 			if len(keys) != 0 || len(errs) != 1 {
 				t.Errorf("WalkSectionItems(%+v) over %d rows of total %d = keys %v, errors %v, want no keys and one error", tt.page, len(tt.reply.keys), tt.reply.total, keys, errs)
 			}
@@ -217,7 +217,7 @@ func TestWalkSectionItemsLaterPageIgnoringOffset(t *testing.T) {
 		}
 		return pageReply{keys: window(Page{Size: 7}, 7), total: 7}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}))
 	if got := strings.Join(keys, ","); got != "0,1" || len(errs) != 1 {
 		t.Errorf("WalkSectionItems(Size 2) with a full second page = keys %s, errors %v, want keys 0,1 and one error", got, errs)
 	}
@@ -237,7 +237,7 @@ func TestWalkSectionItemsLaterPageIgnoringPageSize(t *testing.T) {
 		}
 		return pageReply{keys: window(Page{Size: 6}, 6), total: 10}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}))
 	if len(errs) != 1 {
 		t.Fatalf("WalkSectionItems errors = %v, want exactly one", errs)
 	}
@@ -261,14 +261,14 @@ func TestWalkSectionItemsLaterPageIgnoringPageSize(t *testing.T) {
 func TestWalkSectionItemsStartAtOrPastTheTotal(t *testing.T) {
 	t.Run("start at the total reads complete", func(t *testing.T) {
 		c, _ := newPageServer(t, listing(5))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 5, Size: 10}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 5, Size: 10}))
 		if len(keys) != 0 || len(errs) != 0 {
 			t.Errorf("WalkSectionItems(Start 5) of 5 rows = keys %v, errors %v, want no key and no error", keys, errs)
 		}
 	})
 	t.Run("no row below the total is incomplete", func(t *testing.T) {
 		c, _ := newPageServer(t, func(Page) pageReply { return pageReply{total: 5} })
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 2, Size: 10}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 2, Size: 10}))
 		if len(keys) != 0 || len(errs) != 1 {
 			t.Fatalf("WalkSectionItems(Start 2) of 5 rows = keys %v, errors %v, want no key and one error", keys, errs)
 		}
@@ -301,7 +301,7 @@ func TestWalkSectionItemsRowsPastTheTotalIsAWireFault(t *testing.T) {
 			c, ps := newPageServer(t, func(Page) pageReply {
 				return pageReply{keys: window(Page{Size: tc.rows}, tc.rows), total: tc.total}
 			})
-			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 			if len(keys) != 0 || len(errs) != 1 {
 				t.Fatalf("WalkSectionItems over %d rows of total %d = %d keys, errors %v, want no key and one error", tc.rows, tc.total, len(keys), errs)
 			}
@@ -320,21 +320,20 @@ func TestWalkSectionItemsRowsPastTheTotalIsAWireFault(t *testing.T) {
 
 // requestsBeforeEachWait returns a wait that records how many requests ps
 // had received at each call.
-func requestsBeforeEachWait(ps *pageServer, seen *[]int) func(context.Context) error {
-	return func(context.Context) error {
+func requestsBeforeEachWait(ps *pageServer, seen *[]int) func(context.Context) {
+	return func(context.Context) {
 		*seen = append(*seen, len(ps.recorded()))
-		return nil
 	}
 }
 
 // Short pages put request boundaries between multiples of page.Size, so
 // only a wait at the real request boundary paces each one.
-func TestWalkSectionItemsWaitsBeforeEveryRequest(t *testing.T) {
+func TestPacedWalkSectionItemsWaitsBeforeEveryRequest(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 5), total: 5}
 	})
 	var seen []int
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, requestsBeforeEachWait(ps, &seen)))
+	keys, errs := collectItems(c.WalkSectionItems(Paced(t.Context(), requestsBeforeEachWait(ps, &seen)), "2", 0, Page{Size: 3}))
 	if len(errs) != 0 || len(keys) != 5 {
 		t.Fatalf("WalkSectionItems over 2-row pages = %d keys, errors %v, want 5 keys and none", len(keys), errs)
 	}
@@ -343,12 +342,12 @@ func TestWalkSectionItemsWaitsBeforeEveryRequest(t *testing.T) {
 	}
 }
 
-func TestWalkHistoryWaitsBeforeEveryRequest(t *testing.T) {
+func TestPacedWalkHistoryWaitsBeforeEveryRequest(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 5), total: 5}
 	})
 	var seen []int
-	rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}, requestsBeforeEachWait(ps, &seen)))
+	rows, errs := collectHistory(c.WalkHistory(Paced(t.Context(), requestsBeforeEachWait(ps, &seen)), 0, Page{Size: 3}))
 	if len(rows) != 5 {
 		t.Errorf("WalkHistory over 2-row pages = %d rows, want 5", len(rows))
 	}
@@ -358,23 +357,22 @@ func TestWalkHistoryWaitsBeforeEveryRequest(t *testing.T) {
 	}
 }
 
-func TestWalkSectionItemsWaitErrorEndsWalkWithoutRequest(t *testing.T) {
+func TestPacedWalkSectionItemsEndsWhenItsContextEndsInTheWait(t *testing.T) {
 	c, ps := newPageServer(t, listing(9))
-	errStop := errors.New("budget closed")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	calls := 0
-	wait := func(context.Context) error {
-		calls++
-		if calls == 2 {
-			return errStop
+	wait := func(context.Context) {
+		if calls++; calls == 2 {
+			cancel()
 		}
-		return nil
 	}
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, wait))
-	if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 1 || !errors.Is(errs[0], errStop) {
-		t.Errorf("WalkSectionItems with a wait failing before page 2 = keys %s, errors %v, want keys 0,1,2 and the wait's error once", got, errs)
+	keys, errs := collectItems(c.WalkSectionItems(Paced(ctx, wait), "2", 0, Page{Size: 3}))
+	if got := strings.Join(keys, ","); got != "0,1,2" || len(errs) != 1 || !errors.Is(errs[0], context.Canceled) {
+		t.Errorf("WalkSectionItems whose context ends in the wait before page 2 = keys %s, errors %v, want keys 0,1,2 and context.Canceled once", got, errs)
 	}
 	if n := len(ps.recorded()); n != 1 {
-		t.Errorf("requests = %d, want 1 (none after the failed wait)", n)
+		t.Errorf("requests = %d, want 1 (none after the context ended)", n)
 	}
 }
 
@@ -385,7 +383,7 @@ func TestWalkSectionItemsTotalGrowsMidWalk(t *testing.T) {
 		}
 		return pageReply{keys: window(p, 8), total: 8}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(errs) != 0 {
 		t.Fatalf("WalkSectionItems errors = %v, want none", errs)
 	}
@@ -403,7 +401,7 @@ func TestWalkSectionItemsTotalGrowsMidWalk(t *testing.T) {
 func TestWalkSectionItemsZeroRowPage(t *testing.T) {
 	t.Run("a listing of none ends complete", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 0} })
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 		if len(keys) != 0 || len(errs) != 0 {
 			t.Errorf("WalkSectionItems over an envelope listing 0 of 0 = %d keys, errors %v, want neither", len(keys), errs)
 		}
@@ -419,7 +417,7 @@ func TestWalkSectionItemsZeroRowPage(t *testing.T) {
 			}
 			return pageReply{keys: window(p, 10), total: 10}
 		})
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 		if len(keys) != 3 || len(errs) != 1 {
 			t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
 		}
@@ -449,7 +447,7 @@ func TestWalkSectionItemsZeroTotalAfterACountedAnswer(t *testing.T) {
 		}
 		return pageReply{keys: window(p, 6), total: 6}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 3 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
 	}
@@ -474,7 +472,7 @@ func TestWalkSectionItemsZeroTotalAfterACountedAnswer(t *testing.T) {
 // advanced offset.
 func TestWalkSectionItemsNoTotalEndsUnconfirmed(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply { return pageReply{keys: window(p, 10), noTotal: true} })
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 10 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want all 10 keys and one error", len(keys), errs)
 	}
@@ -497,7 +495,7 @@ func TestWalkSectionItemsNoTotalShortPagesReadOn(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 6), noTotal: true}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 1000}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 1000}))
 	if got := strings.Join(keys, ","); got != "0,1,2,3,4,5" || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = keys %s, errors %v, want every row and one error", got, errs)
 	}
@@ -519,7 +517,7 @@ func TestWalkSectionItemsNoTotalRepeatedPageStops(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		return pageReply{keys: window(Page{Size: p.Size}, 3), noTotal: true}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 6 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the two answers' rows and one error", len(keys), errs)
 	}
@@ -541,7 +539,7 @@ func TestWalkSectionItemsRepeatedCountedPageStops(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		return pageReply{keys: window(Page{Size: p.Size}, 3), total: 9}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 6 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the two answers' rows and one error", len(keys), errs)
 	}
@@ -591,7 +589,7 @@ func TestWalkSectionItemsRepeatedPageReportsItsOwnTotal(t *testing.T) {
 				}
 				return pageReply{keys: []int{0, 1, 2}, total: tt.total}
 			})
-			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 			if len(keys) != 6 || len(errs) != 1 {
 				t.Fatalf("WalkSectionItems = %d keys, errors %v, want both answers' rows and one error", len(keys), errs)
 			}
@@ -631,7 +629,7 @@ func TestWalkHistoryStuckAtOneWindowStopsAtTheRowCap(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, ps := newPageServer(t, tt.reply, WithMaxListRows(8))
-			entries, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}, nil))
+			entries, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}))
 			if len(entries) != 9 || len(errs) != 1 {
 				t.Fatalf("WalkHistory = %d entries, errors %v, want the cap-crossing page's rows and one error", len(entries), errs)
 			}
@@ -660,7 +658,7 @@ func TestWalkPageHoldingAnUnidentifiedRow(t *testing.T) {
 	}
 	t.Run("section listing", func(t *testing.T) {
 		c, ps := newPageServer(t, unidentified)
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 		if len(keys) != 0 || len(errs) != 1 {
 			t.Fatalf("WalkSectionItems = %d keys, errors %v, want no row and one error", len(keys), errs)
 		}
@@ -676,7 +674,7 @@ func TestWalkPageHoldingAnUnidentifiedRow(t *testing.T) {
 	})
 	t.Run("history", func(t *testing.T) {
 		c, ps := newPageServer(t, unidentified)
-		entries, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}, nil))
+		entries, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}))
 		if len(entries) != 6 {
 			t.Fatalf("WalkHistory = %d entries, want the 6 rows", len(entries))
 		}
@@ -692,7 +690,7 @@ func TestWalkPageHoldingAnUnidentifiedRow(t *testing.T) {
 // not decide how much one read holds.
 func TestWalkSectionItemsAdvertisedTotalPastTheRowCap(t *testing.T) {
 	c, ps := newPageServer(t, listing(50), WithMaxListRows(10))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 3 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the first page and one error", len(keys), errs)
 	}
@@ -721,7 +719,7 @@ func TestWalkSectionItemsWholeListingPastTheRowCapEndsClean(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply {
 			return pageReply{keys: window(Page{Size: 50}, 50), total: 50}
 		}, WithMaxListRows(10))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 		if len(keys) != 50 || len(errs) != 0 {
 			t.Fatalf("WalkSectionItems = %d keys, errors %v, want all 50 rows and no error", len(keys), errs)
 		}
@@ -731,7 +729,7 @@ func TestWalkSectionItemsWholeListingPastTheRowCapEndsClean(t *testing.T) {
 	})
 	t.Run("window wider than the listing", func(t *testing.T) {
 		c, ps := newPageServer(t, listing(51), WithMaxListRows(50))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 60}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 60}))
 		if len(keys) != 51 || len(errs) != 0 {
 			t.Fatalf("WalkSectionItems = %d keys, errors %v, want all 51 rows and no error", len(keys), errs)
 		}
@@ -747,7 +745,7 @@ func TestWalkSectionItemsWholeListingPastTheRowCapEndsClean(t *testing.T) {
 func TestWalkSectionItemsResumedWindowUnderTheRowCap(t *testing.T) {
 	t.Run("one answer covers the window", func(t *testing.T) {
 		c, ps := newPageServer(t, listing(100), WithMaxListRows(10))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 90, Size: 10}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 90, Size: 10}))
 		if len(keys) != 10 || len(errs) != 0 {
 			t.Fatalf("WalkSectionItems = %d keys, errors %v, want the ten rows at or past 90 and no error", len(keys), errs)
 		}
@@ -757,7 +755,7 @@ func TestWalkSectionItemsResumedWindowUnderTheRowCap(t *testing.T) {
 	})
 	t.Run("two answers cover the window", func(t *testing.T) {
 		c, ps := newPageServer(t, listing(100), WithMaxListRows(10))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 90, Size: 5}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 90, Size: 5}))
 		if got := strings.Join(keys, ","); got != "90,91,92,93,94,95,96,97,98,99" || len(errs) != 0 {
 			t.Fatalf("WalkSectionItems = keys %s, errors %v, want the ten rows at or past 90 and no error", got, errs)
 		}
@@ -775,7 +773,7 @@ func TestWalkSectionItemsResumedWindowGrowthBound(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		return pageReply{keys: window(p, p.Start+2), total: int64(p.Start) + 4}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 6, Size: 2}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 6, Size: 2}))
 	if got, want := strings.Join(keys, ","), "6,7,8,9,10,11"; got != want {
 		t.Fatalf("WalkSectionItems = keys %s, errors %v, want %s: six rows is the window's count plus one page", got, errs, want)
 	}
@@ -800,7 +798,7 @@ func TestWalkSectionItemsNoTotalStopsAtTheRowCap(t *testing.T) {
 		}
 		return pageReply{keys: keys, noTotal: true}
 	}, WithMaxListRows(7))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 9 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the capped rows and one error", len(keys), errs)
 	}
@@ -826,7 +824,7 @@ func TestWalkSectionItemsNoTotalThenCountedReadsComplete(t *testing.T) {
 		}
 		return pageReply{keys: window(p, 100), total: 100}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 10}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 10}))
 	if len(keys) != 100 || len(errs) != 0 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want all 100 rows and no error", len(keys), errs)
 	}
@@ -842,7 +840,7 @@ func TestWalkSectionItemsNoTotalOversizedPageEndsWalk(t *testing.T) {
 	c, ps := newPageServer(t, func(Page) pageReply {
 		return pageReply{keys: window(Page{Size: 10}, 10), noTotal: true}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 10 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want the page's rows and one error", len(keys), errs)
 	}
@@ -866,7 +864,7 @@ func TestWalkSectionItemsTotallessEmptyPageAfterATotal(t *testing.T) {
 		}
 		return pageReply{keys: window(p, 6), total: 6}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 3 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 3 keys and one error", len(keys), errs)
 	}
@@ -895,7 +893,7 @@ func TestWalkHistoryRowlessPageAfterATotalEndsTheWalk(t *testing.T) {
 		}
 		return pageReply{keys: window(p, 6), total: 6}
 	})
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 	if len(keys) != 2 {
 		t.Fatalf("WalkHistory = %d rows, want 2", len(keys))
 	}
@@ -912,7 +910,7 @@ func TestWalkSectionItemsYieldsFirstErrorOnce(t *testing.T) {
 		}
 		return pageReply{keys: window(p, 12), total: 12}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 6 {
 		t.Errorf("keys before the failing page = %d, want 6", len(keys))
 	}
@@ -934,7 +932,7 @@ func TestWalkSectionItemsChecksContextBetweenPages(t *testing.T) {
 	defer cancel()
 	var keys []string
 	var errs []error
-	for it, err := range c.WalkSectionItems(ctx, "2", 0, Page{Size: 3}, nil) {
+	for it, err := range c.WalkSectionItems(ctx, "2", 0, Page{Size: 3}) {
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -962,7 +960,7 @@ func TestWalkSectionItemsHardRowLimitShortPages(t *testing.T) {
 		}
 		return pageReply{keys: window(Page{Start: p.Start, Size: 2}, p.Start+2), total: int64(p.Start) + 100}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if n := len(ps.recorded()); n != 5 {
 		t.Errorf("requests = %d, want 5 (10 rows read reaches the 9-row bound)", n)
 	}
@@ -982,7 +980,7 @@ func TestWalkSectionItemsHardPageLimit(t *testing.T) {
 		}
 		return pageReply{keys: window(p, p.Start+p.Size), total: int64(p.Start) + 100}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if n := len(ps.recorded()); n != 3 {
 		t.Errorf("requests = %d, want 3 (ceil(6/3)+1)", n)
 	}
@@ -1002,7 +1000,7 @@ func TestWalkSectionItemsPageLimitAtMaxTotal(t *testing.T) {
 		}
 		return pageReply{total: math.MaxInt64}
 	}, WithMaxListRows(math.MaxInt64))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 1}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 1}))
 	if len(keys) != 1 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems(totalSize MaxInt64, size 1) = %d keys, errors %v, want 1 key and one error", len(keys), errs)
 	}
@@ -1052,7 +1050,7 @@ func wantHistoryEnd(t *testing.T, errs []error, read int64) {
 // where that route's count cannot say the listing was read out.
 func TestWalkHistoryNoTotalPagesOutAndStopsUnconfirmed(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply { return pageReply{keys: window(p, 6), noTotal: true} })
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 	if len(keys) != 6 {
 		t.Fatalf("WalkHistory = %d rows, want all 6", len(keys))
 	}
@@ -1072,7 +1070,7 @@ func TestWalkHistoryEmptyPageUnderATotalEndsTheWalk(t *testing.T) {
 		}
 		return pageReply{keys: window(p, 6), total: 6}
 	})
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 	if len(keys) != 2 {
 		t.Fatalf("WalkHistory = %d rows, want 2", len(keys))
 	}
@@ -1090,7 +1088,7 @@ func TestWalkHistoryEmptyPageUnderATotalEndsTheWalk(t *testing.T) {
 func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 	t.Run("a counted answer reads a window holding nothing out", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 0} })
-		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 		if len(keys) != 0 || len(errs) != 0 {
 			t.Fatalf("WalkHistory = %d rows, errors %v, want no row and no error", len(keys), errs)
 		}
@@ -1101,7 +1099,7 @@ func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 
 	t.Run("an answer carrying no count leaves that end unmeasured", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{noTotal: true} })
-		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 		if len(keys) != 0 {
 			t.Fatalf("WalkHistory = %d rows, want none", len(keys))
 		}
@@ -1113,7 +1111,7 @@ func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 
 	t.Run("a count below zero leaves it unmeasured as well", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: -1} })
-		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 		if len(keys) != 0 {
 			t.Fatalf("WalkHistory = %d rows, want none", len(keys))
 		}
@@ -1133,7 +1131,7 @@ func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 	t.Run("the offset echoed reads the resumed window out", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 6} })
-		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}))
 		if len(keys) != 0 || len(errs) != 0 {
 			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want no row and no error", len(keys), errs)
 		}
@@ -1144,7 +1142,7 @@ func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 
 	t.Run("no offset named leaves the window unconfirmed", func(t *testing.T) {
 		c, _ := newPageServer(t, func(Page) pageReply { return pageReply{total: 6, noOffset: true} })
-		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}))
 		if len(keys) != 0 || len(errs) != 1 {
 			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want no row and one error", len(keys), errs)
 		}
@@ -1159,7 +1157,7 @@ func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 
 	t.Run("no offset named under no count reports the window still", func(t *testing.T) {
 		c, _ := newPageServer(t, func(Page) pageReply { return pageReply{noTotal: true, noOffset: true} })
-		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
+		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}))
 		if len(keys) != 0 || len(errs) != 1 {
 			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want no row and one error", len(keys), errs)
 		}
@@ -1176,7 +1174,7 @@ func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 		c, ps := newPageServer(t, func(p Page) pageReply {
 			return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 9), noTotal: true, noOffset: true}
 		})
-		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}, nil))
+		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 6, Size: 2}))
 		if len(rows) != 3 || len(errs) != 1 {
 			t.Fatalf("WalkHistory(Start 6) = %d rows, errors %v, want 3 rows and one error", len(rows), errs)
 		}
@@ -1203,7 +1201,7 @@ func TestWalkHistoryAnswerCountingItsOwnWindowIsRead(t *testing.T) {
 		keys := window(p, 4)
 		return pageReply{keys: keys, total: int64(len(keys))}
 	})
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 	if got, want := strings.Join(keys, ","), "0,1,2,3"; got != want {
 		t.Fatalf("WalkHistory keys = %s, errors %v, want %s", got, errs, want)
 	}
@@ -1234,7 +1232,7 @@ func TestWalkHistoryOffsetOverflowSendsNoNegativeStart(t *testing.T) {
 				}
 				return tt.reply
 			})
-			rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: math.MaxInt, Size: 1}, nil))
+			rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: math.MaxInt, Size: 1}))
 			const want = "page offset overflows"
 			if len(rows) != 1 || len(errs) != 1 || !strings.Contains(errs[0].Error(), want) {
 				t.Errorf("WalkHistory(Start MaxInt) = %d rows, errors %v, want 1 row and one error naming %q",
@@ -1251,7 +1249,7 @@ func TestWalkHistoryOffsetOverflowSendsNoNegativeStart(t *testing.T) {
 func TestWalkSectionItemsConsumerBreak(t *testing.T) {
 	c, ps := newPageServer(t, listing(9))
 	n := 0
-	for _, err := range c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil) {
+	for _, err := range c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}) {
 		if err != nil {
 			t.Fatalf("unexpected error %v", err)
 		}
@@ -1278,7 +1276,7 @@ func TestWalkSectionItemsRejectsBadArgumentsWithoutRequest(t *testing.T) {
 		{name: "invalid section", section: "../2", page: Page{Size: 3}, want: []string{"invalid rating key"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			keys, errs := collectItems(c.WalkSectionItems(t.Context(), tc.section, 0, tc.page, nil))
+			keys, errs := collectItems(c.WalkSectionItems(t.Context(), tc.section, 0, tc.page))
 			if len(keys) != 0 || len(errs) != 1 {
 				t.Fatalf("WalkSectionItems(%q, %+v) = %d keys, errors %v, want one error", tc.section, tc.page, len(keys), errs)
 			}
@@ -1292,7 +1290,7 @@ func TestWalkSectionItemsRejectsBadArgumentsWithoutRequest(t *testing.T) {
 	for _, page := range []Page{{Size: 0}, {Start: -1, Size: 2}} {
 		t.Run(fmt.Sprintf("history start %d size %d", page.Start, page.Size), func(t *testing.T) {
 			n, errs := 0, []error(nil)
-			for _, err := range c.WalkHistory(t.Context(), 0, page, nil) {
+			for _, err := range c.WalkHistory(t.Context(), 0, page) {
 				if err != nil {
 					errs = append(errs, err)
 					continue
@@ -1318,7 +1316,7 @@ func TestWalkSectionItemsRejectsBadArgumentsWithoutRequest(t *testing.T) {
 // Page.Start and advances by the rows read from there.
 func TestWalkSectionItemsStartsAtPageStart(t *testing.T) {
 	c, ps := newPageServer(t, listing(7))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 3, Size: 2}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 3, Size: 2}))
 	if len(errs) != 0 {
 		t.Fatalf("WalkSectionItems(Start 3) errors = %v, want none", errs)
 	}
@@ -1345,7 +1343,7 @@ func TestWalkHistoryFilteredWindowUnderALargerCount(t *testing.T) {
 		}
 		return pageReply{keys: window(Page{Size: 2}, 2), total: 5000}
 	})
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 1700000000, Page{Size: 2}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 1700000000, Page{Size: 2}))
 	if len(keys) != 2 {
 		t.Fatalf("WalkHistory = %d rows, want the 2 rows of the window", len(keys))
 	}
@@ -1367,7 +1365,7 @@ func TestWalkHistoryPagesOldestFirst(t *testing.T) {
 	c, ps := newPageServer(t, listing(5))
 	var keys []string
 	var errs []error
-	for e, err := range c.WalkHistory(t.Context(), 1700000000, Page{Size: 2}, nil) {
+	for e, err := range c.WalkHistory(t.Context(), 1700000000, Page{Size: 2}) {
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -1411,7 +1409,7 @@ func TestHistoryWalkSendsNoCompoundSort(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 1}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 1}))
 	if len(keys) != 1 {
 		t.Fatalf("WalkHistory = %d rows, errors %v, want 1 row", len(keys), errs)
 	}
@@ -1426,7 +1424,7 @@ func TestWalkHistoryYieldsFirstErrorOnce(t *testing.T) {
 		return pageReply{keys: window(p, 6), total: 6}
 	})
 	n, errs := 0, 0
-	for _, err := range c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil) {
+	for _, err := range c.WalkHistory(t.Context(), 0, Page{Size: 2}) {
 		if err != nil {
 			errs++
 			continue
@@ -1456,7 +1454,7 @@ func TestWalkHistoryEntryFields(t *testing.T) {
 	})
 	var got []HistoryEntry
 	var errs []error
-	for e, err := range newTestClient(t, srv).WalkHistory(t.Context(), 0, Page{Size: 10}, nil) {
+	for e, err := range newTestClient(t, srv).WalkHistory(t.Context(), 0, Page{Size: 10}) {
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -1495,7 +1493,7 @@ func TestWalkHistoryDeletedItemRow(t *testing.T) {
 	})
 	var got []HistoryEntry
 	var errs []error
-	for e, err := range newTestClient(t, srv).WalkHistory(t.Context(), 0, Page{Size: 10}, nil) {
+	for e, err := range newTestClient(t, srv).WalkHistory(t.Context(), 0, Page{Size: 10}) {
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -1593,7 +1591,7 @@ func TestWalkSectionItemsTotallessRowsAfterATotal(t *testing.T) {
 		}
 		return pageReply{keys: window(p, 6), total: 6}
 	})
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if len(keys) != 5 || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %d keys, errors %v, want 5 keys and one error", len(keys), errs)
 	}
@@ -1621,7 +1619,7 @@ func TestWalkSectionItemsTotallessPageReachesTheCount(t *testing.T) {
 			}
 			return pageReply{keys: window(p, 10), noTotal: true}
 		})
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 5}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 5}))
 		if got, want := strings.Join(keys, ","), "0,1,2,3,4,5,6,7,8,9"; got != want || len(errs) != 0 {
 			t.Fatalf("WalkSectionItems = %s, errors %v, want %s and no error", got, errs, want)
 		}
@@ -1637,7 +1635,7 @@ func TestWalkSectionItemsTotallessPageReachesTheCount(t *testing.T) {
 			}
 			return pageReply{keys: []int{5, 6, 7, 8, 0}, noTotal: true}
 		})
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 5}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 5}))
 		if len(keys) != 10 || len(errs) != 1 {
 			t.Fatalf("WalkSectionItems = %d keys, errors %v, want 10 keys and one error", len(keys), errs)
 		}
@@ -1676,7 +1674,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 
 	t.Run("an answer naming another offset hands its rows over unconfirmed", func(t *testing.T) {
 		c, ps := newPageServer(t, firstWindow(pageReply{keys: window(Page{Size: 50}, 100), total: 100, namedOffset: true}))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}))
 		if len(keys) != 50 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, want the 50 rows handed over", len(keys))
 		}
@@ -1688,7 +1686,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 
 	t.Run("an answer naming no offset leaves the window unconfirmed too", func(t *testing.T) {
 		c, _ := newPageServer(t, firstWindow(pageReply{keys: window(Page{Size: 50}, 100), total: 100, noOffset: true}))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}))
 		if len(keys) != 50 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, want the 50 rows handed over", len(keys))
 		}
@@ -1697,7 +1695,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 
 	t.Run("a rowless answer naming no offset is unconfirmed as well", func(t *testing.T) {
 		c, _ := newPageServer(t, firstWindow(pageReply{total: 50, noOffset: true}))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}))
 		if len(keys) != 0 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, want none", len(keys))
 		}
@@ -1712,7 +1710,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 			}
 			return reply
 		})
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 25}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 25}))
 		if len(keys) != 50 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, want the 50 rows handed over", len(keys))
 		}
@@ -1721,7 +1719,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 
 	t.Run("a totalless listing resumed at a nonzero start is unconfirmed too", func(t *testing.T) {
 		c, _ := newPageServer(t, firstWindow(pageReply{noTotal: true, noOffset: true}))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}))
 		if len(keys) != 0 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, want none", len(keys))
 		}
@@ -1734,7 +1732,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 		c, ps := newPageServer(t, func(p Page) pageReply {
 			return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 53), noTotal: true, noOffset: true}
 		})
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 2}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 2}))
 		if len(keys) != 3 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, want the 3 rows handed over", len(keys))
 		}
@@ -1750,7 +1748,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 		c, _ := newPageServer(t, func(p Page) pageReply {
 			return pageReply{keys: window(Page{Start: p.Start, Size: 2}, 53), noTotal: true}
 		})
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 2}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 2}))
 		if len(keys) != 3 {
 			t.Fatalf("WalkSectionItems(Start 50) = %d keys, want the 3 rows handed over", len(keys))
 		}
@@ -1768,7 +1766,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 
 	t.Run("the offset asked for is read on from and ends complete", func(t *testing.T) {
 		c, _ := newPageServer(t, listing(100))
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: 50, Size: 50}))
 		if len(keys) != 50 || len(errs) != 0 {
 			t.Errorf("WalkSectionItems(Start 50) = %d keys, errors %v, want 50 keys and no error", len(keys), errs)
 		}
@@ -1778,7 +1776,7 @@ func TestWalkSectionItemsResumedWindowUnconfirmed(t *testing.T) {
 		c, _ := newPageServer(t, func(p Page) pageReply {
 			return pageReply{keys: window(p, 7), total: 7, noOffset: true}
 		})
-		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 		if len(keys) != 7 || len(errs) != 0 {
 			t.Errorf("WalkSectionItems = %d keys, errors %v, want 7 keys and no error", len(keys), errs)
 		}
@@ -2058,7 +2056,7 @@ func TestHistoryWalkReadsPastRowsCollidingInOnePage(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 	if len(keys) != 5 {
 		t.Fatalf("WalkHistory = %d entries, errors %v, want all 5 rows", len(keys), errs)
 	}
@@ -2083,7 +2081,7 @@ func TestWalkReachingTheCountWithARowTwiceIsIncomplete(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if got, want := strings.Join(keys, ","), "a,b,c,c,d,e"; got != want || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %s, errors %v, want %s and one error", got, errs, want)
 	}
@@ -2106,7 +2104,7 @@ func TestWalkRepeatingAPageItCannotTellApartReportsUnidentified(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}))
 	if got, want := strings.Join(keys, ","), "7,7,7,7"; got != want || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %s, errors %v, want %s and one error", got, errs, want)
 	}
@@ -2137,7 +2135,7 @@ func TestWalkUncountedWithARowTwiceIsIncomplete(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
 	if got, want := strings.Join(keys, ","), "a,b,c,c,d,e"; got != want || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %s, errors %v, want %s and one error", got, errs, want)
 	}
@@ -2159,7 +2157,7 @@ func TestWalkUncountedPageHoldingOneIdentityTwice(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}, nil))
+	keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 2}))
 	if got, want := strings.Join(keys, ","), "a,a"; got != want || len(errs) != 1 {
 		t.Fatalf("WalkSectionItems = %s, errors %v, want %s and one error", got, errs, want)
 	}
@@ -2188,7 +2186,7 @@ func TestWalkHistoryReadsOnWhenTwoPagesShareAnIdentity(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
 	if len(keys) != 4 {
 		t.Fatalf("WalkHistory = %d rows, errors %v, want 4 rows", len(keys), errs)
 	}
@@ -2218,7 +2216,7 @@ func TestWalkHistoryReportsNoRepeatedPageStop(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 1}, nil))
+	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 1}))
 	if len(keys) != len(rows) {
 		t.Fatalf("WalkHistory = %d rows, errors %v, want all %d rows", len(keys), errs, len(rows))
 	}
@@ -2251,7 +2249,7 @@ func TestWalkNamesASaturatedOffsetForAnUnidentifiedRow(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			c := newTestClient(t, srv, WithMaxAttempts(1))
-			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: math.MaxInt - 10, Size: 20}, nil))
+			keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Start: math.MaxInt - 10, Size: 20}))
 			if len(keys) != 0 || len(errs) != 1 {
 				t.Fatalf("WalkSectionItems = %d keys, errors %v, want no row and one error", len(keys), errs)
 			}

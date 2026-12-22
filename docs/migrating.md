@@ -5,6 +5,18 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A context paces each request attempt, and the walks take no wait
+
+- `WalkSectionItems`, `UpdatedSince` and `WalkHistory` no longer take a `wait` argument. To pace a walk, read it under `plexapi.Paced(ctx, wait)` and drop the argument. Where you passed `nil`, drop it.
+- The wait has the type `func(context.Context)` and returns nothing. Where your wait returned an error to stop a walk, end the walk's context instead. The request then ends with the context's error.
+- The wait now runs before each request attempt, a retry included, where it ran once before each page. A request sent three times waits three times. Every call the client sends under a `Paced` context waits, not only a walk.
+- Under `WithHTTPClient`, `New` copies your client's fields, keeps sharing its jar and transport, and wraps that transport for pacing. It never changes your client, and a change you make to your client's fields after `New` no longer reaches the plexapi client.
+- A `WithObserver` attempt's duration includes its wait, and an attempt that ended in its wait is reported with the context's error. `WithTimeout`'s limit counts the waits.
+
+## A field type's own io.ErrUnexpectedEOF is its refusal
+
+- A field type of yours whose `UnmarshalJSON` returns `io.ErrUnexpectedEOF` itself is now reported as that field's refusal: `decoding response: a field's type refused the answer's value`, not transient, and `errors.Is` still finds `io.ErrUnexpectedEOF`. Before, it read as a transfer cut short, which `IsTransient` called retryable. A field type that wraps it with text of its own was already reported this way.
+
 ## A body ends only on io.EOF itself
 
 - A read that fails is now reported as `reading body`, with the error reduced by `httpclient.LogSafeError` and its retry verdict as httpclient reads it. That includes an error that wraps or joins `io.EOF`, and an error that comes with the body's last bytes when the next read returns `io.EOF`. Before, the value decoded and the call returned no error. Only a body from your own `WithHTTPClient` transport reads this way.

@@ -114,12 +114,13 @@ No read here turns such a server's sections into a complete listing. `WalkSectio
 
 ## Pacing a walk
 
-- A walk's `wait` is a function or `nil`. The walk calls it right before every request, after a page shorter than asked too, so you can pace the requests.
-- An error from `wait` ends the walk like a failed request.
+- To pace a walk, read it under the context `plexapi.Paced(ctx, wait)` returns. The client calls `wait` right before every request attempt, a retry included, after a page shorter than asked too.
+- `wait` returns nothing. To stop a walk from it, end the walk's context: the request then ends with the context's error, and the walk ends with it like a failed request.
+- [Pacing requests](how-it-works.md#pacing-requests) covers `Paced` for every call.
 
 ## Paging by offset
 
-- `WalkSectionItems(key, type, page, wait)` returns an iterator over a section from `page.Start`, `page.Size` items per request, so no single answer holds the whole section. It ends having read out the rows at or past that offset, `totalSize` of them from offset 0. The first error ends the walk and is yielded once.
+- `WalkSectionItems(key, type, page)` returns an iterator over a section from `page.Start`, `page.Size` items per request, so no single answer holds the whole section. It ends having read out the rows at or past that offset, `totalSize` of them from offset 0. The first error ends the walk and is yielded once.
 - If the listing keeps growing, the walk ends with an error. Its bound is the rows its first counted answer advertised at or past `page.Start`, plus `page.Size`, so a read resumed at offset 500 of a 1000-row listing ends after 500 rows and one page more. The page that crosses the bound is still read in full. The bound counts items, not requests, so a server sending pages shorter than `page.Size` is read in full too.
 - An item added, removed or updated during a walk can be skipped or read twice. These reads send no sort, so the order is the server's default and unmeasured: a listing that changes between two requests can shift a row across the window either way. A row handed over twice ends the walk on `StopUnidentified`, whether or not its answers counted rows; a row deleted while another arrives leaves a complete end that missed one. Reconcile by reading the section out again, or by resuming an incremental poll from the largest `updatedAt` it returned.
 - A walk can tell that a server ignored the page size when a page holds more rows than asked. Every page after the first like that ends the walk with a plain error, because the rows it never sent cannot be stepped over. A first page like that ends the walk too, with an error when it ends short of its `totalSize`.
@@ -152,7 +153,7 @@ The cap counts rows rather than requests, which matters when a server answers ve
 
 ## Changes since a time
 
-- `UpdatedSince(key, type, sinceUnix, size, wait)` returns an iterator over a section's movies (`MetadataTypeMovie`) or episodes (`MetadataTypeEpisode`) whose `updatedAt` is at or after a time, oldest change first. Plex moves `updatedAt` on a file upgrade, a rescan and a metadata change. Every request brings up to `size` new items.
+- `UpdatedSince(key, type, sinceUnix, size)` returns an iterator over a section's movies (`MetadataTypeMovie`) or episodes (`MetadataTypeEpisode`) whose `updatedAt` is at or after a time, oldest change first. Plex moves `updatedAt` on a file upgrade, a rescan and a metadata change. Every request brings up to `size` new items.
 - Each request starts again at the first item of the newest `updatedAt` the walk has returned. It skips the items of that second it has already returned, by their rating key. So an item updated, added or removed during the walk never makes it skip another. An item updated during the walk comes again at its new place.
 - Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests. Every section listing read asks for each row's external `Guid` array, `UpdatedSince` included, which costs no extra request, only the identifiers' bytes in each answer.
 - What a row carrying that array holds is measured on the by-key answer, where an empty array says the item has no external identifier. Whether the listing route honours the parameter is not measured, and the capture is owed in `testdata/README.md`. Until it lands, read a blank `Guid` array from a listing row as unmeasured rather than as an item without identifiers, and confirm it by key. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch `README.md` documents, asks the plain listing and gets rows without that array.
@@ -175,7 +176,7 @@ So such an item can never reach a consumer through `UpdatedSince`, however far b
 - no item while its `totalSize` counts some
 - no item the walk has not returned yet.
 
-It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request or `wait` ends it as it ends `WalkSectionItems`, and an answer larger than the read cap is `*ResponseTooLargeError`. Two ends of this walk are `*IncompleteReadError`: `StopRowLimit` at the row cap, and `StopEndUnconfirmed` for a first answer listing no row under no `totalSize`. Every other end short of the listing is one of the plain errors above.
+It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request ends it as it ends `WalkSectionItems`, and an answer larger than the read cap is `*ResponseTooLargeError`. Two ends of this walk are `*IncompleteReadError`: `StopRowLimit` at the row cap, and `StopEndUnconfirmed` for a first answer listing no row under no `totalSize`. Every other end short of the listing is one of the plain errors above.
 
 One `updatedAt` second can wedge the bound, and a smaller `size` cannot free it once that second's own rows outgrow the read cap. Each request asks for the rows of that second already read plus `size`. A second holding more rows than `WithMaxListBodyBytes` can carry, about 15,500 at the 2.7 KB a row measures, fails every attempt with `*ResponseTooLargeError` whatever `size` is. The bound never moves past it.
 

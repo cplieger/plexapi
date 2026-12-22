@@ -67,12 +67,7 @@ func identities[T any](rows []listedRow[T]) []rowID {
 	return ids
 }
 
-// listWalk is one offset-paged read: where it starts and how wide its
-// requests are (page), the rows one read may go on accumulating (rowCap, see
-// capped), the two measured route facts its ends rest on, a wait called
-// before each request and the fetch that sends it.
 type listWalk[T any] struct {
-	wait  func(context.Context) error
 	fetch func(ctx context.Context, page Page) (listedPage[T], error)
 	// route names the walk's requests in the one error no answer produced,
 	// the page this walk cannot ask for. Every answered stop reads the route
@@ -91,9 +86,9 @@ type listWalk[T any] struct {
 }
 
 // walkPages yields every row of an offset-paged listing from page.Start,
-// page.Size rows per request, one in flight, calling a non-nil wait before
-// each. advanceCounted and advanceUncounted own where it ends and whether
-// that end is complete; a failed request or wait ends it plainly.
+// page.Size rows per request, one in flight. advanceCounted and
+// advanceUncounted own where it ends and whether that end is complete; a
+// failed request ends it plainly.
 func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		if err := w.page.validate(); err != nil {
@@ -101,7 +96,7 @@ func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 			yield(zero, fmt.Errorf("plexapi: %w for %s", err, w.route))
 			return
 		}
-		p := pager{next: w.page, wait: w.wait, start: int64(w.page.Start), rowCap: w.rowCap, idsNameRows: w.idsNameRows}
+		p := pager{next: w.page, start: int64(w.page.Start), rowCap: w.rowCap, idsNameRows: w.idsNameRows}
 		for walkPage(ctx, &p, w, yield) {
 		}
 	}
@@ -109,12 +104,6 @@ func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 
 func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T, error) bool) bool {
 	var zero T
-	if p.wait != nil {
-		if err := p.wait(ctx); err != nil {
-			yield(zero, err)
-			return false
-		}
-	}
 	got, err := w.fetch(ctx, p.next)
 	p.route = got.route
 	p.noteWindow(got.env.offset)
@@ -178,7 +167,6 @@ func distinct(ids []rowID) bool {
 }
 
 type pager struct {
-	wait func(context.Context) error
 	// seen holds the identities handed over, which a counted end is weighed
 	// against. Only a route whose rows name themselves folds into it
 	// (idsNameRows).
@@ -521,12 +509,7 @@ func rowLimit(total int64, size int) int64 {
 	return total + int64(size)
 }
 
-// updatedRead is one incremental read: the bound it starts at and the new
-// rows one request asks for (size), the rows the read may go on accumulating
-// (rowCap, see capped), the route its stops name, a wait called before each
-// request and the fetch that sends it.
 type updatedRead struct {
-	wait   func(context.Context) error
 	fetch  func(ctx context.Context, since int64, size int) ([]Item, *int64, error)
 	route  string
 	bound  int64
@@ -594,12 +577,6 @@ func (w *updatedWalk) wedged(err error) error {
 }
 
 func (w *updatedWalk) step(ctx context.Context, yield func(Item, error) bool) bool {
-	if w.req.wait != nil {
-		if err := w.req.wait(ctx); err != nil {
-			yield(Item{}, err)
-			return false
-		}
-	}
 	want := w.want()
 	rows, total, err := w.req.fetch(ctx, w.bound, want)
 	if err == nil {
