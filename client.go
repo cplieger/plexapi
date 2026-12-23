@@ -556,7 +556,7 @@ func errEmptyPath(method string) error {
 // it joins and whichever cause CauseOf ranks first (a TLS failure ranks above
 // DNS).
 func transportError(err error) error {
-	if errors.Is(err, errNoTransport) {
+	if ue, ok := err.(*url.Error); ok && ue.Err == errNoTransport { //nolint:errorlint // Do returns its *url.Error itself, and a chain walk runs foreign Is methods
 		return errNoTransport
 	}
 	reduced := httpclient.LogSafeError(err)
