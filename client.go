@@ -611,11 +611,11 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 }
 
 // decodeBody stream-decodes a capped JSON body into result. The cap outranks
-// everything, as *ResponseTooLargeError; then data after the value; then a
-// failed read, since the body ends only on io.EOF itself and any other read
-// error is a transfer that failed, whatever the decoder made of the bytes; a
-// body cut short of its promised length stays a decode error. An empty body
-// decodes to nothing, since some Plex endpoints answer 200 with no payload.
+// everything, as *ResponseTooLargeError; then data after a whole value; then
+// a failed read, since the body ends only on io.EOF itself and any other read
+// error is a transfer that failed, whatever the decoder made of the bytes;
+// then the decoder. An empty body decodes to nothing, since some Plex
+// endpoints answer 200 with no payload.
 func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64, result any) error {
 	// The probe reads one byte past the cap to detect an over-cap body. At the
 	// int64 maximum maxBytes+1 would wrap negative, which reads as no bytes.
@@ -630,12 +630,11 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// about bytes, not about what they parse as: encoding/json synthesises
 	// io.ErrUnexpectedEOF both for a trailing scalar cut mid-token and for a
 	// transfer cut after the value. The probe reads the decoder's buffer before
-	// the raw remainder, since the drain below bypasses that buffer.
-	extra := decErr == nil && firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
-	// The drain consumes the capped remainder without buffering, so an over-cap
-	// body outranks any decode error without the body being held. The read
-	// error is taken after it: a transfer cut after a value the target refused
-	// is still a failed transfer.
+	// the raw remainder, since the drain below bypasses that buffer. A nonzero
+	// offset is a whole value read, which the target may still have refused.
+	extra := (decErr == nil || dec.InputOffset() > 0) && firstNonSpaceByte(io.MultiReader(dec.Buffered(), cr))
+	// The drain measures the body against the cap without holding it, and the
+	// read error is taken after it, so a failure it meets counts too.
 	_, _ = io.Copy(io.Discard, cr)
 	readErr := cr.err
 	if cr.n > maxBytes {
@@ -924,35 +923,42 @@ func isJSONSpace(b byte) bool {
 // countingReader counts the bytes read through it, so decodeBody can detect
 // an over-cap body after a streaming decode, and keeps the first read error
 // other than io.EOF, which tells a transfer that failed from a body that
-// ended. It reads nothing after that error, so a later io.EOF cannot make a
-// failed transfer read as complete.
+// ended. It reads nothing after that error or after io.EOF, so a later io.EOF
+// cannot make a failed transfer read as complete, nor a later error fail a
+// body that ended.
 type countingReader struct {
 	r   io.Reader
 	err error
 	n   int64
+	eof bool
 }
 
 func (cr *countingReader) Read(p []byte) (int, error) {
 	if cr.err != nil {
 		return 0, cr.err
 	}
+	if cr.eof {
+		return 0, io.EOF
+	}
 	n, err := cr.r.Read(p)
 	cr.n += int64(n)
-	if err != nil && err != io.EOF { //nolint:errorlint // io.Reader returns io.EOF itself; anything else is a failed read
+	switch {
+	case err == io.EOF: //nolint:errorlint // io.Reader returns io.EOF itself; anything else is a failed read
+		cr.eof = true
+	case err != nil:
 		cr.err = err
 	}
 	return n, err
 }
 
-// Get fetches a server-relative path and decodes the JSON response into the
-// result you hand it, for an endpoint with no typed method, under the same
-// path guard and body cap, and on the built-in transport the same redirect
-// refusal and retries. It judges no
-// answer's shape, so verifying a payload arrived is yours; [Client.GetInto]
-// is that read with the check built in. It sends a route call, so its 404
-// reads by the X-Plex-Protocol header: with it [ErrRouteNotServed], which a
-// degradation arm swallows; without it the [StatusError] IsConfigError
-// reports, a stripped Plex 404 included. Read by key via [Client.Metadata].
+// Get decodes a server-relative path's JSON answer into your result, for an
+// endpoint with no typed method, under the same path guard and body cap, and
+// on the built-in transport the same redirect refusal and retries. It judges
+// no answer's shape; [Client.GetInto] is that read with the check built in.
+// It sends a route call, so its 404 reads by the X-Plex-Protocol header: with
+// it [ErrRouteNotServed], which a degradation arm swallows; without it the
+// [StatusError] IsConfigError reports, a stripped Plex 404 included. Read by
+// key via [Client.Metadata].
 func (c *Client) Get(ctx context.Context, path string, result any) error {
 	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
 }

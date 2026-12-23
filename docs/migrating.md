@@ -5,16 +5,18 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
-## A transfer cut after a refused value reads as the cut
+## A failed body read is reported before a field's refusal
 
-- When one of your field types refuses a value and the body's next read fails, the call now reports the failed read, as it already did when the failure came with the value's last bytes. `IsTransient` follows the read error, so `io.ErrUnexpectedEOF` there is retryable, and `errors.As` no longer finds the field's error.
+- A response body read that fails now takes precedence over a JSON decode error, wherever in the body the read fails. Before, a read that failed after a whole value one of your field types refused reported the refusal. Two answers still come first: a body over the read cap, and data after the value.
+- The error is the read error, so `errors.As` no longer finds the field's error there. `httpclient.IsTransient` reads a bare `io.ErrUnexpectedEOF` as transient.
+- A read after the body's `io.EOF` no longer counts: a body reader that returns an error after `io.EOF` keeps the verdict its bytes gave.
 - Under `WithHTTPClient` with a client whose `Transport` is nil, plexapi reads `http.DefaultTransport` at each call, as net/http does. Where that is nil too, the call returns an error instead of panicking.
 
 ## A context paces each request attempt, and the walks take no wait
 
 - `WalkSectionItems`, `UpdatedSince` and `WalkHistory` no longer take a `wait` argument. To pace a walk, read it under `plexapi.Paced(ctx, wait)` and drop the argument. Where you passed `nil`, drop it.
 - The wait has the type `func(context.Context)` and returns nothing. Where your wait returned an error to stop a walk, cancel the walk's context and return instead. A wait must also return once its context ends. The request then ends with the context's error.
-- The wait now runs before each request attempt, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times, and [Pacing requests](how-it-works.md#pacing-requests) says what one attempt is under `WithHTTPClient`. Every call the client sends under a `Paced` context waits, not only a walk.
+- The wait now runs before each request attempt, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times, and [Pacing requests](how-it-works.md#pacing-requests) says what one attempt is under `WithHTTPClient`. Every request the client sends under a `Paced` context waits, not only a walk's.
 - Under `WithHTTPClient`, `New` copies your client's fields, keeps sharing its jar and transport, and wraps that transport for pacing. It never changes your client, and a change you make to your client's fields after `New` no longer reaches the plexapi client.
 - A `WithObserver` attempt's duration includes its wait, and an attempt that ended in its wait is reported with the context's error. `WithTimeout`'s limit counts the waits.
 
@@ -76,11 +78,7 @@ between the version you pin and the one you are moving to, run
 
 ## v4.0.0-dev.17 to v4.0.0-dev.18
 
-- `WithOnRetry` is gone. Pass an `httpclient.Observer` with `WithObserver`, which the built-in
-  transport reports each try and each request's outcome to. A retry counter becomes
-  `plexapi.WithObserver(httpclient.Observer{Attempt: func(a httpclient.Attempt) { if a.Number > 1 { n.Add(1) } }})`.
-  An `Attempt` carries the try's `Number`, `Status` and `Err` in place of the hook's request,
-  response and error, and holds no request.
+- `WithOnRetry` is gone. Pass an `httpclient.Observer` with `WithObserver`, which the built-in transport reports each try and each request's outcome to. A retry counter becomes `plexapi.WithObserver(httpclient.Observer{Attempt: func(a httpclient.Attempt) { if a.Number > 1 { n.Add(1) } }})`. An `Attempt` carries the try's `Number`, `Status` and `Err` in place of the hook's request, response and error, and holds no request.
 - `New` and `NewTV` no longer read `http.DefaultTransport`, so a field you set on that global, or a
   transport a test put there, no longer reaches either client. Pass your own client with
   `WithHTTPClient` or `WithTVHTTPClient` instead.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -76,12 +77,19 @@ func TestPacedHeldWaitSendsNothing(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
 		})}
 		c := newPacedClient(t, "http://127.0.0.1:32400", WithHTTPClient(hc))
-		release := make(chan struct{})
+		entered, release := make(chan struct{}), make(chan struct{})
 		done := make(chan error, 1)
-		go func() { done <- c.Get(Paced(t.Context(), func(context.Context) { <-release }), "/identity", nil) }()
+		go func() {
+			done <- c.Get(Paced(t.Context(), func(context.Context) { close(entered); <-release }), "/identity", nil)
+		}()
 		synctest.Wait()
+		select {
+		case <-entered:
+		default:
+			t.Error("the wait was not entered")
+		}
 		if n := sends.Load(); n != 0 {
-			t.Fatalf("sends while the wait is held = %d, want 0", n)
+			t.Errorf("sends while the wait is held = %d, want 0", n)
 		}
 		close(release)
 		if err := <-done; err != nil || sends.Load() != 1 {
@@ -109,7 +117,29 @@ func TestPacedNoTransportIsAnError(t *testing.T) {
 	if err := c.Get(t.Context(), "/identity", nil); err != nil || s.arrivals() != "[0]" {
 		t.Errorf("Get once http.DefaultTransport is back = %v with arrivals %s, want nil and [0] (the default is read at each call)", err, s.arrivals())
 	}
+
+	waits := 0
+	body := &closeRecorder{}
+	req, err := http.NewRequestWithContext(Paced(t.Context(), func(context.Context) { waits++ }), http.MethodPut, url, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	http.DefaultTransport = nil
+	resp, err := pacedTransport{}.RoundTrip(req)
+	http.DefaultTransport = saved
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, errNoTransport) || waits != 0 || !body.closed {
+		t.Errorf("RoundTrip with no transport = %v after %d waits, body closed %v; want errNoTransport, no wait and the body closed", err, waits, body.closed)
+	}
 }
+
+type closeRecorder struct{ closed bool }
+
+func (*closeRecorder) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (b *closeRecorder) Close() error { b.closed = true; return nil }
 
 func TestPacedContextEndingInTheWaitSendsNothingMore(t *testing.T) {
 	for _, tc := range []struct {
