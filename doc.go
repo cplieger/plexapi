@@ -23,7 +23,7 @@
 //
 // No Plex answer reports absence: judge a key gone only from a complete
 // [Client.WalkSectionItems] walk of the server [Client.Identity] pinned. A
-// 404 is Plex-marked when its X-Plex-Protocol header holds a value. An
+// 404 is Plex-marked when its first X-Plex-Protocol value is nonempty. An
 // [UnknownAnswerError] answers a call whose answer leaves open whether the
 // server holds what it named, [ErrRouteNotServed] a marked 404 for an
 // unserved route, a [StatusError] every other non-200, an

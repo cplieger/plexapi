@@ -11,8 +11,8 @@ import (
 // UnknownAnswerError is returned when Plex's answer does not say whether this
 // server holds what the request named. Its Plex-marked 404 answers a call
 // naming an object (an item, a section, a media part) and one no builder
-// classified ([RawPath], [RawListPath]); its 200 answers a body no read can
-// use whatever its shape, which its message names. A 404 names no server, so
+// classified ([RawPath], [RawListPath]); its 200 answers a body the read that
+// got it cannot use, which its message names. A 404 names no server, so
 // four different causes answer identically (testdata/README.md).
 type UnknownAnswerError struct {
 	// Method is the request method.

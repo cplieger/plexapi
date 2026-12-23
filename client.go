@@ -1077,7 +1077,7 @@ func identitylessAnswer(method, route string) *UnknownAnswerError {
 }
 
 // FetchMetadataByKey is [Client.Metadata] into the caller-owned item type T,
-// with the same key check and errors.
+// with the same key check and the same classes for a refused answer.
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (*T, error) {
