@@ -191,11 +191,12 @@ func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 	return fetchByKey[Item](ctx, c, key)
 }
 
-// RefreshMetadata asks Plex to refresh one item's metadata
-// (PUT /library/metadata/{key}/refresh). The key is checked as Metadata checks
-// it, and the PUT is sent at most once. A 404 with the X-Plex-Protocol header
-// is *UnknownAnswerError, not transient because this write's outcome is
-// unknown: re-read the key ([Client.Metadata]) rather than re-sending.
+// RefreshMetadata asks Plex to refresh one item's metadata (PUT
+// /library/metadata/{key}/refresh). The key is checked as Metadata checks it,
+// and the built-in retry loop never resends the PUT. A 404 with a nonempty
+// X-Plex-Protocol header is *UnknownAnswerError, not transient because this
+// write's outcome is unknown: re-read the key ([Client.Metadata]) rather than
+// re-sending.
 func (c *Client) RefreshMetadata(ctx context.Context, key RatingKey) error {
 	path, err := metadataPath(key)
 	if err != nil {

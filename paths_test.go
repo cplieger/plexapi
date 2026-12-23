@@ -432,6 +432,13 @@ func TestBaseTransport(t *testing.T) {
 		if again := c.BaseTransport(); again.ResponseHeaderTimeout != perAttemptHeaderTimeout {
 			t.Error("mutating a returned clone leaked into the client's base transport")
 		}
+		if bt.TLSClientConfig == nil || len(bt.TLSClientConfig.NextProtos) == 0 {
+			t.Fatal("BaseTransport carries no protocol list")
+		}
+		bt.TLSClientConfig.NextProtos[0] = "changed"
+		if again := c.BaseTransport(); again.TLSClientConfig.NextProtos[0] == "changed" {
+			t.Error("editing a returned clone's protocol list reached the client's")
+		}
 	})
 	t.Run("carries the pinned CA in a pool of its own", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

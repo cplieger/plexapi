@@ -7,7 +7,10 @@ between the version you pin and the one you are moving to, run
 
 ## A failed body read is reported before a field's refusal
 
-- A server's JSON answer that plexapi decodes is now judged in this order: a body over the read cap, then data after a whole value, then a body read that failed, wherever in the body it failed, then the decode. Before, a read that failed after the bytes the decoder refused, such as a value one of your field types refused, reported the decode error, and so did data after a value one of your field types refused, which now reads as data after the value.
+- plexapi now judges a server's JSON answer it decodes in a fixed order. A body over the read cap comes first, then data after the first complete value, then a read error met anywhere in the body, then the decode.
+- Data after the value is any byte other than JSON white space.
+- Before, a read error after the bytes the decoder refused, such as a value one of your field types refused, reported the decode error.
+- Before, data after a value one of your field types refused also reported the refusal. It now reads as data after the value.
 - A failed read is reported as `reading body`, reduced by `httpclient.LogSafeError`, so `errors.As` no longer finds the field's error there. A bare `io.ErrUnexpectedEOF` from the body stays under `decoding response`, and `httpclient.IsTransient` reads it as transient.
 - A read after the body's `io.EOF` no longer counts: a body reader that returns an error after `io.EOF` keeps the verdict its bytes gave.
 - Under `WithHTTPClient` with a client whose `Transport` is nil, plexapi reads `http.DefaultTransport` at each call, as net/http does. Where that is nil too, the call returns an error saying neither is set instead of panicking.
@@ -16,7 +19,7 @@ between the version you pin and the one you are moving to, run
 
 - `WalkSectionItems`, `UpdatedSince` and `WalkHistory` no longer take a `wait` argument. To pace a walk, read it under `plexapi.Paced(ctx, wait)` and drop the argument. Where you passed `nil`, drop it.
 - The wait has the type `func(context.Context)` and returns nothing. Where your wait returned an error to stop a walk, cancel the walk's context and return instead. A wait must also return once its context ends. The request then ends with the context's error.
-- The wait now runs before each request attempt, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times. The wait applies to every call under a `Paced` context, not only a walk's, and [Pacing requests](how-it-works.md#pacing-requests) says what one attempt is, under `WithHTTPClient` too.
+- The wait now runs before each request attempt, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times. Any server call under a `Paced` context waits this way, not only a walk, and [Pacing requests](how-it-works.md#pacing-requests) says which attempts carry the wait.
 - Under `WithHTTPClient`, `New` copies your client's fields, keeps sharing its jar and transport, and wraps that transport for pacing. It never changes your client, and a change you make to your client's fields after `New` no longer reaches the plexapi client.
 - A `WithObserver` attempt's duration includes its wait, and an attempt that ended in its wait is reported with the context's error. `WithTimeout`'s limit counts the waits.
 

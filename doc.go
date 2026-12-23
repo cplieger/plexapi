@@ -1,5 +1,5 @@
 // Package plexapi is a typed, resilient client for the Plex Media Server HTTP
-// API, plus a small client for the plex.tv account API.
+// API, plus a small plex.tv account client.
 //
 // [New] builds the server [Client] and [NewTV] the plex.tv [TV] client.
 //
@@ -14,10 +14,10 @@
 //
 // # Resilience
 //
-// On the built-in server transport, a GET retries the statuses httpclient's
-// rule accepts and transient transport errors, honoring Retry-After, and a
-// PUT is sent once. [Paced] paces each attempt. Bodies are read under a size
-// cap.
+// The built-in server transport retries a GET on the statuses httpclient's
+// rule accepts and on transient transport errors, honoring Retry-After, and
+// never retries a PUT. [Paced] paces the attempts made under its context.
+// Bodies are size-capped.
 //
 // # Errors
 //
@@ -25,9 +25,9 @@
 // only from a complete [Client.WalkSectionItems] walk of the server
 // [Client.Identity] pinned. An [UnknownAnswerError] answers a call whose
 // answer does not say whether the server holds what it named,
-// [ErrRouteNotServed] a 404 for a route it does not serve, a [StatusError]
-// every other non-200, an [IncompleteReadError] a listing read that stopped
-// short and an [InputError] an argument refused before sending.
+// [ErrRouteNotServed] a Plex-marked 404 for a route it does not serve, a
+// [StatusError] every other non-200, an [IncompleteReadError] a listing read
+// that stopped short and an [InputError] an argument refused before sending.
 //
 // # Wire model
 //
