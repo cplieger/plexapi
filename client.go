@@ -443,12 +443,12 @@ func requestRoute(path string) string {
 }
 
 // plexProtocolHeader is the header Plex Media Server sets on every answer it
-// writes, 404s included, direct and behind Caddy, the one proxy a capture
-// covers (testdata/answers/answer-proxy-route-missing.json, whose name HTTP/2
-// lowercased; net/http canonicalises, so either form matches). Its absence on
-// a 404 means something other than Plex answered. An intermediary rewriting it
-// moves the error class and never reports absence: stripping it makes a Plex
-// 404 a config-fault *StatusError, and adding it (answer-proxy-added-marker)
+// writes, 404s included, direct and behind Caddy
+// (testdata/answers/answer-proxy-route-missing.json; net/http canonicalises
+// the name HTTP/2 lowercased). A 404 without a nonempty value means something
+// other than Plex answered. An intermediary rewriting it moves the error
+// class and never reports absence: stripping or blanking it makes a Plex 404
+// a config-fault *StatusError, and adding it (answer-proxy-added-marker)
 // gives a non-Plex 404 the class its own call carries.
 const plexProtocolHeader = "X-Plex-Protocol"
 
@@ -1080,11 +1080,11 @@ func identitylessAnswer(method, route string) *UnknownAnswerError {
 }
 
 // FetchMetadataByKey reads one library item by rating key into the
-// caller-owned item type T, the by-key read behind [Client.Metadata], which
-// reads into [Item]. It builds and validates the single-item path itself, so
-// the answer is checked for the asked key before a row reaches T: an answer
-// that does not hold it, a 404 with the X-Plex-Protocol header included, is
-// *UnknownAnswerError, never absence; without that header a [StatusError].
+// caller-owned item type T, as [Client.Metadata] reads into [Item]. It builds
+// and validates the path itself, so the answer is checked for the asked key
+// before a row reaches T: an answer that does not hold it, a 404 with a
+// nonempty X-Plex-Protocol header included, is *UnknownAnswerError, never
+// absence; without one a [StatusError].
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (*T, error) {

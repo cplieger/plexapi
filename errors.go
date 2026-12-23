@@ -203,13 +203,13 @@ var ErrRouteNotServed = errors.New("route not served by this Plex server")
 var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than one show")
 
 // StatusError is returned for a non-200 Plex response other than a 404 the
-// Plex server itself wrote, after any transparent retries are exhausted. A 404
-// without the X-Plex-Protocol header is one of these: something that is not
-// the Plex server answered it, or an intermediary stripped the header off a
-// Plex 404, which reads the same way (docs/migrating.md). So is the 401 a
-// missing or wrong token gets (testdata/answers/answer-held-key-no-token.json).
-// The plex.tv client ([TV.SharedServers]) returns a *StatusError for every
-// non-200 answer, 404 included, and checks no marker.
+// Plex server itself wrote, after any transparent retries are exhausted. A
+// 404 without a nonempty X-Plex-Protocol header is one: another server
+// answered it, or an intermediary stripped or blanked the header on a Plex
+// 404, which reads the same (docs/migrating.md). So is a bad token's 401
+// (testdata/answers/answer-held-key-no-token.json). The plex.tv client
+// ([TV.SharedServers]) returns one for every non-200 answer, 404 included,
+// and checks no marker.
 type StatusError struct {
 	Method string
 	// Path is the request's route, with no query string, for the reason
