@@ -17,25 +17,25 @@ import (
 // the read cap; Go's url.Parse keeps the literal form.
 
 // Path is a server-relative endpoint path whose response decodes under the
-// general read cap (WithMaxBodyBytes). It carries what the path names, so a
-// 404 for a path a key-validating builder produced is *UnknownAnswerError and a
-// 404 for a path a route builder produced is ErrRouteNotServed. RawPath builds
-// one for an endpoint no builder models, classifying nothing, so its 404 fails
-// closed onto *UnknownAnswerError. The zero value carries no path, and a path
-// resolving to the server root names nothing either: a row-returning fetcher
-// refuses both before sending anything.
+// general read cap (WithMaxBodyBytes). What it names classifies a Plex-marked
+// 404 for it: *UnknownAnswerError for a key-validating builder's path,
+// ErrRouteNotServed for a route builder's. RawPath builds one for an endpoint
+// no builder models, classifying nothing, so its marked 404 fails closed onto
+// *UnknownAnswerError. The zero value carries no path, and a path resolving
+// to the server root names nothing either: a row-returning fetcher refuses
+// both before sending anything.
 type Path struct {
 	path string
 	kind callKind
 }
 
-// RawPath returns a Path for an endpoint no builder models. The library cannot
-// know whether a hand-built path names one object, so the descriptor stays
-// unclassified and its 404 is *UnknownAnswerError: the one class that neither
-// reads as absence nor lands on the arm a caller degrades on quietly. On a read
-// that error reports transient, so a retry wrapper re-asks a permanently
-// unserved route until the caller's attempt budget is spent. Read one object by
-// key through [Client.Metadata] or [Client.FetchMetadataByKey]; reach a route a
+// RawPath returns an unclassified Path for an endpoint no builder models,
+// since the library cannot know whether a hand-built path names one object.
+// Its Plex-marked 404 is *UnknownAnswerError, the one class that neither
+// reads as absence nor lands on the arm a caller degrades on. On a read that
+// error reports transient, so a retry wrapper re-asks a permanently unserved
+// route until the caller's attempt budget is spent. Read one object by key
+// through [Client.Metadata] or [Client.FetchMetadataByKey], and a route a
 // caller degrades on, or must not re-ask, through [Client.Get].
 func RawPath(path string) Path { return Path{path: path, kind: callUnclassified} }
 
@@ -45,10 +45,10 @@ func (p Path) String() string { return p.path }
 // ListPath is a server-relative full-listing endpoint path whose response
 // decodes under the large-listing read cap (WithMaxListBodyBytes), and which
 // Client.FetchMetadataList alone accepts. The listing builders produce one
-// from a validated section key, so a 404 for it is an unknown answer, and so
-// is one for a RawListPath, which classifies nothing and fails closed. The
-// zero value carries no path, which every call refuses before sending
-// anything.
+// from a validated section key, so a Plex-marked 404 for it is an unknown
+// answer, and so is one for a RawListPath, which classifies nothing and fails
+// closed. The zero value carries no path, which every call refuses before
+// sending anything.
 type ListPath struct {
 	path string
 	kind callKind
@@ -59,9 +59,9 @@ type ListPath struct {
 // hand-built listing read under the general cap fails on
 // *ResponseTooLargeError once the listing is genuinely large, which no caller
 // can act on from outside. Like RawPath it classifies nothing, so its
-// 404 is *UnknownAnswerError rather than the arm a caller degrades on, and a
-// path that is empty or resolves to the rowless server root is refused before
-// anything is sent.
+// Plex-marked 404 is *UnknownAnswerError rather than the arm a caller
+// degrades on, and a path that is empty or resolves to the rowless server
+// root is refused before anything is sent.
 func RawListPath(path string) ListPath { return ListPath{path: path, kind: callUnclassified} }
 
 // String returns the server-relative path.

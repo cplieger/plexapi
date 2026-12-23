@@ -410,14 +410,18 @@ The error surface after this release:
 
 | Answer from the server | What you get | What it means |
 | --- | --- | --- |
-| 404 with `X-Plex-Protocol`, on a call whose path names an object (a validated rating key, or a stream write's media part) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read and not on a write | this server does not hold the item, section or media part the request named, which is not the same as that object being gone |
+| 404 with a nonempty `X-Plex-Protocol`, on a call whose path names an object (a validated rating key, or a stream write's media part) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read and not on a write | this server does not hold the item, section or media part the request named, which is not the same as that object being gone |
 | 200 whose envelope does not hold the asked rating key | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the same, and asking again changes nothing: Plex answered completely |
 | 200 whose body holds data after its JSON value | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the body is not one Plex answer, so a wrong base URL, a proxy or an origin that is not Plex wrote it, and the same origin writes the same body again |
 | 200 whose non-empty body starts no JSON value | `*UnknownAnswerError` with `Code` 200, `IsUnknownAnswer` true, not transient | the answer carries no payload at all, which is what whitespace alone is, so a wrong base URL, a proxy or an origin that is not Plex wrote it, and the same origin writes it again; a zero-byte body already answered this way |
-| 404 with `X-Plex-Protocol`, on a call the library could not classify (`RawPath`) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read | this server does not hold or does not serve what the request named, and no builder classified the call, so whether that is an object or a route is unknown too |
-| 404 with `X-Plex-Protocol`, on a call the library classified as a route (`Get`, `GetInto`, and a builder whose endpoint names no object) | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
+| 404 with a nonempty `X-Plex-Protocol`, on a call the library could not classify (`RawPath`) | `*UnknownAnswerError`, `IsUnknownAnswer` true, transient on a read | this server does not hold or does not serve what the request named, and no builder classified the call, so whether that is an object or a route is unknown too |
+| 404 with a nonempty `X-Plex-Protocol`, on a call the library classified as a route (`Get`, `GetInto`, and a builder whose endpoint names no object) | `ErrRouteNotServed`, wrapped with the method and path | this server does not serve that route, which is no evidence that anything is gone, because the answer names no server |
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
-| 404 with no `X-Plex-Protocol` | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered, or an intermediary stripped the header off a Plex 404 (below) |
+| 404 with no `X-Plex-Protocol`, or an empty one | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered, or an intermediary stripped or blanked the header on a Plex 404 (below) |
+
+A 404 in the steps below is one with a nonempty `X-Plex-Protocol` header, as in the first rows, and
+a marker a proxy added reads the same way (`testdata/README.md`). Any other 404 is the last row's
+`*StatusError`.
 
 Steps:
 
@@ -440,13 +444,15 @@ Steps:
   from it.
 - Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far
   shorter than before, as a fault to investigate rather than as items that went away.
-- A 404 with no `X-Plex-Protocol` header, or an empty one, is a configuration fault: a `*StatusError` with code 404,
-  which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
-  An intermediary that strips the header moves the class the other way: a genuine Plex route 404
-  then reads as that configuration fault instead of `ErrRouteNotServed`, so a degradation arm stops
-  matching and a Plex Pass-gated endpoint looks like an operator fault. Caddy forwards the header in
-  the recording the library ships; if a degradation arm stops firing behind a proxy, check that the
-  answer still carries it before reading the error as a misconfigured base URL.
+- A 404 with no `X-Plex-Protocol` header, or an empty one, is a configuration fault. It is a
+  `*StatusError` with code 404, which `IsConfigError` reports. Code that treated every 404 alike now
+  has to split this case out.
+- An intermediary that strips or blanks the header moves the class the other way. A genuine Plex
+  route 404 then reads as that configuration fault instead of `ErrRouteNotServed`, so a degradation
+  arm stops matching and a Plex Pass-gated endpoint looks like an operator fault. Caddy forwards the
+  header in the recording the library ships. If a degradation arm stops firing behind a proxy, check
+  that the answer still carries a nonempty value before reading the error as a misconfigured base
+  URL.
 - A route or feature 404 from Plex is `ErrRouteNotServed`, wrapped with the method and path. A Plex
   Pass-gated statistics endpoint on a server without Plex Pass, a server with no updater and a 404
   on the server-identity call (`Identity`, which reads `/`) match it. A

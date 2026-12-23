@@ -443,13 +443,9 @@ func requestRoute(path string) string {
 }
 
 // plexProtocolHeader is the header Plex Media Server sets on every answer it
-// writes, 404s included, direct and behind Caddy, the one proxy a capture
-// covers (testdata/answers/answer-proxy-route-missing.json, whose name HTTP/2
-// lowercased; net/http canonicalises, so either form matches). Its absence on
-// a 404 means something other than Plex answered. An intermediary rewriting it
-// moves the error class and never reports absence: stripping it makes a Plex
-// 404 a config-fault *StatusError, and adding it (answer-proxy-added-marker)
-// gives a non-Plex 404 the class its own call carries.
+// writes, 404s included, direct and behind Caddy
+// (testdata/answers/answer-proxy-route-missing.json; net/http canonicalises
+// the name HTTP/2 lowercased).
 const plexProtocolHeader = "X-Plex-Protocol"
 
 // callKind says what a request addressed, which decides what its 404 may mean
@@ -468,12 +464,13 @@ const (
 	callByObject
 )
 
-// notFoundError classifies a 404 for the call that got it. The marker is read
-// by the presence of a non-empty value and never by the value itself, so a 404
-// carrying a value no recording covers stays classified by the call, while a
-// header present with an empty value counts as absent, that is a config fault.
-// Only a stamped route call reports an unserved route: everything else falls
-// to the unknown answer rather than to the class a degradation arm swallows.
+// notFoundError classifies a 404 for the call that got it. The marker is the
+// header's first value, read for being nonempty and never for what it says. A
+// 404 without it is a config-fault *StatusError, whether another server wrote
+// it or an intermediary stripped or blanked Plex's; one an intermediary marks
+// (answer-proxy-added-marker) takes its call's class. Only a stamped route
+// call reports an unserved route: everything else falls to the unknown answer
+// rather than to the class a degradation arm swallows.
 func notFoundError(kind callKind, method, route string, h http.Header) error {
 	if h.Get(plexProtocolHeader) == "" {
 		return &StatusError{Method: method, Path: route, Code: http.StatusNotFound}
@@ -1079,12 +1076,8 @@ func identitylessAnswer(method, route string) *UnknownAnswerError {
 	}
 }
 
-// FetchMetadataByKey reads one library item by rating key into the
-// caller-owned item type T, the by-key read behind [Client.Metadata], which
-// reads into [Item]. It builds and validates the single-item path itself, so
-// the answer is checked for the asked key before a row reaches T: an answer
-// that does not hold it, a 404 with the X-Plex-Protocol header included, is
-// *UnknownAnswerError, never absence; without that header a [StatusError].
+// FetchMetadataByKey is [Client.Metadata] into the caller-owned item type T,
+// with the same key check and the same classes for a refused answer.
 //
 // A generic METHOD (Go 1.27): wrap it in a non-generic method to mock it.
 func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (*T, error) {

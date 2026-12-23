@@ -9,11 +9,11 @@ import (
 )
 
 // UnknownAnswerError is returned when Plex's answer does not say whether this
-// server holds what the request named. Its 404 answers a call naming an object
-// (an item, a section, a media part) and one no builder classified ([RawPath],
-// [RawListPath]); its 200 answers a body no read can use whatever its shape,
-// which its message names. A 404 names no server, so four different causes
-// answer identically (testdata/README.md).
+// server holds what the request named. Its Plex-marked 404 answers a call
+// naming an object (an item, a section, a media part) and one no builder
+// classified ([RawPath], [RawListPath]); its 200 answers a body the read that
+// got it cannot use, which its message names. A 404 names no server, so
+// four different causes answer identically (testdata/README.md).
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string
@@ -202,14 +202,12 @@ var ErrRouteNotServed = errors.New("route not served by this Plex server")
 // Returned wrapped with method and path, so errors.Is matches it.
 var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than one show")
 
-// StatusError is returned for a non-200 Plex response other than a 404 the
-// Plex server itself wrote, after any transparent retries are exhausted. A 404
-// without the X-Plex-Protocol header is one of these: something that is not
-// the Plex server answered it, or an intermediary stripped the header off a
-// Plex 404, which reads the same way (docs/migrating.md). So is the 401 a
-// missing or wrong token gets (testdata/answers/answer-held-key-no-token.json).
-// The plex.tv client ([TV.SharedServers]) returns a *StatusError for every
-// non-200 answer, 404 included, and checks no marker.
+// StatusError is returned for a non-200 answer other than a Plex-marked 404,
+// after any transparent retries are exhausted: an unmarked 404, whoever wrote
+// it (docs/migrating.md), and the 401 a bad token gets
+// (testdata/answers/answer-held-key-no-token.json) among them. The plex.tv
+// client ([TV.SharedServers]) returns one for every non-200 answer, 404
+// included, and checks no marker.
 type StatusError struct {
 	Method string
 	// Path is the request's route, with no query string, for the reason
