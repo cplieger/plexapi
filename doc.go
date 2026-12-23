@@ -21,13 +21,14 @@
 //
 // # Errors
 //
-// No error reports absence, since no Plex answer marks it: judge a key gone
-// only from a complete [Client.WalkSectionItems] walk of the server
-// [Client.Identity] pinned. An [UnknownAnswerError] answers a call whose
-// answer does not say whether the server holds what it named,
-// [ErrRouteNotServed] a Plex-marked 404 for a route it does not serve, a
-// [StatusError] every other non-200, an [IncompleteReadError] a listing read
-// that stopped short and an [InputError] an argument refused before sending.
+// No Plex answer reports absence: judge a key gone only from a complete
+// [Client.WalkSectionItems] walk of the server [Client.Identity] pinned. A
+// 404 is Plex-marked when its X-Plex-Protocol header holds a value. An
+// [UnknownAnswerError] answers a call whose answer leaves open whether the
+// server holds what it named, [ErrRouteNotServed] a marked 404 for an
+// unserved route, a [StatusError] every other non-200, an
+// [IncompleteReadError] a listing read that stopped short and an [InputError]
+// an argument refused before sending.
 //
 // # Wire model
 //

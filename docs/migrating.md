@@ -419,6 +419,10 @@ The error surface after this release:
 | 401 | `*StatusError` with `Code` 401, `IsConfigError` true | a missing or wrong token |
 | 404 with no `X-Plex-Protocol`, or an empty one | `*StatusError` with `Code` 404, `IsConfigError` true | something that is not your Plex server answered, or an intermediary stripped or blanked the header on a Plex 404 (below) |
 
+A 404 in the steps below is one with a nonempty `X-Plex-Protocol` header, as in the first rows, and
+a marker a proxy added reads the same way (`testdata/README.md`). Any other 404 is the last row's
+`*StatusError`.
+
 Steps:
 
 - `ErrNotFound` is deleted. A 404 on a call addressing a rating key is `*UnknownAnswerError`, which
@@ -440,7 +444,7 @@ Steps:
   from it.
 - Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far
   shorter than before, as a fault to investigate rather than as items that went away.
-- A 404 with no `X-Plex-Protocol` header, or an empty one, is a configuration fault: a
+- A 404 with no `X-Plex-Protocol` header, or an empty one, is a configuration fault. It is a
   `*StatusError` with code 404, which `IsConfigError` reports. Code that treated every 404 alike now
   has to split this case out.
 - An intermediary that strips or blanks the header moves the class the other way. A genuine Plex
