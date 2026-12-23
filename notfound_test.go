@@ -1635,12 +1635,12 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 		reads    []bodyRead
 		maxBytes int64
 		// says is part of the error's message, empty for a body that decodes.
-		says      string
-		transient bool
-		unknown   bool
-		// cut decodes into a target whose x field returns io.ErrUnexpectedEOF.
-		cut bool
-		is  []error
+		says           string
+		transient      bool
+		unknown        bool
+		tooLarge       bool
+		cutFieldTarget bool
+		is             []error
 	}{
 		{name: "io.EOF with the value's last bytes", reads: []bodyRead{{value, io.EOF}}},
 		{
@@ -1673,12 +1673,12 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 			says:  "plex GET /x: decoding response: json: ",
 		},
 		{
-			name:      "a field's own io.ErrUnexpectedEOF, then io.ErrUnexpectedEOF itself",
-			reads:     []bodyRead{{cut, nil}, {"", io.ErrUnexpectedEOF}},
-			cut:       true,
-			says:      "plex GET /x: decoding response: unexpected EOF",
-			transient: true,
-			is:        []error{io.ErrUnexpectedEOF},
+			name:           "a field's own io.ErrUnexpectedEOF, then io.ErrUnexpectedEOF itself",
+			reads:          []bodyRead{{cut, nil}, {"", io.ErrUnexpectedEOF}},
+			cutFieldTarget: true,
+			says:           "plex GET /x: decoding response: unexpected EOF",
+			transient:      true,
+			is:             []error{io.ErrUnexpectedEOF},
 		},
 		{
 			name:      "a value a field refuses, then io.ErrUnexpectedEOF itself",
@@ -1707,7 +1707,8 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 			says:    "data after the JSON value",
 			unknown: true,
 		},
-		{name: "a failed read carrying the byte past the cap", reads: []bodyRead{{value, errRead}}, maxBytes: 16, says: "exceeds"},
+		{name: "a failed read carrying the byte past the cap", reads: []bodyRead{{value, errRead}}, maxBytes: int64(len(value)) - 1, says: "exceeds", tooLarge: true},
+		{name: "a failed read carrying the last byte at the cap", reads: []bodyRead{{value, errRead}}, maxBytes: int64(len(value)), says: failed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1732,7 +1733,7 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 				} `json:"MediaContainer"`
 			}
 			var target any = &got
-			if tt.cut {
+			if tt.cutFieldTarget {
 				target = &struct {
 					MediaContainer struct {
 						X cutField `json:"x"`
@@ -1758,8 +1759,8 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 			if got := IsUnknownAnswer(err); got != tt.unknown {
 				t.Errorf("IsUnknownAnswer(%v) = %v, want %v", err, got, tt.unknown)
 			}
-			if _, tooLarge := errors.AsType[*ResponseTooLargeError](err); tooLarge != (tt.maxBytes > 0) {
-				t.Errorf("err = %v, *ResponseTooLargeError in the chain %v, want %v", err, tooLarge, tt.maxBytes > 0)
+			if _, tooLarge := errors.AsType[*ResponseTooLargeError](err); tooLarge != tt.tooLarge {
+				t.Errorf("err = %v, *ResponseTooLargeError in the chain %v, want %v", err, tooLarge, tt.tooLarge)
 			}
 			for _, target := range tt.is {
 				if !errors.Is(err, target) {

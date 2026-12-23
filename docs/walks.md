@@ -61,9 +61,8 @@ A walk that weighs no count reports `Total` 0 however many rows its answers adve
 ```go
 for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, page) {
     if err != nil {
-        if inc, ok := errors.AsType[*plexapi.IncompleteReadError](err); ok {
-            // inc.Stop, inc.Read and inc.Total say what was read and why it stopped.
-            return fmt.Errorf("section %s: %w", key, err)
+        if inc, ok := errors.AsType[*plexapi.IncompleteReadError](err); ok && inc.Stop == plexapi.StopRowLimit {
+            return fmt.Errorf("section %s passed the row cap of %d: %w", key, inc.Limit, err)
         }
         return err
     }
@@ -88,7 +87,7 @@ A listing **no** answer of which carries a `totalSize` is a different case: five
 - A row handed over twice on a route whose rows name themselves, `StopUnidentified`, which is a listing that changed under the read.
 - A listing that never ends, `StopRowLimit` at the row cap.
 
-An answer holding **more** rows than the window asked for ends the walk with a plain error instead: the server answered something other than the page asked for.
+On such a listing, an answer holding **more** rows than the window asked for ends the walk with a plain error instead: the server answered something other than the page asked for.
 
 A page carrying no `MediaContainer` envelope at all, which an empty body, `null` and `{}` are, ends the walk with `*UnknownAnswerError` and code 200 instead. It holds no row list, so it is not a page listing no rows. A wrong base URL or a non-Plex JSON origin answers that way.
 
@@ -146,7 +145,7 @@ The cap bounds what a read may go on accumulating, so an answer that delivered e
 
 The cap is where a read stops rather than a bound on the rows already in hand. An offset read still under the cap asks for the next window, so it hands over the cap plus that answer's rows and yields the answer that reached the cap. Where an advertised count alone passed the cap, such a read ends with `Read` below the cap, having yielded the rows that answer did carry.
 
-Every one of those ends is `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force, `UpdatedSince`'s included, which is the one end of that walk that reports a stop. So no server's `totalSize` decides how many answers one read asks for: a `totalSize` of five million rows stops the read instead of being read out. What one answer may hold is the read cap its own path carries, `WithMaxListBodyBytes` for the section listing reads and `WithMaxBodyBytes` for `WalkHistory`. The cap is also the backstop under which a listing that never ends cannot be paged for ever.
+Every one of those ends is `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force, `UpdatedSince`'s included. So no server's `totalSize` decides how many answers one read asks for: a `totalSize` of five million rows stops the read instead of being read out. What one answer may hold is the read cap its own path carries, `WithMaxListBodyBytes` for the section listing reads and `WithMaxBodyBytes` for `WalkHistory`. The cap is also the backstop under which a listing that never ends cannot be paged for ever.
 
 Raise it with `WithMaxListRows` for a library genuinely larger than the default, or walk the listing with `WalkSectionItems`, which holds one page at a time whatever the cap. The walk still stops at the cap, so a library above it needs the option either way.
 

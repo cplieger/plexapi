@@ -108,8 +108,8 @@ func TestPacedNoTransportIsAnError(t *testing.T) {
 	http.DefaultTransport = nil
 	err := c.Get(t.Context(), "/identity", nil)
 	http.DefaultTransport = saved
-	if err == nil {
-		t.Fatal("Get with no Transport and a nil http.DefaultTransport = nil, want an error")
+	if !errors.Is(err, errNoTransport) {
+		t.Fatalf("Get with no Transport and a nil http.DefaultTransport = %v, want errNoTransport", err)
 	}
 	if got := s.arrivals(); got != "[]" {
 		t.Errorf("arrivals = %s, want none", got)

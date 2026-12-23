@@ -22,12 +22,12 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 
 // WalkHistory pages through watch history viewed at or after sinceUnix,
 // oldest first (see HistoryPagePath), from page.Start, page.Size rows per
-// request, under the general read cap. It fails as WalkSectionItems does.
-// Two limits are this route's (docs/walks.md): nothing measures what its
-// totalSize counts under the filter, so it weighs no count and ends with no
-// error only where its first answer listed no row under a totalSize of its
-// own, 0 or more; and it takes no second sort key, so a tied viewedAt second
-// can hand a row over twice unnoticed.
+// request, under the general read cap. It fails as WalkSectionItems does. Two
+// limits are this route's (docs/walks.md): it weighs no count, so it ends
+// with no error only where its first answer listed no row under a totalSize
+// of 0 or more, from offset 0 or an offset that answer named; and it takes no
+// second sort key, so a tied viewedAt second can hand a row over twice
+// unnoticed.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page) iter.Seq2[HistoryEntry, error] {
 	return walkPages(ctx, listWalk[HistoryEntry]{
 		route:  requestRoute(historyPagePath(sinceUnix, page).path),
