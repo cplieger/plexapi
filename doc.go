@@ -13,8 +13,9 @@
 //     into the X-Plex-Token header, never a query string. A caller's proxy
 //     function ([WithProxy], [WithTVProxy]) sees a copy of the request
 //     without it, and a [WithObserver] observer's records hold no request.
-//   - Redirects are never followed, because Go forwards custom headers on a
-//     cross-origin redirect.
+//   - The built-in transports never follow a redirect, because Go forwards
+//     custom headers on a cross-origin redirect. A client passed with
+//     [WithHTTPClient] or [WithTVHTTPClient] keeps its own redirect policy.
 //   - Every request path must be server-relative. An absolute or
 //     scheme-relative reference is rejected.
 //   - A self-signed Plex works by pinning its CA with [WithCACertPEM], and TLS
@@ -22,7 +23,7 @@
 //
 // # Resilience model
 //
-// GET requests on the server client retry the answers httpclient's status rule
+// GET requests on the built-in server client retry the answers httpclient's status rule
 // accepts (408, 429 and a 5xx other than 501, 505, 506, 508, 510 and 511) and
 // transient transport errors with jittered exponential backoff, honoring
 // Retry-After. A PUT is never retried, so a change is applied at most once per

@@ -47,7 +47,7 @@ history, err := client.History(ctx, time.Now().Add(-24*time.Hour).Unix())
 
 // Episodes Plex changed since a time, an upgraded file included, oldest
 // change first, 500 per request.
-for ep, err := range client.UpdatedSince(ctx, "2", plexapi.MetadataTypeEpisode, since, 500, nil) {
+for ep, err := range client.UpdatedSince(ctx, "2", plexapi.MetadataTypeEpisode, since, 500) {
 	if err != nil { ... }
 	since = max(since, ep.UpdatedAt)
 }
@@ -120,7 +120,7 @@ The token grants full access to the server, so the client defends it on every re
 - The token goes in the `X-Plex-Token` header only, never in a query string, so a logged URL cannot leak it.
 - The token is a `masked.Secret` everywhere the library holds one: the clients, `Token()` and each `SharedServer.AccessToken`. No `fmt`, `log/slog` or `encoding/json` output of any of them, or of a struct of yours that holds them, shows the token: a `masked.Secret` itself prints `[redacted]`, or nothing when it is empty, and a printed client shows an address where its token sits, or `{}` in JSON. The library reveals the text only into the `X-Plex-Token` header.
 - The `WithProxy` and `WithTVProxy` functions get a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them and the query string. The path is kept as written. The request sent keeps every credential. A `WithObserver` observer gets records that hold no request or URL.
-- Redirects are refused. Go forwards custom headers on a cross-origin redirect, so a hostile 302 would hand the token to another host. The Plex API issues no redirects.
+- The built-in transport refuses redirects. Go forwards custom headers on a cross-origin redirect, so a hostile 302 would hand the token to another host. The Plex API issues no redirects.
 - A request path must be relative to the server. An absolute or scheme-relative path, which would point the request at another host, is rejected before any request is built.
 - Rating keys are checked to be a decimal from 1 to the int64 maximum, with no sign and no leading zero, before they go into a URL.
 - Pinning a CA keeps TLS verification on and trusts only that CA. The built-in transport has no option that turns verification off.
@@ -128,13 +128,13 @@ The token grants full access to the server, so the client defends it on every re
 - Transport errors are reduced to their cause, so error text never holds a full request URL, and the standard library's text under them is reduced too. A malformed status code, version, header line, `Content-Length` or trailer key reads as its class rather than the bytes that were refused. A certificate that fails verification names the rule it broke, so a token a proxy echoes into one stays out of the error. A server `Client` request whose name does not resolve reads `a name did not resolve`, or `the proxy name did not resolve` for the proxy's own name, so log the server host you configured beside it (`Client.BaseURL().Hostname()`). [Upgrading](docs/migrating.md) spells this out.
 - An error names the rule your address or path broke and renders no part of it, and the path an error does name is the route alone, with the query string stripped. The query is all that is stripped: a path you build is rendered as you wrote it, so a credential pasted into one of its route segments still reaches the error, while the one route the library builds from an argument, `TV.SharedServers`, names a placeholder for that segment. Plex accepts the token as a query parameter too, so a base URL or a path you build can carry it, and error text reaches your logs.
 
-Redirect refusal and TLS verification belong to the built-in transport. A client you pass with `WithHTTPClient` replaces it, so that client must refuse redirects and verify TLS itself.
+Redirect refusal and TLS verification belong to the built-in transport. A client you pass with `WithHTTPClient` keeps its own transport and redirect policy, which plexapi wraps only to pace requests, so that client must refuse redirects and verify TLS itself.
 
 ## How it handles failures
 
-- GET requests are retried on 408, 429 and 5xx answers other than 501, 505, 506, 508, 510 and 511, and on transient network errors, with jittered exponential backoff that honors `Retry-After`. `StatusError.IsTransient` reports the statuses httpclient's `Do` retries by default, which are these less 429: httpclient retries a 429 only through its rate-limit option. `WithMaxAttempts(1)` turns retries off.
+- On the built-in transport, GET requests are retried on 408, 429 and 5xx answers other than 501, 505, 506, 508, 510 and 511, and on transient network errors, with jittered exponential backoff that honors `Retry-After`. `StatusError.IsTransient` reports the statuses httpclient's `Do` retries by default, which are these less 429: httpclient retries a 429 only through its rate-limit option. `WithMaxAttempts(1)` turns retries off.
 - A track change or a metadata refresh is a PUT and is sent at most once, never retried.
-- Each attempt times out after 15 seconds without response headers, which makes a stalled attempt a retryable error. `WithTimeout` sets a per-request limit, 2 minutes by default, that applies only when your context has no deadline. Your deadline always wins.
+- On the built-in transport, each attempt times out after 15 seconds without response headers, counted from when the request has been written, which makes a stalled attempt a retryable error. `WithTimeout` sets a per-request limit, 2 minutes by default, used only when your context has no deadline; otherwise your deadline is the limit. Both count the time a `Paced` wait takes.
 - Response bodies are capped before decoding, at 10 MB by default and 40 MB for full section listings. Both are configurable, and a body over the cap returns `*ResponseTooLargeError` instead of a cut-off decode.
 - On a read that names a rating key, plexapi reports the item absent only when Plex said so, and Plex never says so. A missing item, an unserved route and a refresh of a missing key come back as the same 404, with the same body, byte for byte. That answer names no server, so another Plex server behind a wrong base URL writes it too.
 - A 404 on a call addressing a rating key is `*UnknownAnswerError`, which means the answer said only that this server does not hold the key. Decide a key is gone from a complete listing walk against the server you pinned with `Identity`'s `machineIdentifier`, never from one answer.

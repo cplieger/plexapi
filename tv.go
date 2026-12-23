@@ -57,9 +57,10 @@ var sharedServersLimits = xmlx.Limits{
 }
 
 // TV is a client for the plex.tv account API (as opposed to a local Plex
-// Media Server). It always verifies TLS against the OS trust store and
-// never follows redirects, so the admin token cannot be forwarded off
-// plex.tv by a compromised redirect or CDN front.
+// Media Server). Its built-in client verifies TLS against the OS trust store
+// and never follows redirects, so the admin token cannot be forwarded off
+// plex.tv by a compromised redirect or CDN front; [WithTVHTTPClient]
+// replaces that client.
 type TV struct {
 	token      masked.Secret
 	httpClient *http.Client

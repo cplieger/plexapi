@@ -1625,6 +1625,7 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 	const (
 		value   = `{"MediaContainer":{"size":1}}`
 		refused = `{"MediaContainer":{"size":"one"}}`
+		cut     = `{"MediaContainer":{"size":1,"x":1}}`
 		planted = "reader-planted-text"
 		failed  = "plex GET /x: reading body: "
 	)
@@ -1637,7 +1638,9 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 		says      string
 		transient bool
 		unknown   bool
-		is        []error
+		// cut decodes into a target whose x field returns io.ErrUnexpectedEOF.
+		cut bool
+		is  []error
 	}{
 		{name: "io.EOF with the value's last bytes", reads: []bodyRead{{value, io.EOF}}},
 		{
@@ -1655,6 +1658,35 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 		{name: "a failed read with the value's last bytes, then io.EOF", reads: []bodyRead{{value, errRead}, {"", io.EOF}}, says: failed},
 		{name: "a failed read with the value's last bytes, then more bytes", reads: []bodyRead{{value, errRead}, {" {}", nil}}, says: failed},
 		{name: "a failed read with the last bytes of a value a field refuses", reads: []bodyRead{{refused, errRead}, {"", io.EOF}}, says: failed},
+		{name: "a value a field refuses, then a failed read", reads: []bodyRead{{refused, nil}, {"", errRead}}, says: failed},
+		{
+			name:    "a value a field refuses with data after it, then a failed read",
+			reads:   []bodyRead{{refused + " {}", nil}, {"", errRead}},
+			says:    "data after the JSON value",
+			unknown: true,
+		},
+		{name: "io.EOF after the value, then a failed read", reads: []bodyRead{{value, nil}, {"", io.EOF}, {"", errRead}}},
+		{name: "a malformed value, then a failed read", reads: []bodyRead{{`{"MediaContainer":{"size":1,}}`, nil}, {"", errRead}}, says: failed},
+		{
+			name:  "a value a field refuses, io.EOF, then a failed read",
+			reads: []bodyRead{{refused, nil}, {"", io.EOF}, {"", errRead}},
+			says:  "plex GET /x: decoding response: json: ",
+		},
+		{
+			name:      "a field's own io.ErrUnexpectedEOF, then io.ErrUnexpectedEOF itself",
+			reads:     []bodyRead{{cut, nil}, {"", io.ErrUnexpectedEOF}},
+			cut:       true,
+			says:      "plex GET /x: decoding response: unexpected EOF",
+			transient: true,
+			is:        []error{io.ErrUnexpectedEOF},
+		},
+		{
+			name:      "a value a field refuses, then io.ErrUnexpectedEOF itself",
+			reads:     []bodyRead{{refused, nil}, {"", io.ErrUnexpectedEOF}},
+			says:      "plex GET /x: decoding response: unexpected EOF",
+			transient: true,
+			is:        []error{io.ErrUnexpectedEOF},
+		},
 		{
 			name:      "a wrapper of io.ErrUnexpectedEOF with text of its own",
 			reads:     []bodyRead{{value, nil}, {"", fmt.Errorf("cut at %s: %w", planted, io.ErrUnexpectedEOF)}},
@@ -1699,7 +1731,15 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 					Size int `json:"size"`
 				} `json:"MediaContainer"`
 			}
-			err = c.Get(t.Context(), "/x", &got)
+			var target any = &got
+			if tt.cut {
+				target = &struct {
+					MediaContainer struct {
+						X cutField `json:"x"`
+					} `json:"MediaContainer"`
+				}{}
+			}
+			err = c.Get(t.Context(), "/x", target)
 			if tt.says == "" {
 				if err != nil || got.MediaContainer.Size != 1 {
 					t.Fatalf("Get = %v with size %d, want the value decoded", err, got.MediaContainer.Size)

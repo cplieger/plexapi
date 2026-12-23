@@ -156,10 +156,11 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 
 // UpdatedSince walks a section's items of metadataType updated at or after
 // sinceUnix (UpdatedSincePath), oldest update first, up to size new items per
-// request, under the row cap [WithMaxListRows] sets. Each request reads from the first item updated at
-// or after the newest updatedAt yielded, so an item that changes mid-walk
-// never hides an unread one; an updated one comes again. docs/walks.md lists
-// every error that ends it, its two *IncompleteReadError stops among them.
+// request, under the row cap [WithMaxListRows] sets. Each request reads from
+// the first item updated at or after the newest updatedAt yielded, so an item
+// that changes mid-walk never hides an unread one; an updated one comes
+// again. docs/walks.md lists every error that ends it, its two
+// *IncompleteReadError stops among them.
 func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int) iter.Seq2[Item, error] {
 	path, err := UpdatedSincePath(section, metadataType, sinceUnix)
 	if err != nil {
