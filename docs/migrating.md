@@ -7,7 +7,7 @@ between the version you pin and the one you are moving to, run
 
 ## A failed body read is reported before a field's refusal
 
-- A response body read that fails now takes precedence over a JSON decode error, wherever in the body the read fails. Before, a read that failed after a whole value one of your field types refused reported the refusal. Two answers still come first: a body over the read cap, and data after the value.
+- A response body read that fails now takes precedence over a JSON decode error, wherever in the body the read fails. Before, a read that failed after the bytes the decoder refused, such as a value one of your field types refused, reported the decode error. Two answers still come first: a body over the read cap, and data after the value.
 - The error is the read error, so `errors.As` no longer finds the field's error there. `httpclient.IsTransient` reads a bare `io.ErrUnexpectedEOF` as transient.
 - A read after the body's `io.EOF` no longer counts: a body reader that returns an error after `io.EOF` keeps the verdict its bytes gave.
 - Under `WithHTTPClient` with a client whose `Transport` is nil, plexapi reads `http.DefaultTransport` at each call, as net/http does. Where that is nil too, the call returns an error instead of panicking.

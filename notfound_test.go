@@ -1666,6 +1666,7 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 			unknown: true,
 		},
 		{name: "io.EOF after the value, then a failed read", reads: []bodyRead{{value, nil}, {"", io.EOF}, {"", errRead}}},
+		{name: "a malformed value, then a failed read", reads: []bodyRead{{`{"MediaContainer":{"size":1,}}`, nil}, {"", errRead}}, says: failed},
 		{
 			name:  "a value a field refuses, io.EOF, then a failed read",
 			reads: []bodyRead{{refused, nil}, {"", io.EOF}, {"", errRead}},
