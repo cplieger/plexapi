@@ -288,8 +288,9 @@ func (c *Client) RedirectPolicy() func(req *http.Request, via []*http.Request) e
 // round-tripper or the [Paced] wait, for a caller-owned protocol upgrade (a
 // WebSocket dialer). Its fields, root pool and protocol list are copies, so
 // changing them never affects the client. Its function fields stay the
-// client's: the proxy, the dialer and the CONNECT hooks, which read the
-// client's ProxyConnectHeader. Nil under WithHTTPClient.
+// client's: the proxy, the dialer and the CONNECT hooks, whose
+// GetProxyConnectHeader reads the client's ProxyConnectHeader. Nil under
+// WithHTTPClient.
 func (c *Client) BaseTransport() *http.Transport {
 	if c.baseTransport == nil {
 		return nil
@@ -560,7 +561,8 @@ func errEmptyPath(method string) error {
 // it joins and whichever cause CauseOf ranks first (a TLS failure ranks above
 // DNS).
 func transportError(err error) error {
-	if ue, ok := err.(*url.Error); ok && ue.Err == errNoTransport { //nolint:errorlint // Do returns its *url.Error itself, and a chain walk runs foreign Is methods
+	//nolint:errorlint // Do's own *url.Error; a chain walk runs foreign Is methods
+	if ue, ok := err.(*url.Error); ok && ue.Err == errNoTransport {
 		return errNoTransport
 	}
 	reduced := httpclient.LogSafeError(err)

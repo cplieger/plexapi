@@ -1,6 +1,7 @@
 package plexapi
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -421,6 +422,10 @@ func TestBaseTransport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if c.baseTransport.TLSClientConfig == nil {
+			c.baseTransport.TLSClientConfig = &tls.Config{}
+		}
+		c.baseTransport.TLSClientConfig.NextProtos = []string{"h2", "http/1.1"}
 		bt := c.BaseTransport()
 		if bt == nil {
 			t.Fatal("BaseTransport = nil for a default-constructed client")

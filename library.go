@@ -183,10 +183,10 @@ func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataTy
 // Metadata fetches one library item by rating key. The endpoint is
 // polymorphic: the same call returns a movie, show, season, or episode Item
 // depending on what the key addresses. An answer that does not hold the asked
-// key, a 404 with the X-Plex-Protocol header included, is
-// *UnknownAnswerError; a 404 without that header is the [StatusError]
-// IsConfigError reports. [Client.FetchMetadataByKey] reads the same answer
-// into a caller-owned item type.
+// key, a 404 with a nonempty X-Plex-Protocol header included, is
+// *UnknownAnswerError; a 404 without one is the [StatusError] IsConfigError
+// reports. [Client.FetchMetadataByKey] reads the same answer into a
+// caller-owned item type.
 func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 	return fetchByKey[Item](ctx, c, key)
 }
