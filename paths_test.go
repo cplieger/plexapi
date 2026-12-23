@@ -1,6 +1,8 @@
 package plexapi
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"math"
@@ -420,6 +422,10 @@ func TestBaseTransport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if c.baseTransport.TLSClientConfig == nil {
+			c.baseTransport.TLSClientConfig = &tls.Config{}
+		}
+		c.baseTransport.TLSClientConfig.NextProtos = []string{"h2", "http/1.1"}
 		bt := c.BaseTransport()
 		if bt == nil {
 			t.Fatal("BaseTransport = nil for a default-constructed client")
@@ -431,8 +437,15 @@ func TestBaseTransport(t *testing.T) {
 		if again := c.BaseTransport(); again.ResponseHeaderTimeout != perAttemptHeaderTimeout {
 			t.Error("mutating a returned clone leaked into the client's base transport")
 		}
+		if bt.TLSClientConfig == nil || len(bt.TLSClientConfig.NextProtos) == 0 {
+			t.Fatal("BaseTransport carries no protocol list")
+		}
+		bt.TLSClientConfig.NextProtos[0] = "changed"
+		if again := c.BaseTransport(); again.TLSClientConfig.NextProtos[0] == "changed" {
+			t.Error("editing a returned clone's protocol list reached the client's")
+		}
 	})
-	t.Run("carries the pinned CA", func(t *testing.T) {
+	t.Run("carries the pinned CA in a pool of its own", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`ok`))
 		}))
@@ -456,6 +469,12 @@ func TestBaseTransport(t *testing.T) {
 		if resp, err := plain.Get(srv.URL); err == nil {
 			resp.Body.Close()
 			t.Error("unpinned client trusted the self-signed server; pin assertion is vacuous")
+		}
+		c.BaseTransport().TLSClientConfig.RootCAs.AddCert(&x509.Certificate{Raw: []byte("other"), RawSubject: []byte("other")})
+		want := x509.NewCertPool()
+		want.AppendCertsFromPEM(pemBytes)
+		if !c.BaseTransport().TLSClientConfig.RootCAs.Equal(want) {
+			t.Error("a CA added to a returned clone's pool reached the client's trust")
 		}
 	})
 	t.Run("ForToken derivation shares the base transport", func(t *testing.T) {

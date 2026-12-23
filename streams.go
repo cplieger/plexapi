@@ -25,10 +25,11 @@ type StreamSelection struct {
 //
 // Plex stores stream selection per user: a write is recorded against the
 // REQUESTING TOKEN's user, a read returns the reading token's own, and
-// selecting for another takes that user's token (ForToken). The PUT is sent
-// at most once. Its 404 reads by the X-Plex-Protocol header: with it
-// *UnknownAnswerError, never [ErrRouteNotServed] since its path names a part,
-// and not transient, so re-ask the part; without it a [StatusError].
+// selecting for another takes that user's token (ForToken). The built-in
+// retry loop never resends the PUT. Its 404 reads by the X-Plex-Protocol
+// header: with a nonempty one *UnknownAnswerError, never [ErrRouteNotServed]
+// since its path names a part, and not transient, so re-ask the part;
+// without one a [StatusError].
 func (c *Client) SetAudioStream(ctx context.Context, sel StreamSelection) error {
 	return c.put(ctx, fmt.Sprintf("/library/parts/%d?audioStreamID=%d&allParts=1", sel.PartID, sel.StreamID), callByObject)
 }

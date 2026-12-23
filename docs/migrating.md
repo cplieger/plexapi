@@ -7,16 +7,19 @@ between the version you pin and the one you are moving to, run
 
 ## A failed body read is reported before a field's refusal
 
-- A response body read that fails now takes precedence over a JSON decode error, wherever in the body the read fails. Before, a read that failed after the bytes the decoder refused, such as a value one of your field types refused, reported the decode error. Two answers still come first: a body over the read cap, and data after the value.
-- The error is the read error, so `errors.As` no longer finds the field's error there. `httpclient.IsTransient` reads a bare `io.ErrUnexpectedEOF` as transient.
+- plexapi now judges a server's JSON answer it decodes in a fixed order. A body over the read cap comes first, then data after the first complete value, then a read error the client met anywhere in the body, then the decode.
+- Data after the value means a byte other than JSON white space after the first complete value.
+- Before, the client reported the decode error when a read error came after the bytes the decoder refused, such as a value one of your field types refused.
+- Before, data after a value one of your field types refused also reported the refusal. It now reads as data after the value.
+- A failed read is reported as `reading body`, reduced by `httpclient.LogSafeError`, so `errors.As` no longer finds the field's error there. A bare `io.ErrUnexpectedEOF` from the body stays under `decoding response`, and `httpclient.IsTransient` reads it as transient.
 - A read after the body's `io.EOF` no longer counts: a body reader that returns an error after `io.EOF` keeps the verdict its bytes gave.
-- Under `WithHTTPClient` with a client whose `Transport` is nil, plexapi reads `http.DefaultTransport` at each call, as net/http does. Where that is nil too, the call returns an error instead of panicking.
+- Under `WithHTTPClient` with a client whose `Transport` is nil, plexapi reads `http.DefaultTransport` at each call, as net/http does. Where that is nil too, the call returns an error saying neither is set instead of panicking.
 
 ## A context paces each request attempt, and the walks take no wait
 
 - `WalkSectionItems`, `UpdatedSince` and `WalkHistory` no longer take a `wait` argument. To pace a walk, read it under `plexapi.Paced(ctx, wait)` and drop the argument. Where you passed `nil`, drop it.
 - The wait has the type `func(context.Context)` and returns nothing. Where your wait returned an error to stop a walk, cancel the walk's context and return instead. A wait must also return once its context ends. The request then ends with the context's error.
-- The wait now runs before each request attempt, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times, and [Pacing requests](how-it-works.md#pacing-requests) says what one attempt is under `WithHTTPClient`. Every request the client sends under a `Paced` context waits, not only a walk's.
+- The wait now runs before each request attempt whose context carries it, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times. Any server call under a `Paced` context waits this way, not only a walk, and [Pacing requests](how-it-works.md#pacing-requests) says which attempts carry the wait.
 - Under `WithHTTPClient`, `New` copies your client's fields, keeps sharing its jar and transport, and wraps that transport for pacing. It never changes your client, and a change you make to your client's fields after `New` no longer reaches the plexapi client.
 - A `WithObserver` attempt's duration includes its wait, and an attempt that ended in its wait is reported with the context's error. `WithTimeout`'s limit counts the waits.
 
@@ -437,7 +440,7 @@ Steps:
   from it.
 - Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far
   shorter than before, as a fault to investigate rather than as items that went away.
-- A 404 with no `X-Plex-Protocol` header is a configuration fault: a `*StatusError` with code 404,
+- A 404 with no `X-Plex-Protocol` header, or an empty one, is a configuration fault: a `*StatusError` with code 404,
   which `IsConfigError` reports. Code that treated every 404 alike now has to split this case out.
   An intermediary that strips the header moves the class the other way: a genuine Plex route 404
   then reads as that configuration fault instead of `ErrRouteNotServed`, so a degradation arm stops

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -112,14 +113,14 @@ func WithCACertPEM(pem []byte) Option {
 	return func(o *options) { o.caPEM, o.caSet = pem, true }
 }
 
-// WithMaxAttempts sets the TOTAL number of attempts per GET including the
-// first (default 3, minimum 1 — 1 disables retries). Writes are never
-// retried regardless.
+// WithMaxAttempts sets the built-in retry loop's TOTAL number of attempts per
+// GET including the first (default 3, minimum 1; 1 disables retries). The
+// loop never retries a write.
 func WithMaxAttempts(n int) Option {
 	return func(o *options) { o.attempts = n }
 }
 
-// WithBaseDelay sets the initial retry backoff (default 200ms).
+// WithBaseDelay sets the built-in retry loop's initial backoff (default 200ms).
 func WithBaseDelay(d time.Duration) Option {
 	return func(o *options) { o.baseDelay = d }
 }
@@ -282,18 +283,26 @@ func (c *Client) RedirectPolicy() func(req *http.Request, via []*http.Request) e
 	return c.httpClient.CheckRedirect
 }
 
-// BaseTransport returns an independent clone of the hardened base transport
-// the client was constructed with: the same CA trust, proxy and per-attempt
-// response-header timeout, without the retry round-tripper or the [Paced]
-// wait. It is the seam for a caller-owned protocol upgrade (a WebSocket
-// dialer) that must share the client's trust settings while owning its own
-// dial policy. Mutating the clone never affects the client. Returns nil when
-// the client was built with WithHTTPClient.
+// BaseTransport returns a clone of the hardened base transport: the client's
+// CA trust, proxy and per-attempt header timeout, without the retry
+// round-tripper or the [Paced] wait, for a caller-owned protocol upgrade (a
+// WebSocket dialer). Its fields, root pool and protocol list are copies, so
+// changing them never affects the client. Its function fields stay the
+// client's: the proxy, the dialer and the CONNECT hooks, whose
+// GetProxyConnectHeader reads the client's ProxyConnectHeader. Nil under
+// WithHTTPClient.
 func (c *Client) BaseTransport() *http.Transport {
 	if c.baseTransport == nil {
 		return nil
 	}
-	return c.baseTransport.Clone()
+	t := c.baseTransport.Clone()
+	if cfg := t.TLSClientConfig; cfg != nil {
+		if cfg.RootCAs != nil {
+			cfg.RootCAs = cfg.RootCAs.Clone()
+		}
+		cfg.NextProtos = slices.Clone(cfg.NextProtos)
+	}
+	return t
 }
 
 // newHTTPClient puts the pacer under the retry round-tripper, so each retry
@@ -546,10 +555,16 @@ func errEmptyPath(method string) error {
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
-// transportError reads the proxy's reason before CauseOf, so an error holding
-// the proxy's failed lookup reads as the proxy's, whatever else it joins and
-// whichever cause CauseOf ranks first (a TLS failure ranks above DNS).
+// transportError keeps errNoTransport whole, since its text is this package's
+// own and names no request. It reads the proxy's reason before CauseOf, so an
+// error holding the proxy's failed lookup reads as the proxy's, whatever else
+// it joins and whichever cause CauseOf ranks first (a TLS failure ranks above
+// DNS).
 func transportError(err error) error {
+	//nolint:errorlint // Do's own *url.Error; a chain walk runs foreign Is methods
+	if ue, ok := err.(*url.Error); ok && ue.Err == errNoTransport {
+		return errNoTransport
+	}
 	reduced := httpclient.LogSafeError(err)
 	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
 		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
@@ -920,12 +935,9 @@ func isJSONSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-// countingReader counts the bytes read through it, so decodeBody can detect
-// an over-cap body after a streaming decode, and keeps the first read error
-// other than io.EOF, which tells a transfer that failed from a body that
-// ended. It reads nothing after that error or after io.EOF, so a later io.EOF
-// cannot make a failed transfer read as complete, nor a later error fail a
-// body that ended.
+// countingReader latches the first terminal result, io.EOF or a read error,
+// so the drain after the decode can neither make a failed transfer read as
+// complete nor fail a body that ended.
 type countingReader struct {
 	r   io.Reader
 	err error
@@ -952,13 +964,11 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 }
 
 // Get decodes a server-relative path's JSON answer into your result, for an
-// endpoint with no typed method, under the same path guard and body cap, and
-// on the built-in transport the same redirect refusal and retries. It judges
-// no answer's shape; [Client.GetInto] is that read with the check built in.
-// It sends a route call, so its 404 reads by the X-Plex-Protocol header: with
-// it [ErrRouteNotServed], which a degradation arm swallows; without it the
-// [StatusError] IsConfigError reports, a stripped Plex 404 included. Read by
-// key via [Client.Metadata].
+// endpoint with no typed method, under the same path guard and body cap and,
+// on the built-in transport, the same redirect refusal and retries. It judges
+// no answer's shape; [Client.GetInto] is that read with the envelope check.
+// Its 404 is [ErrRouteNotServed] when the answer carries a nonempty
+// X-Plex-Protocol header and a [StatusError] when it does not.
 func (c *Client) Get(ctx context.Context, path string, result any) error {
 	return c.do(ctx, http.MethodGet, path, callRoute, c.maxBody, result)
 }

@@ -61,9 +61,8 @@ A walk that weighs no count reports `Total` 0 however many rows its answers adve
 ```go
 for item, err := range c.WalkSectionItems(ctx, key, plexapi.MetadataTypeMovie, page) {
     if err != nil {
-        if inc, ok := errors.AsType[*plexapi.IncompleteReadError](err); ok {
-            // inc.Stop, inc.Read and inc.Total say what was read and why it stopped.
-            return fmt.Errorf("section %s: %w", key, err)
+        if inc, ok := errors.AsType[*plexapi.IncompleteReadError](err); ok && inc.Stop == plexapi.StopRowLimit {
+            return fmt.Errorf("section %s passed the row cap of %d: %w", key, inc.Limit, err)
         }
         return err
     }
@@ -88,7 +87,7 @@ A listing **no** answer of which carries a `totalSize` is a different case: five
 - A row handed over twice on a route whose rows name themselves, `StopUnidentified`, which is a listing that changed under the read.
 - A listing that never ends, `StopRowLimit` at the row cap.
 
-An answer holding **more** rows than the window asked for ends the walk with a plain error instead: the server answered something other than the page asked for.
+On such a listing, an answer holding **more** rows than the window asked for ends the walk with a plain error instead: the server answered something other than the page asked for.
 
 A page carrying no `MediaContainer` envelope at all, which an empty body, `null` and `{}` are, ends the walk with `*UnknownAnswerError` and code 200 instead. It holds no row list, so it is not a page listing no rows. A wrong base URL or a non-Plex JSON origin answers that way.
 
@@ -114,7 +113,7 @@ No read here turns such a server's sections into a complete listing. `WalkSectio
 
 ## Pacing a walk
 
-- To pace a walk, read it under the context `plexapi.Paced(ctx, wait)` returns. The client calls `wait` right before every request attempt, a retry included, after a page shorter than asked too.
+- To pace a walk, read it under the context `plexapi.Paced(ctx, wait)` returns. The server client calls `wait` before each attempt of the walk's requests whose context carries it, a retry included, after a page shorter than asked too.
 - `wait` returns nothing, and it must return once the request's context ends.
 - To stop a walk from `wait`, cancel the walk's context and return. The request then ends with the context's error, and the walk ends with it like a failed request.
 - [Pacing requests](how-it-works.md#pacing-requests) covers `Paced` for every call.
@@ -130,11 +129,12 @@ No read here turns such a server's sections into a complete listing. `WalkSectio
 - A listing answer's envelope carries the `offset` it was answered from beside its `size` and `totalSize`, and no answer is refused on that field. A walk resumed at a nonzero `page.Start` whose first answer names another offset, or none, hands its rows over and ends on `StopWindowUnconfirmed` wherever it would otherwise end complete or on `StopEndUnconfirmed`. The echo is measured for the header form at a nonzero start and for the query form this library sends only at start 0 (`testdata/README.md`).
 - `SectionItemsPage` hands one window to the caller that asked for it whatever offset it names.
 - A row identifies itself by `ratingKey` on a section listing, and a history row carries no identity the walk reads at all. A section listing row carrying no `ratingKey` names no library item, so the walk ends with a plain error naming its offset and yields none of that page's rows.
-- Every history row is handed over with no identity, no capture having settled which field names one there. So no end of that route is read from an identity. The repeated-page stop is reported on no history answer, and the read goes on to the answer that lists no row, which stops it on `StopEndUnconfirmed`. A server stuck at one window ends that walk at the row cap instead. A `historyKey` longer than the 512 bytes `HistoryEntry.HistoryKey` carries is dropped rather than cut, that bound being on what the field hands you.
+- Every history row is handed over with no identity, no capture having settled which field names one there. So no end of that route is read from an identity.
+- The repeated-page stop is reported on no history answer, and the read goes on to an answer that lists no row. A first answer of that shape under a `totalSize` of 0 or more ends the walk with no error, from offset 0 or an offset it named, and any other ends it on `StopEndUnconfirmed`, or on `StopWindowUnconfirmed` where the walk was resumed at an offset its first answer did not name. A server stuck at one window ends that walk at the row cap instead. A `historyKey` longer than the 512 bytes `HistoryEntry.HistoryKey` carries is dropped rather than cut, that bound being on what the field hands you.
 - `SectionItems`, `SectionItemsPage` and `WalkSectionItems` return a section in the server's default order. Sending a sort would fix that order, which is what makes an offset a window of anything. The only sort measured on this route was measured on a video section. A sort field the route does not know answers 500, and these reads cover every section kind. So no sort goes out until the missing captures land, and `testdata/README.md` records them as owed.
-- `WalkHistory` pages through watch history by offset too, and reports the same ends. [How plexapi works](how-it-works.md#sessions-history-and-server-calls) covers what it returns.
+- `WalkHistory` pages through watch history by offset too, with the ends of a route whose count is not weighed, as the bullet above states. [How plexapi works](how-it-works.md#sessions-history-and-server-calls) covers what it returns.
 - The section listing route and the history route are not interchangeable, so the two walks send different queries. `/status/sessions/history/all` answers 400 to any comma-bearing sort, measured, so the history walk sends `sort=viewedAt:asc` alone and has no order inside a tied `viewedAt` second. A section page sends no sort at all.
-- The two ends differ there: a section read that cannot tell its rows apart ends on `StopUnidentified`. A history read has neither a measured identity nor a measured count, so it reads on to the answer that lists no row and reports that end as unconfirmed.
+- The two ends differ there: a section read that cannot tell its rows apart ends on `StopUnidentified`. A history read has neither a measured identity nor a measured count, so it reads on to an answer that lists no row and reports that end as unconfirmed, a first answer under a count of 0 or more excepted.
 
 ## When a read is asked to hold too many rows
 
@@ -146,7 +146,7 @@ The cap bounds what a read may go on accumulating, so an answer that delivered e
 
 The cap is where a read stops rather than a bound on the rows already in hand. An offset read still under the cap asks for the next window, so it hands over the cap plus that answer's rows and yields the answer that reached the cap. Where an advertised count alone passed the cap, such a read ends with `Read` below the cap, having yielded the rows that answer did carry.
 
-Every one of those ends is `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force, `UpdatedSince`'s included, which is the one end of that walk that reports a stop. So no server's `totalSize` decides how many answers one read asks for: a `totalSize` of five million rows stops the read instead of being read out. What one answer may hold is the read cap its own path carries, `WithMaxListBodyBytes` for the section listing reads and `WithMaxBodyBytes` for `WalkHistory`. The cap is also the backstop under which a listing that never ends cannot be paged for ever.
+Every one of those ends is `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force, `UpdatedSince`'s included. So no server's `totalSize` decides how many answers one read asks for: a `totalSize` of five million rows stops the read instead of being read out. What one answer may hold is the read cap its own path carries, `WithMaxListBodyBytes` for the section listing reads and `WithMaxBodyBytes` for `WalkHistory`. The cap is also the backstop under which a listing that never ends cannot be paged for ever.
 
 Raise it with `WithMaxListRows` for a library genuinely larger than the default, or walk the listing with `WalkSectionItems`, which holds one page at a time whatever the cap. The walk still stops at the cap, so a library above it needs the option either way.
 
