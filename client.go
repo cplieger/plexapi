@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"net/http"
+	slashpath "path"
 	"strings"
 
 	"github.com/cplieger/go/core/jsonx"
@@ -53,6 +54,9 @@ func connect(address string, token masked.Secret, client *http.Client, opts []ht
 	server, err := rest.New(address, client, func(r *http.Request) {
 		pace(r.Context())
 		r.Header.Set("X-Plex-Token", token.Reveal())
+		if address == plexTV { // it answers in XML
+			r.Header.Set("Accept", "application/xml")
+		}
 	})
 	if err != nil {
 		return nil, err
@@ -117,12 +121,12 @@ type MC[T any] struct {
 
 // GetInto reads a route this package has no call for, such as "/:/prefs". Its
 // errors name the route, so one with a query is refused with [ErrArgument]: Plex
-// takes the token there too. Read one item by its key with [Client.FetchMetadataByKey] instead, which
-// checks that the answer holds that item. An answer without the envelope is an
+// takes the token there too. Read one item by its key with
+// [Client.FetchMetadataByKey] instead, which checks that the answer holds it. An answer without the envelope is an
 // *[rest.AnswerError].
 func (c *Client) GetInto[T any](ctx context.Context, route string, out *MC[T]) error {
-	if strings.Contains(route, "?") {
-		return refuse("the route", "must have no query")
+	if route != slashpath.Clean(route) || route[0] != '/' || strings.ContainsAny(route, "?#{") {
+		return refuse("the route", "must be a plain path from / on, without a query")
 	}
 	mc, err := read[T](ctx, c, rest.Request{Route: route})
 	if err != nil {
@@ -132,9 +136,9 @@ func (c *Client) GetInto[T any](ctx context.Context, route string, out *MC[T]) e
 	return nil
 }
 
-// FetchMetadata reads the items at path into a type of your own.
-func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, error) {
-	mc, err := read[metadata[T]](ctx, c, path.request)
+// FetchMetadata reads the items at from into a type of your own.
+func (c *Client) FetchMetadata[T any](ctx context.Context, from Path) ([]T, error) {
+	mc, err := read[metadata[T]](ctx, c, from.request)
 	if err != nil {
 		return nil, err
 	}
@@ -190,10 +194,18 @@ func read[T any](ctx context.Context, c *Client, r rest.Request) (*T, error) {
 	return answer.MediaContainer, nil
 }
 
-// put sends a change, once. Plex says nothing in its answer.
+// put sends a change, once. Plex says nothing in its answer, and a page is
+// another program's, such as a proxy that wants a sign-in.
 func (c *Client) put(ctx context.Context, r rest.Request) error {
 	r.Method = http.MethodPut
-	return c.server.Do(ctx, r, nil)
+	var said []byte
+	if err := c.server.Do(ctx, r, &said); err != nil {
+		return err
+	}
+	if start := strings.ToLower(string(said[:min(len(said), 64)])); strings.Contains(start, "<html") || strings.Contains(start, "<!doctype") {
+		return unusable(r, page)
+	}
+	return nil
 }
 
 // at puts the request in front of err as rest does.

@@ -424,17 +424,18 @@ func TestItemsByFileRefusesAnAnswerThatMayLackAMatch(t *testing.T) {
 		body string
 		flaw flaw
 	}{
-		"no page asked, no match":        {testdataBody(t, "file-search-unpaged-miss.json"), noCount},
-		"no page asked, a match":         {testdataBody(t, "file-search-unpaged-hit.json"), noCount},
-		"no size":                        {`{"MediaContainer":{"totalSize":1,"Metadata":[` + hit + `]}}`, missized},
-		"a size above the rows":          {searchAnswer(2, 1, hit), missized},
-		"a size below the rows":          {searchAnswer(0, 1, hit), missized},
-		"a page past the end":            {testdataBody(t, "file-search-paged-past-end.json"), cutShort},
-		"more matches than one page":     {searchAnswer(1, 2, hit), cutShort},
-		"a count below the rows":         {searchAnswer(2, 1, hit, hit), cutShort},
-		"a negative count":               {searchAnswer(0, -1), cutShort},
-		"a row without media":            {searchAnswer(2, 2, hit, `{"ratingKey":"2","type":"movie"}`), fileless},
-		"a row whose part names no file": {searchAnswer(1, 1, `{"ratingKey":"2","Media":[{"Part":[{"id":1}]}]}`), fileless},
+		"no page asked, no match":          {testdataBody(t, "file-search-unpaged-miss.json"), noCount},
+		"no page asked, a match":           {testdataBody(t, "file-search-unpaged-hit.json"), noCount},
+		"no size":                          {`{"MediaContainer":{"totalSize":1,"Metadata":[` + hit + `]}}`, missized},
+		"a size above the rows":            {searchAnswer(2, 1, hit), missized},
+		"a size below the rows":            {searchAnswer(0, 1, hit), missized},
+		"a page past the end":              {testdataBody(t, "file-search-paged-past-end.json"), cutShort},
+		"more matches than one page":       {searchAnswer(1, 2, hit), cutShort},
+		"a count below the rows":           {searchAnswer(2, 1, hit, hit), cutShort},
+		"a negative count":                 {searchAnswer(0, -1), cutShort},
+		"a row without media":              {searchAnswer(2, 2, hit, `{"ratingKey":"2","type":"movie"}`), fileless},
+		"another file and a nameless part": {searchAnswer(1, 1, `{"ratingKey":"2","Media":[{"Part":[{"id":1,"file":"/other.mkv"},{"id":2}]}]}`), fileless},
+		"a row whose part names no file":   {searchAnswer(1, 1, `{"ratingKey":"2","Media":[{"Part":[{"id":1}]}]}`), fileless},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := serve(t, answer(200, tt.body))

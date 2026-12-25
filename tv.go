@@ -11,6 +11,8 @@ import (
 	"github.com/cplieger/go/outbound/rest"
 )
 
+const plexTV = "https://plex.tv"
+
 // TV is a client for the account service plex.tv. Make it with [NewTV]. It is
 // safe for concurrent use.
 type TV struct{ server *rest.Service }
@@ -18,7 +20,7 @@ type TV struct{ server *rest.Service }
 // NewTV is plex.tv with a user's token. client, opts and [ErrKey] are as for
 // [New].
 func NewTV(key masked.Secret, client *http.Client, opts ...httpclient.Option) (*TV, error) {
-	server, err := connect("https://plex.tv", key, client, opts)
+	server, err := connect(plexTV, key, client, opts)
 	if err != nil {
 		return nil, err
 	}

@@ -136,7 +136,7 @@ const fileSearchRows = 100
 var (
 	missized = flaw{field: "/MediaContainer/size", text: "it is missing or not the number of rows"}
 	cutShort = flaw{field: inCount, text: "it is not the number of rows, so some may be missing"}
-	fileless = flaw{field: inRows + "/[]", text: "it has no part with a file"}
+	fileless = flaw{field: inRows + "/[]", text: "it has a part without a file, or none"}
 )
 
 // ItemsByFile reads the items of a section, of [MetadataTypeMovie] or
@@ -176,26 +176,28 @@ func (c *Client) ItemsByFile(ctx context.Context, section RatingKey, metadataTyp
 	held := []Item{}
 	for i := range mc.Rows {
 		named, holds := itemFile(&mc.Rows[i], file)
-		if !named {
-			return nil, unusable(r, fileless)
-		}
-		if holds {
+		switch {
+		case holds:
 			held = append(held, mc.Rows[i])
+		case !named: // the file may be the one it does not name
+			return nil, unusable(r, fileless)
 		}
 	}
 	return held, nil
 }
 
-// itemFile reports whether a part of item names a file, and whether one names
-// this one.
+// itemFile reports whether item has parts and each names a file, and whether one
+// names this one.
 func itemFile(item *Item, file string) (named, holds bool) {
+	parts, nameless := 0, false
 	for _, m := range item.Media {
 		for _, p := range m.Part {
-			named = named || p.File != ""
+			parts++
+			nameless = nameless || p.File == ""
 			holds = holds || p.File == file
 		}
 	}
-	return named, holds
+	return parts > 0 && !nameless, holds
 }
 
 // serverAbsolute reports whether p is a whole path on the server, which may run

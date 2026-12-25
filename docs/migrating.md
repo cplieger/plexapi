@@ -12,7 +12,7 @@ plexapi now needs `github.com/cplieger/go/core` and `github.com/cplieger/go/outb
 Making a client:
 
 - `New` takes the `http.Client` that carries the requests: `plexapi.New(address, token)` becomes `plexapi.New(address, token, httpclient.New(30*time.Second))`, and `masked.NewSecret` comes from `core/masked`. `NewTV(token)` becomes `NewTV(token, client)`.
-- `WithProxy(fn)` and `WithCACertPEM(pem)` become settings of that client: `httpclient.New(30*time.Second, httpclient.WithProxy(fn))`, and `&http.Client{Transport: transport}` with `transport, err := httpclient.CATransport(pem)`. `WithHTTPClient(c)`, `WithTVHTTPClient(c)` and `WithTVProxy(fn)` are that argument too. `WithTVBaseURL` is gone.
+- `WithProxy(fn)` and `WithCACertPEM(pem)` become settings of that client: `httpclient.New(30*time.Second, httpclient.WithProxy(fn))`, and `&http.Client{Transport: transport}` with `transport, err := httpclient.CATransport(pem)`. `WithHTTPClient(c)`, `WithTVHTTPClient(c)` and `WithTVProxy(fn)` are that argument too. `WithTVBaseURL` is gone. The proxy function now sees the request as it is sent, its token included, so do not log the request there.
 - `WithMaxAttempts`, `WithBaseDelay`, `WithLogger` and `WithObserver` come from `httpclient` and are passed to `New` as before. The first wait is up to a second in place of 200 ms.
 - `WithTimeout` is gone. Put the budget of a call on its context. The client's own `Timeout` bounds one try, the wait for the first byte included, which had a limit of 15 seconds of its own.
 - `WithMaxListRows(n)` becomes `client.MaxListRows = n` before the first call. `WithMaxBodyBytes`, `WithMaxListBodyBytes` and the `DefaultMax` constants are gone; the limits stay 10 and 40 MiB.

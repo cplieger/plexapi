@@ -407,3 +407,26 @@ func TestNoPrintingRendersTheToken(t *testing.T) {
 		}
 	}
 }
+
+// A page of another program is no change made, whatever its status.
+func TestAPageIsNoChange(t *testing.T) {
+	for _, body := range []string{"<html><body>Sign in</body></html>", "\n<!DOCTYPE html><title>x</title>"} {
+		each(t, func(t *testing.T, _ string, do call) {
+			srv, _ := serve(t, answer(http.StatusOK, body))
+			err := do(t.Context(), newTestClient(t, srv))
+			if _, ok := errors.AsType[*rest.AnswerError](err); !ok {
+				t.Errorf("%v, want an AnswerError", err)
+			}
+		}, writes)
+	}
+}
+
+// Only a 404 with Plex's page says that Plex does not serve a route.
+func TestPlexsPageWithAnotherStatusIsNoMissingRoute(t *testing.T) {
+	each(t, func(t *testing.T, _ string, do call) {
+		srv, _ := serve(t, answer(http.StatusForbidden, notFoundPage))
+		if err := do(t.Context(), newTestClient(t, srv)); statusOf(err) != http.StatusForbidden || errors.Is(err, ErrRouteNotServed) {
+			t.Errorf("%v, want a 403 alone", err)
+		}
+	}, routeReads)
+}

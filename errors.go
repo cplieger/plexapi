@@ -3,8 +3,10 @@ package plexapi
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/go/outbound/rest"
 )
 
@@ -28,10 +30,17 @@ const notFoundPage = "<html><head><title>Not Found</title></head><body><h1>404 N
 
 func routeError(r rest.Request, err error) error {
 	refused, ok := errors.AsType[*rest.RefusedError](err)
-	if ok && string(refused.Said()) == notFoundPage && !strings.Contains(r.Route, "/{") {
+	if ok && statusCode(err) == http.StatusNotFound && string(refused.Said()) == notFoundPage && !strings.Contains(r.Route, "/{") {
 		return fmt.Errorf("%w: %w", ErrRouteNotServed, err)
 	}
 	return err
+}
+
+func statusCode(err error) int {
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		return status.Code
+	}
+	return 0
 }
 
 func refuse(argument, rule string) error {
@@ -53,6 +62,7 @@ const (
 
 var (
 	noEnvelope  = flaw{field: "/MediaContainer", text: "it is missing; is the address right?"}
+	page        = flaw{text: "it is a page and nothing Plex sends; is the address right?"}
 	otherItem   = flaw{field: inRows, text: "it does not hold the item asked for"}
 	brokenItem  = flaw{field: inRows + "/[]", text: "a value in the item asked for has another type"}
 	noCount     = flaw{field: inCount, text: "it is missing, so nothing is counted"}
