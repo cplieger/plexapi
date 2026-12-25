@@ -33,11 +33,13 @@ var zeroWritten = []string{"channels", "index", "librarySectionID", "parentIndex
 // seed and the model alike, so the comparison would no longer see it.
 var reads = map[string][]string{
 	"row": {
-		"lastViewedAt", "viewCount", "User", "TranscodeSession", "Session", "Player", "grandparentRatingKey",
-		"ratingKey", "title", "parentTitle", "grandparentTitle", "type", "guid",
-		"sessionKey", "Guid", "Media", "addedAt", "year", "index", "parentIndex", "librarySectionID",
+		"lastViewedAt", "viewCount", "User", "TranscodeSession", "Session", "Player", "grandparentRatingKey", "key",
+		"ratingKey", "grandparentKey", "title", "parentTitle", "grandparentTitle", "type", "guid", "librarySectionTitle",
+		"sessionKey", "parentRatingKey", "Guid", "Media", "Label", "addedAt", "updatedAt", "viewedAt", "year", "index",
+		"parentIndex", "librarySectionID", "accountID",
 	},
 	"Guid":  {"id"},
+	"Label": {"tag"},
 	"Media": {"videoResolution", "videoCodec", "Part", "id", "bitrate"},
 	"Part":  {"size", "file", "decision", "Stream", "id"},
 	"Stream": {
@@ -45,11 +47,11 @@ var reads = map[string][]string{
 		"audioChannelLayout", "id", "streamType", "channels", "selected", "default", "forced", "hearingImpaired",
 		"visualImpaired",
 	},
-	"User":    {"title"},
-	"Player":  {"device", "product", "state", "local"},
+	"User":    {"title", "id"},
+	"Player":  {"device", "product", "state", "machineIdentifier", "local"},
 	"Session": {"location", "bandwidth"},
 	"TranscodeSession": {
-		"transcodeHwRequested", "transcodeHwDecoding", "transcodeHwEncoding", "videoDecision",
+		"transcodeHwRequested", "transcodeHwFullPipeline", "transcodeHwDecoding", "transcodeHwEncoding", "videoDecision",
 		"audioDecision", "subtitleDecision", "sourceVideoCodec", "sourceAudioCodec", "videoCodec", "audioCodec",
 	},
 	"Directory": {"scannedAt", "key", "title", "type", "Location"},
@@ -217,14 +219,14 @@ func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
 	same(t, name, m, g.MediaContainer[rowsKey], w.MediaContainer[rowsKey])
 }
 
-func TestShapeSectionRows(t *testing.T) {
+func TestShapeUpdatedSince(t *testing.T) {
 	want := readFixture(t, "updated-since.json")
 	var typed envelope
 	decodeNumbers(t, want, &typed)
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "2", Type: "show"})
 	s.SetItems("2", typed.MediaContainer.Metadata...)
-	got := do(t, s, "GET /library/sections/2/all?type=4&X-Plex-Container-Start=0&X-Plex-Container-Size=50", true)
+	got := do(t, s, "GET /library/sections/2/all?type=4&sort=updatedAt:asc&updatedAt>=1792200404&X-Plex-Container-Start=0&X-Plex-Container-Size=50", true)
 	shape(t, "updated-since", got, want, "Metadata")
 }
 

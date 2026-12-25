@@ -8,8 +8,8 @@ plexapi's own tests run on plextest, so the fake answers the way the client expe
 
 `plextest.New(t)` builds the fake and registers its cleanup with `t`. It opens no socket until you ask for one. There are two ways in:
 
-- `URL()` starts a loopback listener on its first call and returns its base URL. Build the client with `plexapi.New(s.URL(), masked.NewSecret(plextest.Token), http.DefaultClient, httpclient.WithMaxAttempts(1))` when a scripted fault must not be retried.
-- `Transport()` serves the same fake in process, with no socket. Build the client with `plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), &http.Client{Transport: s.Transport()})`.
+- `URL()` starts a loopback listener on its first call and returns its base URL. Build the client with `plexapi.New(s.URL(), masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1))` when a scripted fault must not be retried.
+- `Transport()` serves the same fake in process, with no socket. Build the client with `plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()})`, which also replaces plexapi's retry transport.
 
 A test in a `testing/synctest` bubble calls `New` inside the bubble, with the bubble's `t`, and uses `Transport()`. A held request then waits on the bubble's clock.
 
@@ -17,7 +17,7 @@ A test in a `testing/synctest` bubble calls `New` inside the bubble, with the bu
 func TestSections(t *testing.T) {
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie, Title: "Movies"})
-	c, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token), http.DefaultClient, httpclient.WithMaxAttempts(1))
+	c, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,8 @@ func TestHeldRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := plextest.New(t)
 		s.Hang("GET /status/sessions") // held until cleanup
-		c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), &http.Client{Transport: s.Transport()})
+		c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token),
+			plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,8 +76,8 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 ### Listings
 
 - `type=<n>` lists the section's items whose `Type` is that word: 1 `movie`, 2 `show`, 3 `season`, 4 `episode`. With no `type`, a movie section lists its movies and a show section its shows. A home-video section lists as a movie section.
-- A filter is `addedAt>=N`, as Plex reads it in the raw query, with a literal `>=` and N in decimal digits, an optional `-` first, within an `int64`. Plex ignores a term whose comparator is encoded or doubled, such as `addedAt%3E=200`, `addedAt%3E%3D200` or `addedAt>>=200`, whatever its operand. So does the fake, on a field the route filters and an operand that decodes. On any other field such a term is unmodelled.
-- `sort` takes one key, `addedAt:asc` or `addedAt:desc`. Items that tie keep the order you set them in. An item's `AddedAt` at 0 or less is stored as 0, the value your code reads when the answer leaves the field out, so a filter and a sort see 0 too.
+- A filter is `addedAt>=N` or `updatedAt>=N`, as Plex reads it in the raw query, with a literal `>=` and N in decimal digits, an optional `-` first, within an `int64`. Plex ignores a term whose comparator is encoded or doubled, such as `addedAt%3E=200`, `addedAt%3E%3D200` or `addedAt>>=200`, whatever its operand. So does the fake, on a field the route filters and an operand that decodes. On any other field such a term is unmodelled. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
+- `sort` takes one key, `addedAt` or `updatedAt`, with `:asc` or `:desc`. Items that tie keep the order you set them in. An item's `AddedAt` or `UpdatedAt` at 0 or less is stored as 0, the value your code reads when the answer leaves the field out, so a filter and a sort see 0 too.
 - `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A show section answers 500 to a file search with no `type`, as Plex does.
 - A parameter's value is percent-decoded, so `+` and `%20` both read as a space and `%2B` as a plus. A filter's bound is read raw. plexapi sends a space as `%20`, because how Plex reads a bare `+` is not measured.
 - The window is `X-Plex-Container-Start` and `X-Plex-Container-Size`, each a row count in decimal digits within a Go `int`, read from the query or from the headers. When both are present, the query wins and the header is not read. A missing start is 0, and a missing size means every row from the start.
@@ -93,11 +94,11 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 
 Each answer is written the way Plex writes that endpoint:
 
-- Listing and file-search rows carry `Media` and `Part` but no `Stream` and no `librarySectionID`. They carry `Guid` only when the request asks for `includeGuids=1`.
-- The item by key carries its whole `Media`, `Part` and `Stream` graph and its `Guid` array.
-- Neither carries the session fields, which are `User`, `Player`, `TranscodeSession`, `Session`, `sessionKey` and a part's `decision`. So an item you set in both `SetItems` and `SetSessions` shows its transcode decision only on the sessions route.
-- The sessions route quotes each `Media`, `Part` and `Stream` id, as Plex does there. Every other route writes `Media`, `Part` and `Stream` ids as numbers.
-- Every number keeps its exact digits. An empty string, a nil pointer and an empty array are left out, and so is an item's `addedAt` at 0 or less. Any other numeric zero is written, so a season 0 survives.
+- Listing and file-search rows carry `Media` and `Part` but no `Stream`, no `Label`, and no `librarySectionID` or `librarySectionTitle`. They carry `Guid` only when the request asks for `includeGuids=1`.
+- The item by key carries its whole `Media`, `Part` and `Stream` graph and its `Guid` and `Label` arrays.
+- Neither carries the session fields, which are `User`, `Player`, `TranscodeSession`, `Session`, `sessionKey` and a part's `decision`. Neither carries the history fields `viewedAt` and `accountID`. So an item you set in both `SetItems` and `SetSessions` shows its transcode decision only on the sessions route.
+- The sessions route quotes each `Media`, `Part`, `Stream` and `User` id, as Plex does there. Every other route writes `Media`, `Part` and `Stream` ids as numbers.
+- Every number keeps its exact digits. An empty string, a nil pointer and an empty array are left out, and so are an item's `addedAt` and `updatedAt` at 0 or less. Any other numeric zero is written, so a season 0 survives.
 - A stream's `selected`, `default`, `forced`, `hearingImpaired` and `visualImpaired` are sent only when true.
 - A session's hardware transcode flags are sent as `true` or `false`, and left out when nil. A flag that decoded from no accepted form fails the test at the setter.
 - A `Part.File` that is not UTF-8 fails the test at `SetItems` or `SetSessions`, and is stored empty. JSON writes such a byte as U+FFFD, so the path a file search matched would not be the path your code reads.
@@ -128,7 +129,7 @@ Some requests plexapi can send are not modelled by the fake. Such a request, sen
 - A route the fake serves only from scripts: `GET /library/metadata/<key>/children`, `GET /library/metadata/<key>/allLeaves`, `GET /library/all` with any query, `PUT /library/parts/<id>`, `GET /accounts`, `GET /media/providers`, `GET /statistics/resources`, `GET /statistics/bandwidth`, `GET /activities`, `GET /updater/status`, `GET /:/prefs` and `GET /identity`.
 - A query term the fake does not model, on any route it serves from data. The error names the first such term by its position, counted from 1, and never its text. Only listings and history model any term:
   - The window, on both, takes a row count.
-  - A listing's `type` takes a type the section lists: 1 in a movie section, and 2, 3 or 4 in a show section. Its `sort` takes one `addedAt` key, its `file` a path that is valid UTF-8 and not empty, and its `includeGuids` only `1`. Its filter is `addedAt>=`.
+  - A listing's `type` takes a type the section lists: 1 in a movie section, and 2, 3 or 4 in a show section. Its `sort` takes one `addedAt` or `updatedAt` key, its `file` a path that is valid UTF-8 and not empty, and its `includeGuids` only `1`. Its filters are `addedAt>=` and `updatedAt>=`.
   - History's `sort` takes one `viewedAt` key, and its filter is `viewedAt>=`.
 
   Any other parameter is unmodelled, such as Plex's `id=` filter on a listing or `includePreferences=1` on an item by key. So are a parameter or filter sent twice, a filter whose bound is not a decimal integer, a term that does not decode, and an empty term such as the one a trailing `&` leaves. A bare `?` carries no term.
@@ -146,12 +147,12 @@ No recorded Plex answer measures these behaviours. A test that relies on a diffe
 - A `totalSize` on a listing or history window that lists no row. For a file search this is measured, because a counted miss sends `totalSize` 0.
 - The query form of the window winning over the header form.
 - Window headers read only on listing and history reads.
-- Listing rows carrying `Guid` only under `includeGuids=1`.
+- Listing rows carrying `Guid` only under `includeGuids=1`, and never `Label`.
 - History's `totalSize` counting the filtered rows.
 - An item with no `addedAt` passing an `addedAt>=` bound of 0 or less, and no other.
 - A file search lower-casing both paths with Go's Unicode mapping (`strings.ToLower`). The recordings measure ASCII case only.
 - History rows carrying `ratingKey` and `historyKey` when you set them.
-- The sessions route writing every field of the items you set, under the presence rules above, beyond the fields the one checked session answer shows.
+- The sessions route writing every field of the items you set except `viewedAt` and `accountID`, under the presence rules above, beyond the fields the one checked session answer shows.
 - File-search rows carrying `lastViewedAt` and `viewCount`, as the recorded listing rows do.
 - The `forced`, `hearingImpaired` and `visualImpaired` stream flags sent only when true.
 - A home-video section listing as a movie section.
