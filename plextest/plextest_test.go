@@ -455,7 +455,7 @@ func TestUnmodelled(t *testing.T) {
 		{"PUT /library/metadata/11/refresh?force=1", nil, "query term 1 of PUT /library/metadata/<k>/refresh"},
 		{"GET /status/sessions?accountID=7", nil, "query term 1 of GET /status/sessions"},
 		{"GET /library/sections/2/all?type=9", nil, "query term 1 of GET /library/sections/<key>/all"},
-		{"GET /library/sections/1/all?sort=updatedAt:asc,id:asc", nil, "query term 1 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?sort=addedAt:asc,id:asc", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?sort=notafield:asc", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?viewedAt>=5", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?type=1&id=11,12", nil, "query term 2 of GET /library/sections/<key>/all"},
@@ -560,11 +560,9 @@ func TestListingRules(t *testing.T) {
 		{"GET /library/sections/1/all?type=1&addedAt%3E=abc", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&addedAt%3E=999&addedAt>=200", []string{"12"}},
 		{"GET /library/sections/1/all?type=1&addedAt>=200&addedAt%3E=999", []string{"12"}},
-		{"GET /library/sections/1/all?type=1&addedAt>=200&updatedAt%3E=999", []string{"12"}},
-		{"GET /library/sections/1/all?type=1&updatedAt>=0", []string{"11", "13"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:asc", []string{"11", "13", "12"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:desc", []string{"12", "11", "13"}},
-		{"GET /library/sections/1/all?type=1&sort=updatedAt%3Aasc", []string{"12", "13", "11"}},
+		{"GET /library/sections/1/all?type=1&sort=addedAt%3Adesc", []string{"12", "11", "13"}},
 		{"GET /library/sections/1/all?type=1&file=%2Fm%2FBETA", []string{"12"}},
 	} {
 		t.Run(strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
@@ -593,7 +591,7 @@ func TestAbsentTimestamps(t *testing.T) {
 	}{
 		{"GET /library/sections/1/all?type=1&addedAt>=0", []string{"32", "31", "33"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:asc", []string{"32", "31", "33"}},
-		{"GET /library/sections/1/all?type=1&sort=updatedAt:desc", []string{"33", "32", "31"}},
+		{"GET /library/sections/1/all?type=1&sort=addedAt:desc", []string{"33", "32", "31"}},
 	} {
 		t.Run(strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
 			if got := keys(t, do(t, s, tc.line, true)); !slices.Equal(got, tc.want) {

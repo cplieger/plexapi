@@ -670,7 +670,7 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			plays := make([]plexapi.HistoryEntry, 6)
 			for i := range items {
 				items[i] = plexapi.Item{
-					RatingKey: strconv.Itoa(10 + i), Type: "movie", AddedAt: int64(1 + i), UpdatedAt: int64(1 + i),
+					RatingKey: strconv.Itoa(10 + i), Type: "movie", AddedAt: int64(1 + i),
 					Media: []plexapi.Media{{ID: plexapi.FlexInt(1 + i), Part: []plexapi.Part{{ID: plexapi.FlexInt(11 + i), File: fmt.Sprintf("/m/%c.mkv", 'a'+i)}}}},
 				}
 				plays[i] = plexapi.HistoryEntry{RatingKey: items[i].RatingKey, ViewedAt: int64(1 + i), AccountID: 1}

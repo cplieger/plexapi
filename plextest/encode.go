@@ -142,7 +142,7 @@ func historyRow(h plexapi.HistoryEntry) map[string]any {
 // (addedAt and updatedAt at or below 0) and the false Stream flags
 // trueOnly names.
 func itemRules(m map[string]any) {
-	for _, k := range []string{addedAt, updatedAt} {
+	for _, k := range []string{addedAt, "updatedAt"} {
 		if n, ok := m[k].(json.Number); ok {
 			if v, err := n.Int64(); err == nil && v <= 0 {
 				delete(m, k)

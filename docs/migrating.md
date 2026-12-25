@@ -119,8 +119,14 @@ so coming from v3.0.0, apply every v3.1.0 section below as well.
   `plexapi.New(serverURL, plexapi.Token(token))` becomes
   `plexapi.New(serverURL, masked.NewSecret(token))`, and the same goes for `ForToken` and `NewTV`.
   A token you already hold as a `masked.Secret` passes as it is.
-- `UpdatedSince` and `UpdatedSincePath` are gone. Read the section with `WalkSectionItems` and
-  compare each item's `UpdatedAt` with your time.
+- `UpdatedSince` and `UpdatedSincePath` are gone, and `plextest` no longer answers the `updatedAt`
+  filter and sort they sent. Read the section with `WalkSectionItems` and keep the items whose
+  `UpdatedAt` is at or after your time.
+  - The items come in the server's order, not oldest change first.
+  - An item with no `updatedAt`, which the old filter left out, arrives with 0.
+  - A section that changes during the walk can hide an item from it ([walks](walks.md)). So do not
+    resume from the largest `UpdatedAt` you have read: compare the whole section with what you
+    stored, on every read.
 - `Client.Token()` returns a `masked.Secret`. Compare two tokens with `a.Equal(b)` in place of `==`,
   key an in-memory map on `Key()`, and call `Reveal()` only where you set the `X-Plex-Token` header
   of your own WebSocket dial.
