@@ -158,11 +158,11 @@ func (c *Client) FetchMetadataByKey[T any](ctx context.Context, key RatingKey) (
 		var named struct {
 			RatingKey RatingKey `json:"ratingKey"`
 		}
-		if err := jsonx.Unmarshal(row, &named, len(row)); err != nil || named.RatingKey != key {
+		if err := jsonx.Unmarshal(row, &named, len(row), jsontext.AllowInvalidUTF8(true)); err != nil || named.RatingKey != key {
 			continue
 		}
 		item := new(T)
-		if err := jsonx.Unmarshal(row, item, len(row)); err != nil {
+		if err := jsonx.Unmarshal(row, item, len(row), jsontext.AllowInvalidUTF8(true)); err != nil {
 			return nil, unusable(r, brokenItem)
 		}
 		return item, nil

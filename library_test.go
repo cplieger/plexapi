@@ -37,6 +37,22 @@ func unsent(t *testing.T, s *seen, errs ...error) {
 	}
 }
 
+// TestABrokenFileNameCostsNoItem: Linux file names are bytes, and one that is
+// no UTF-8 comes with the sign for that in its place.
+func TestABrokenFileNameCostsNoItem(t *testing.T) {
+	const body = `{"MediaContainer":{"size":1,"totalSize":1,"offset":0,"Metadata":[{"ratingKey":"7","type":"movie","title":"Caf\u00e9","Media":[{"Part":[{"file":"/m/Caf` + "\xe9" + `.mkv"}]}]}]}}`
+	srv, _ := serve(t, answer(http.StatusOK, body))
+	c := newTestClient(t, srv)
+	one, err := c.Metadata(t.Context(), "7")
+	if err != nil || one.Media[0].Part[0].File != "/m/Caf\ufffd.mkv" {
+		t.Errorf("Metadata = %+v, %v", one, err)
+	}
+	all, err := c.SectionItems(t.Context(), "1")
+	if err != nil || len(all) != 1 || all[0].Media[0].Part[0].File != "/m/Caf\ufffd.mkv" {
+		t.Errorf("SectionItems = %+v, %v", all, err)
+	}
+}
+
 func TestMetadataHoldsTheItemAskedFor(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body string

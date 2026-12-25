@@ -27,7 +27,7 @@ Requests:
 - A read follows a redirect below the address, where every redirect was refused.
 - A `Paced` wait no longer counts against the `Timeout` of your client, and a redirect does not wait again.
 - Any status from 200 to 299 is accepted, where only 200 was.
-- An answer with a name that stands twice in one object, or with text that is not UTF-8, is refused. The text was repaired before.
+- An answer with a name that stands twice in one object is refused. Text that is not UTF-8, such as an old file name, still comes with U+FFFD in its broken places.
 
 Errors:
 
