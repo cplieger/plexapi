@@ -1,24 +1,156 @@
 package plexapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strconv"
-
-	"github.com/cplieger/go/core/jsonx"
 )
 
-// FlexInt is a whole number Plex sends now as 12 and now as "12". Null, "" and
-// a missing field are 0; anything else is an error that does not repeat it.
-type FlexInt int64
+// MC is the generic MediaContainer envelope Plex wraps every JSON response
+// in. Typed methods decode through it internally; it is exported for
+// [Client.GetInto], which reads an endpoint the typed surface does not model
+// and refuses an answer carrying no envelope at all, an empty body, null or
+// {}, with *UnknownAnswerError.
+type MC[T any] struct {
+	MediaContainer T `json:"MediaContainer"`
+}
 
-var errNoNumber = errors.New("not a whole number")
+// mcEnvelope is MC's decode shape: the envelope behind a pointer, so an answer
+// that carried none leaves it nil. The exported value field cannot show that,
+// because an absent envelope and an empty one both decode to T's zero value.
+type mcEnvelope[T any] struct {
+	MediaContainer *T `json:"MediaContainer"`
+}
 
-// UnmarshalJSON reads f.
-func (f *FlexInt) UnmarshalJSON(b []byte) error {
-	if (*jsonx.Int)(f).UnmarshalJSON(b) != nil {
-		return errNoNumber // jsonx quotes what it got
+// FlexInt decodes a Plex JSON field that may arrive as a number or a quoted
+// numeric string. Null, absent, and empty-string values decode to 0.
+type FlexInt int
+
+// UnmarshalJSON accepts a JSON number, a quoted numeric string, null, or an
+// empty string. Anything else (non-numeric text, floats, objects) is a
+// *json.UnmarshalTypeError naming the JSON kind and none of the value.
+func (f *FlexInt) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		*f = 0
+		return nil
 	}
+	if data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return flexTypeError(data, flexIntType, nil)
+		}
+		if s == "" {
+			*f = 0
+			return nil
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return flexTypeError(data, flexIntType, err)
+		}
+		*f = FlexInt(n)
+		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(data, &num); err != nil {
+		return flexTypeError(data, flexIntType, nil)
+	}
+	n, err := strconv.Atoi(num.String())
+	if err != nil {
+		return flexTypeError(data, flexIntType, err)
+	}
+	*f = FlexInt(n)
 	return nil
+}
+
+// FlexInt64 is FlexInt for 64-bit values (file sizes, unix timestamps).
+// Null, absent, and empty-string values decode to 0; a pointer field of
+// this type stays nil when the field is absent or null.
+type FlexInt64 int64
+
+var _ json.Unmarshaler = (*FlexInt64)(nil)
+
+// UnmarshalJSON accepts a JSON number, a quoted numeric string, null, or an
+// empty string. Anything else is a *json.UnmarshalTypeError, as for FlexInt.
+func (f *FlexInt64) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		*f = 0
+		return nil
+	}
+	if data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return flexTypeError(data, flexInt64Type, nil)
+		}
+		if s == "" {
+			*f = 0
+			return nil
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return flexTypeError(data, flexInt64Type, err)
+		}
+		*f = FlexInt64(n)
+		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(data, &num); err != nil {
+		return flexTypeError(data, flexInt64Type, nil)
+	}
+	n, err := strconv.ParseInt(num.String(), 10, 64)
+	if err != nil {
+		return flexTypeError(data, flexInt64Type, err)
+	}
+	*f = FlexInt64(n)
+	return nil
+}
+
+var (
+	flexIntType   = reflect.TypeFor[FlexInt]()
+	flexInt64Type = reflect.TypeFor[FlexInt64]()
+)
+
+// flexTypeError reports a value a FlexInt or FlexInt64 cannot hold as an
+// *json.UnmarshalTypeError whose Value names only the JSON kind, and keeps the
+// parse failure as its strconv sentinel: the server wrote the value's text,
+// which can carry a credential into a consumer's logs, and a *strconv.NumError
+// renders that text.
+func flexTypeError(data []byte, t reflect.Type, parseErr error) error {
+	ute := &json.UnmarshalTypeError{Value: jsonKind(data), Type: t}
+	if ne, ok := errors.AsType[*strconv.NumError](parseErr); ok {
+		ute.Err = ne.Err
+	}
+	return ute
+}
+
+// The six words encoding/json writes first in an UnmarshalTypeError's Value,
+// each naming the kind of JSON value it refused.
+const (
+	jsonKindArray  = "array"
+	jsonKindBool   = "bool"
+	jsonKindNull   = "null"
+	jsonKindNumber = "number"
+	jsonKindObject = "object"
+	jsonKindString = "string"
+)
+
+// jsonKind names the kind of the JSON value data starts, the word
+// encoding/json puts first in an UnmarshalTypeError's Value.
+func jsonKind(data []byte) string {
+	switch data[0] {
+	case '"':
+		return jsonKindString
+	case 't', 'f':
+		return jsonKindBool
+	case 'n':
+		return jsonKindNull
+	case '{':
+		return jsonKindObject
+	case '[':
+		return jsonKindArray
+	}
+	return jsonKindNumber
 }
 
 // FlexBool decodes a Plex JSON flag sent as true/false, 0/1, "0"/"1", or
@@ -32,6 +164,8 @@ type FlexBool struct {
 	value   bool
 	invalid bool
 }
+
+var _ json.Unmarshaler = (*FlexBool)(nil)
 
 // Bool returns the decoded value; false when Valid is false.
 func (b *FlexBool) Bool() bool { return b.value }
@@ -62,47 +196,77 @@ type RatingKey string
 // String returns the key as a plain string.
 func (r RatingKey) String() string { return string(r) }
 
-// Validate refuses with [ErrArgument] what is no key of Plex: a decimal from 1
-// to the largest int64, without a sign or a leading zero.
+// Validate reports whether the key is a canonical Plex rating key: a
+// decimal from 1 to the int64 maximum, with no sign and no leading zero.
+// Anything else indicates a programming error (a foreign identifier in a
+// rating-key slot) that must not reach URL construction, and a
+// non-canonical form would also fail Metadata's comparison of the asked key
+// against the key Plex answers with.
 func (r RatingKey) Validate() error {
-	n, err := strconv.ParseInt(string(r), 10, 64)
-	if err != nil || n < 1 || strconv.FormatInt(n, 10) != string(r) {
-		return refuse("the rating key", "must be a whole number from 1 on, without a sign or a leading zero")
+	if !r.canonical() {
+		return refuse(invalidKeyRule)
 	}
 	return nil
 }
 
+// canonical is Validate's rule, which also judges a key a server answered
+// with: refusing that key is no refusal of the caller's input.
+func (r RatingKey) canonical() bool {
+	if r == "" || r[0] == '0' {
+		return false
+	}
+	for i := range len(r) {
+		if r[i] < '0' || r[i] > '9' {
+			return false
+		}
+	}
+	_, err := strconv.ParseInt(string(r), 10, 64)
+	return err == nil
+}
+
+// invalidKeyRule names the rule a key broke and never renders the key: a
+// caller or a server wrote it, so it can carry a credential into a consumer's
+// logs.
+const invalidKeyRule = "invalid rating key: a rating key must be a canonical decimal integer"
+
 // Item is Plex's polymorphic metadata item: episodes, seasons, shows,
-// movies and live sessions all share this wire shape with
+// movies, history entries, and live sessions all share this wire shape with
 // different fields populated. Field presence follows the endpoint: a
 // library listing populates identity + GUIDs, a session adds User / Player
 // / TranscodeSession, a metadata fetch adds the Media→Part→Stream graph.
 //
 // LastViewedAt and ViewCount are the token's account's watch state, nil
-// when absent; AddedAt is in Unix seconds, <= 0 when unknown. Plex keeps it when
-// a file is replaced by a better one.
+// when absent; AddedAt and UpdatedAt are Unix seconds, <= 0 when unknown.
 type Item struct {
-	LastViewedAt         *FlexInt          `json:"lastViewedAt,omitempty"`
+	LastViewedAt         *FlexInt64        `json:"lastViewedAt,omitempty"`
 	ViewCount            *FlexInt          `json:"viewCount,omitempty"`
 	User                 *SessionUser      `json:"User,omitempty"`
 	TranscodeSession     *TranscodeSession `json:"TranscodeSession,omitempty"`
 	Session              *SessionBandwidth `json:"Session,omitempty"`
 	Player               *Player           `json:"Player,omitempty"`
 	GrandparentRatingKey string            `json:"grandparentRatingKey"`
+	Key                  string            `json:"key"`
 	RatingKey            string            `json:"ratingKey"`
+	GrandparentKey       string            `json:"grandparentKey"`
 	Title                string            `json:"title"`
 	ParentTitle          string            `json:"parentTitle"`
 	GrandparentTitle     string            `json:"grandparentTitle"`
 	Type                 string            `json:"type"`
 	GUID                 string            `json:"guid"`
+	LibrarySectionTitle  string            `json:"librarySectionTitle"`
 	SessionKey           string            `json:"sessionKey"`
+	ParentRatingKey      string            `json:"parentRatingKey"`
 	GUIDs                []GUID            `json:"Guid"`
 	Media                []Media           `json:"Media"`
+	Label                []Label           `json:"Label"`
 	AddedAt              int64             `json:"addedAt"`
+	UpdatedAt            int64             `json:"updatedAt"`
+	ViewedAt             int64             `json:"viewedAt"`
 	Year                 int               `json:"year"`
 	Index                FlexInt           `json:"index"`
 	ParentIndex          FlexInt           `json:"parentIndex"`
 	LibrarySectionID     FlexInt           `json:"librarySectionID"`
+	AccountID            FlexInt           `json:"accountID"`
 }
 
 // SeasonNum returns the season index (ParentIndex), 0 when absent.
@@ -115,6 +279,11 @@ func (i *Item) EpisodeNum() int { return int(i.Index) }
 // (e.g. "imdb://tt0903747", "tvdb://81189", "plex://episode/<hash>").
 type GUID struct {
 	ID string `json:"id"`
+}
+
+// Label is a label tag on a metadata item.
+type Label struct {
+	Tag string `json:"tag"`
 }
 
 // Media is one media rendition of an item, wrapping its parts.
@@ -139,11 +308,11 @@ type Media struct {
 // Media. Size is the file size in bytes: nil when absent or null, non-nil 0
 // when Plex sends 0.
 type Part struct {
-	Size     *FlexInt `json:"size,omitempty"`
-	File     string   `json:"file"`
-	Decision string   `json:"decision"`
-	Stream   []Stream `json:"Stream"`
-	ID       FlexInt  `json:"id"`
+	Size     *FlexInt64 `json:"size,omitempty"`
+	File     string     `json:"file"`
+	Decision string     `json:"decision"`
+	Stream   []Stream   `json:"Stream"`
+	ID       FlexInt    `json:"id"`
 }
 
 // StreamType identifies the kind of stream. The integer values are the
@@ -183,23 +352,28 @@ type Stream struct {
 	VisualImpaired       bool       `json:"visualImpaired"`
 }
 
+// IsVideo reports whether the stream is a video track.
+func (s *Stream) IsVideo() bool { return s.StreamType == StreamTypeVideo }
+
 // IsAudio reports whether the stream is an audio track.
 func (s *Stream) IsAudio() bool { return s.StreamType == StreamTypeAudio }
 
 // IsSubtitle reports whether the stream is a subtitle track.
 func (s *Stream) IsSubtitle() bool { return s.StreamType == StreamTypeSubtitle }
 
-// SessionUser is the User element on a session item.
+// SessionUser is the User element on a session or history item.
 type SessionUser struct {
-	Title string `json:"title"`
+	Title string  `json:"title"`
+	ID    FlexInt `json:"id"`
 }
 
 // Player is the Player element on a session item.
 type Player struct {
-	Device  string      `json:"device"`
-	Product string      `json:"product"`
-	State   PlayerState `json:"state"`
-	Local   bool        `json:"local"`
+	Device            string      `json:"device"`
+	Product           string      `json:"product"`
+	State             PlayerState `json:"state"`
+	MachineIdentifier string      `json:"machineIdentifier"`
+	Local             bool        `json:"local"`
 }
 
 // SessionBandwidth is the Session element on a session item.
@@ -211,28 +385,29 @@ type SessionBandwidth struct {
 // TranscodeSession is the TranscodeSession element on a session item; its
 // decision fields distinguish direct play / direct stream / transcode.
 //
-// The TranscodeHw* fields report hardware transcoding: the flag is nil when
-// Plex omits it, and TranscodeHwDecoding / TranscodeHwEncoding name
+// The TranscodeHw* fields report hardware transcoding: the two flags are nil
+// when Plex omits them, and TranscodeHwDecoding / TranscodeHwEncoding name
 // the hardware API Plex reports for that stage (for example "vaapi"),
 // empty when it reports none.
 type TranscodeSession struct {
-	TranscodeHwRequested *FlexBool `json:"transcodeHwRequested,omitempty"`
-	TranscodeHwDecoding  string    `json:"transcodeHwDecoding"`
-	TranscodeHwEncoding  string    `json:"transcodeHwEncoding"`
-	VideoDecision        string    `json:"videoDecision"`
-	AudioDecision        string    `json:"audioDecision"`
-	SubtitleDecision     string    `json:"subtitleDecision"`
-	SourceVideoCodec     string    `json:"sourceVideoCodec"`
-	SourceAudioCodec     string    `json:"sourceAudioCodec"`
-	VideoCodec           string    `json:"videoCodec"`
-	AudioCodec           string    `json:"audioCodec"`
+	TranscodeHwRequested    *FlexBool `json:"transcodeHwRequested,omitempty"`
+	TranscodeHwFullPipeline *FlexBool `json:"transcodeHwFullPipeline,omitempty"`
+	TranscodeHwDecoding     string    `json:"transcodeHwDecoding"`
+	TranscodeHwEncoding     string    `json:"transcodeHwEncoding"`
+	VideoDecision           string    `json:"videoDecision"`
+	AudioDecision           string    `json:"audioDecision"`
+	SubtitleDecision        string    `json:"subtitleDecision"`
+	SourceVideoCodec        string    `json:"sourceVideoCodec"`
+	SourceAudioCodec        string    `json:"sourceAudioCodec"`
+	VideoCodec              string    `json:"videoCodec"`
+	AudioCodec              string    `json:"audioCodec"`
 }
 
 // Section is a library section from GET /library/sections. ScannedAt is
 // the last scan as unix seconds, nil when Plex omits it. Locations are the
 // section's folders as the server sees them, in the order Plex lists them.
 type Section struct {
-	ScannedAt *FlexInt   `json:"scannedAt,omitempty"`
+	ScannedAt *FlexInt64 `json:"scannedAt,omitempty"`
 	Key       string     `json:"key"`
 	Title     string     `json:"title"`
 	Type      string     `json:"type"`
@@ -259,7 +434,8 @@ const (
 	MetadataTypeEpisode = 4
 )
 
-// ServerIdentity is the server info from GET /, which returns more.
+// ServerIdentity is the server info from GET / (the union of the fields the
+// consumers read; the endpoint returns more).
 type ServerIdentity struct {
 	FriendlyName                  string `json:"friendlyName"`
 	MachineIdentifier             string `json:"machineIdentifier"`
@@ -325,7 +501,7 @@ type StatisticsBandwidth struct {
 // is returned as Plex sent it: RatingKey is empty when Plex omits it, which
 // it does for a play of an item since deleted, and ViewedAt is 0 when
 // absent, so the caller decides which rows it can use. AccountID is the
-// server-local account (see [Client.AdminAccount]), 0 when absent.
+// server-local account (see Accounts), 0 when absent.
 //
 // HistoryKey is Plex's per-row key, kept verbatim when it is at most 512
 // bytes and empty otherwise. It is opaque: never parse it.
@@ -343,7 +519,10 @@ type HistoryEntry struct {
 // activity's Context, empty for a server-wide task.
 type Activity struct {
 	Progress         *float64
+	UUID             string
 	Type             string
+	Title            string
+	Subtitle         string
 	LibrarySectionID string
 }
 
@@ -352,7 +531,7 @@ type Activity struct {
 // error code (0 means no error); both are nil when absent. Download URLs
 // are not decoded, because Plex embeds the server token in them.
 type UpdateStatus struct {
-	CheckedAt *FlexInt        `json:"checkedAt"`
+	CheckedAt *FlexInt64      `json:"checkedAt"`
 	Status    *int            `json:"status"`
 	Releases  []UpdateRelease `json:"Release"`
 }

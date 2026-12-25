@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/cplieger/plexapi/v4"
 )
@@ -67,17 +68,19 @@ func prune(v any) bool {
 
 var (
 	sessionOnly = []string{"User", "Player", "TranscodeSession", "Session", "sessionKey"}
+	historyOnly = []string{viewedAt, "accountID"}
 	// Sent only when true: measured for selected and default, a fixture
 	// convention for the other three.
 	trueOnly = []string{"selected", "default", "forced", "hearingImpaired", "visualImpaired"}
 )
 
 // catalogRow is an item as a listing (byKey false) or the item by key
-// writes it: no session field. A listing row has no streams, and its
-// section's id sits on Plex's container.
+// writes it: no session or history field. A listing row has no streams,
+// its section's id and title sit on Plex's container, and it carries no
+// labels (a fixture convention: no listing capture shows one).
 func catalogRow(it *plexapi.Item, byKey, guids bool) map[string]any {
 	m := tree(it)
-	for _, k := range sessionOnly {
+	for _, k := range slices.Concat(sessionOnly, historyOnly) {
 		delete(m, k)
 	}
 	if !guids {
@@ -85,6 +88,8 @@ func catalogRow(it *plexapi.Item, byKey, guids bool) map[string]any {
 	}
 	if !byKey {
 		delete(m, "librarySectionID")
+		delete(m, "librarySectionTitle")
+		delete(m, "Label")
 	}
 	parts(m, func(p map[string]any) {
 		delete(p, "decision")
@@ -98,16 +103,24 @@ func catalogRow(it *plexapi.Item, byKey, guids bool) map[string]any {
 }
 
 // sessionRow is an item as the sessions route writes it: the Media, Part
-// and Stream ids are quoted, as Plex quotes them there.
+// and Stream ids and User.id are quoted, as Plex quotes them there.
 func sessionRow(it *plexapi.Item) map[string]any {
 	m := tree(it)
+	for _, k := range historyOnly {
+		delete(m, k)
+	}
 	parts(m, func(p map[string]any) {
 		quote(p)
 		each(p["Stream"], quote)
 	})
 	each(m["Media"], quote)
+	if u, ok := m["User"].(map[string]any); ok {
+		quote(u)
+	}
 	if t, ok := m["TranscodeSession"].(map[string]any); ok {
-		flag(t, "transcodeHwRequested", it.TranscodeSession.TranscodeHwRequested)
+		ts := it.TranscodeSession
+		flag(t, "transcodeHwRequested", ts.TranscodeHwRequested)
+		flag(t, "transcodeHwFullPipeline", ts.TranscodeHwFullPipeline)
 	}
 	itemRules(m)
 	prune(m)
@@ -125,12 +138,15 @@ func historyRow(h plexapi.HistoryEntry) map[string]any {
 	return m
 }
 
-// itemRules drops an addedAt at or below 0, which plexapi's Item documents as
-// absent, and the false Stream flags trueOnly names.
+// itemRules drops the fields plexapi's Item documents as absent at zero
+// (addedAt and updatedAt at or below 0) and the false Stream flags
+// trueOnly names.
 func itemRules(m map[string]any) {
-	if n, ok := m[addedAt].(json.Number); ok {
-		if v, err := n.Int64(); err == nil && v <= 0 {
-			delete(m, addedAt)
+	for _, k := range []string{addedAt, updatedAt} {
+		if n, ok := m[k].(json.Number); ok {
+			if v, err := n.Int64(); err == nil && v <= 0 {
+				delete(m, k)
+			}
 		}
 	}
 	parts(m, func(p map[string]any) {

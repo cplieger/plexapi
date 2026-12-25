@@ -47,8 +47,9 @@ type route struct {
 
 // The sort and filter fields the fake models.
 const (
-	addedAt  = "addedAt"
-	viewedAt = "viewedAt"
+	addedAt   = "addedAt"
+	updatedAt = "updatedAt"
+	viewedAt  = "viewedAt"
 )
 
 var dataRoutes = map[string]routeKind{
@@ -383,9 +384,9 @@ func isRowCount(v string) bool {
 	return ok
 }
 
-func sortOf(field string) func(string) bool {
+func sortOf(fields ...string) func(string) bool {
 	return func(v string) bool {
-		_, ok := sortKey(v, field)
+		_, _, ok := sortKey(v, fields...)
 		return ok
 	}
 }
@@ -399,11 +400,11 @@ func listingRules(kind string, held bool) rules {
 			startParam:     isRowCount,
 			sizeParam:      isRowCount,
 			"type":         func(v string) bool { return typeWords[v] != "" && (!held || listable(kind, v)) },
-			"sort":         sortOf(addedAt),
+			"sort":         sortOf(addedAt, updatedAt),
 			"file":         func(v string) bool { return v != "" && utf8.ValidString(v) },
 			"includeGuids": func(v string) bool { return v == "1" },
 		},
-		filters: []string{addedAt},
+		filters: []string{addedAt, updatedAt},
 	}
 }
 
@@ -442,12 +443,12 @@ func listable(kind, typ string) bool {
 	return false
 }
 
-func sortKey(v, field string) (desc, ok bool) {
-	name, dir, found := strings.Cut(v, ":")
-	if !found || name != field || dir != "asc" && dir != "desc" {
-		return false, false
+func sortKey(v string, fields ...string) (field string, desc, ok bool) {
+	field, dir, found := strings.Cut(v, ":")
+	if !found || !slices.Contains(fields, field) || dir != "asc" && dir != "desc" {
+		return "", false, false
 	}
-	return dir == "desc", true
+	return field, dir == "desc", true
 }
 
 func (s *Server) listing(key string, r *http.Request) Answer {
@@ -500,9 +501,12 @@ func (s *Server) checkListing(r *http.Request, q query, kind string, held bool) 
 
 // sortItems orders by a modelled one-key sort, ties in fixture order.
 func sortItems(items []*plexapi.Item, v string) {
-	desc, _ := sortKey(v, addedAt)
+	field, desc, _ := sortKey(v, addedAt, updatedAt)
 	slices.SortStableFunc(items, func(a, b *plexapi.Item) int {
 		x, y := a.AddedAt, b.AddedAt
+		if field == updatedAt {
+			x, y = a.UpdatedAt, b.UpdatedAt
+		}
 		if desc {
 			x, y = y, x
 		}
@@ -520,6 +524,9 @@ func (s *Server) selectItems(key, word string, q query) []*plexapi.Item {
 			continue
 		}
 		if n, ok := q.filters[addedAt]; ok && it.AddedAt < n {
+			continue
+		}
+		if n, ok := q.filters[updatedAt]; ok && (it.UpdatedAt <= 0 || it.UpdatedAt < n) {
 			continue
 		}
 		out = append(out, it)
@@ -553,7 +560,7 @@ func (s *Server) historyPage(r *http.Request) Answer {
 		rows = append(rows, h)
 	}
 	if v, ok := q.values["sort"]; ok {
-		desc, _ := sortKey(v, viewedAt)
+		_, desc, _ := sortKey(v, viewedAt)
 		slices.SortStableFunc(rows, func(a, b plexapi.HistoryEntry) int {
 			if desc {
 				return cmp.Compare(b.ViewedAt, a.ViewedAt)

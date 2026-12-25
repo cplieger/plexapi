@@ -76,9 +76,9 @@ func (s *Server) cloneItems(items []plexapi.Item) []plexapi.Item {
 	out := make([]plexapi.Item, len(items))
 	for i := range items {
 		it := items[i]
-		// The wire leaves out an AddedAt at 0 or less, which the client reads
-		// as 0, so the fake filters and sorts on 0 too.
-		it.AddedAt = max(it.AddedAt, 0)
+		// The wire leaves out an AddedAt or UpdatedAt at 0 or less, which the
+		// client reads as 0, so the fake filters and sorts on 0 too.
+		it.AddedAt, it.UpdatedAt = max(it.AddedAt, 0), max(it.UpdatedAt, 0)
 		it.LastViewedAt = clonePtr(it.LastViewedAt)
 		it.ViewCount = clonePtr(it.ViewCount)
 		it.User = clonePtr(it.User)
@@ -87,9 +87,11 @@ func (s *Server) cloneItems(items []plexapi.Item) []plexapi.Item {
 		if ts := it.TranscodeSession; ts != nil {
 			c := *ts
 			c.TranscodeHwRequested = s.cloneFlag(it.RatingKey, c.TranscodeHwRequested)
+			c.TranscodeHwFullPipeline = s.cloneFlag(it.RatingKey, c.TranscodeHwFullPipeline)
 			it.TranscodeSession = &c
 		}
 		it.GUIDs = slices.Clone(it.GUIDs)
+		it.Label = slices.Clone(it.Label)
 		it.Media = slices.Clone(it.Media)
 		for m := range it.Media {
 			it.Media[m].Part = slices.Clone(it.Media[m].Part)

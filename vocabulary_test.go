@@ -59,33 +59,38 @@ func TestStreamSubtitleCodec(t *testing.T) {
 			}
 		})
 	}
-	for typ, want := range map[StreamType][2]bool{StreamTypeVideo: {}, StreamTypeAudio: {true, false}, StreamTypeSubtitle: {false, true}} {
-		s := Stream{StreamType: typ}
-		if got := [2]bool{s.IsAudio(), s.IsSubtitle()}; got != want {
-			t.Errorf("type %d: IsAudio, IsSubtitle = %v, want %v", typ, got, want)
-		}
-	}
 	if got := SubtitleCodec("SRT").Kind(); got != SubtitleUnknown {
 		t.Errorf(`SubtitleCodec("SRT").Kind() = %v, want SubtitleUnknown: Kind reads the lowercased word`, got)
 	}
 }
 
 func TestSubtitleCodecsMatchRecordedAnswers(t *testing.T) {
-	kinds := map[string]SubtitleKind{
-		"srt":          SubtitleText,
-		"smi":          SubtitleText,
-		"vtt":          SubtitleText,
-		"webvtt":       SubtitleText,
-		"mov_text":     SubtitleText,
-		"ass":          SubtitleStyled,
-		"ssa":          SubtitleStyled,
-		"pgs":          SubtitleImage,
-		"vobsub":       SubtitleImage,
-		"idx":          SubtitleImage,
-		"dvb_subtitle": SubtitleImage,
+	constants := []struct {
+		c    SubtitleCodec
+		word string
+		kind SubtitleKind
+	}{
+		{SubtitleCodecSRT, "srt", SubtitleText},
+		{SubtitleCodecSMI, "smi", SubtitleText},
+		{SubtitleCodecVTT, "vtt", SubtitleText},
+		{SubtitleCodecWebVTT, "webvtt", SubtitleText},
+		{SubtitleCodecMovText, "mov_text", SubtitleText},
+		{SubtitleCodecASS, "ass", SubtitleStyled},
+		{SubtitleCodecSSA, "ssa", SubtitleStyled},
+		{SubtitleCodecPGS, "pgs", SubtitleImage},
+		{SubtitleCodecVobSub, "vobsub", SubtitleImage},
+		{SubtitleCodecIDX, "idx", SubtitleImage},
+		{SubtitleCodecDVB, "dvb_subtitle", SubtitleImage},
 	}
-	if len(subtitleKinds) != len(kinds) {
-		t.Errorf("the kind table holds %d words, want these %d", len(subtitleKinds), len(kinds))
+	if len(subtitleKinds) != len(constants) {
+		t.Errorf("the kind table holds %d words, want the %d constants", len(subtitleKinds), len(constants))
+	}
+	kinds := map[string]SubtitleKind{}
+	for _, tc := range constants {
+		if string(tc.c) != tc.word || tc.c.Kind() != tc.kind {
+			t.Errorf("constant %q: Kind %v, want the word %q of kind %v", tc.c, tc.c.Kind(), tc.word, tc.kind)
+		}
+		kinds[tc.word] = tc.kind
 	}
 	files, err := filepath.Glob(filepath.Join("testdata", "answers", "*.json"))
 	if err != nil {
@@ -130,7 +135,7 @@ func TestSubtitleCodecsMatchRecordedAnswers(t *testing.T) {
 						seen[s.Codec] = true
 						want, ok := kinds[s.Codec]
 						if !ok {
-							t.Errorf("%s: recorded subtitle word %q has no kind", filepath.Base(f), s.Codec)
+							t.Errorf("%s: recorded subtitle word %q has no constant", filepath.Base(f), s.Codec)
 						}
 						if got := decoded.SubtitleCodec(); string(got) != s.Codec || got.Kind() != want {
 							t.Errorf("%s: recorded %q: SubtitleCodec() = %q of kind %v, want kind %v", filepath.Base(f), s.Codec, got, got.Kind(), want)
@@ -142,7 +147,7 @@ func TestSubtitleCodecsMatchRecordedAnswers(t *testing.T) {
 	}
 	for c := range subtitleKinds {
 		if !seen[string(c)] {
-			t.Errorf("codec word %q is in no recorded answer", c)
+			t.Errorf("codec constant %q is in no recorded answer", c)
 		}
 	}
 }
