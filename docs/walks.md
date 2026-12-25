@@ -28,7 +28,7 @@ No walk proves that an item is gone. An answer does not say which server wrote i
 An `*IncompleteReadError` comes after the rows that were read. `Stop` says why, `Read` how many came and `Total` the highest count an answer gave, 0 for the history.
 
 | `Stop` | What happened |
-|---|---|
+| --- | --- |
 | `StopNoTotal` | An answer had rows but no `totalSize`, after one that counted more |
 | `StopBelowTotal` | An answer had no row before the count was reached |
 | `StopRowLimit` | The list has, or is counted to have, more rows than `MaxListRows` |

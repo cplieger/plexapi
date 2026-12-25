@@ -55,7 +55,7 @@ Under `Paced(ctx, wait)` every try of a request calls `wait` first, a second try
 Each error of a call begins with the method and the route as it is written here, such as `GET /library/metadata/{key}`. `httpclient.IsTransient(err)` says whether trying again can help.
 
 | What happened | Error |
-|---|---|
+| --- | --- |
 | A status that is not 2xx | `*rest.RefusedError` with a `*httpclient.StatusError` in it. `Code` is the status: 401 for a wrong token, 404 for an unknown item, section or part |
 | Plex's own 404 for a route that names none of these | `ErrRouteNotServed`, with the `*rest.RefusedError` in it |
 | A redirect to somewhere that is not below the address, for a read | `*httpclient.RedirectRefusedError` |
