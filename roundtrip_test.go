@@ -58,9 +58,9 @@ func captured(t *testing.T, name string) plextest.Answer {
 	return plextest.Answer{Header: h, Body: rec.Body, Status: rec.Status}
 }
 
-func episode(k int, updated int64) plexapi.Item {
+func episode(k int) plexapi.Item {
 	return plexapi.Item{
-		RatingKey: strconv.Itoa(k), Type: plexapi.TypeEpisode, AddedAt: 100 + int64(k), UpdatedAt: updated,
+		RatingKey: strconv.Itoa(k), Type: plexapi.TypeEpisode, AddedAt: 100 + int64(k),
 		Media: []plexapi.Media{{ID: plexapi.FlexInt(k), Part: []plexapi.Part{{ID: plexapi.FlexInt(1000 + k), File: "/tv/e" + strconv.Itoa(k) + ".mkv"}}}},
 	}
 }
@@ -72,7 +72,7 @@ func showServer(t *testing.T, n int) *plextest.Server {
 	s.SetSections(plexapi.Section{Key: "2", Type: plexapi.SectionTypeShow, Title: "TV"})
 	items := make([]plexapi.Item, n)
 	for k := range items {
-		items[k] = episode(k, 0)
+		items[k] = episode(k)
 	}
 	s.SetItems("2", items...)
 	return s
@@ -136,7 +136,7 @@ func TestSectionListingsRoundTrip(t *testing.T) {
 	t.Run("count", func(t *testing.T) {
 		s := plextest.New(t)
 		s.SetSections(plexapi.Section{Key: "2", Type: plexapi.SectionTypeShow})
-		s.SetItems("2", episode(1, 0), episode(2, 0), episode(3, 0), plexapi.Item{RatingKey: "50", Type: "show"})
+		s.SetItems("2", episode(1), episode(2), episode(3), plexapi.Item{RatingKey: "50", Type: "show"})
 		c := client(t, s)
 		episodes, err := c.CountSectionItems(t.Context(), "2", plexapi.MetadataTypeEpisode)
 		if err != nil || episodes != 3 {
@@ -166,25 +166,6 @@ func TestSectionListingsRoundTrip(t *testing.T) {
 		}
 		wantLines(t, s, "GET /library/sections/2/all?type=4&file=%2Ftv%2Fe1.mkv&X-Plex-Container-Start=0&X-Plex-Container-Size=100")
 	})
-}
-
-func TestUpdatedSinceRoundTrip(t *testing.T) {
-	s := plextest.New(t)
-	s.SetSections(plexapi.Section{Key: "2", Type: plexapi.SectionTypeShow})
-	s.SetItems("2", episode(1, 300), episode(2, 100), episode(3, 0), episode(4, 200))
-	var keys []string
-	for it, err := range client(t, s).UpdatedSince(t.Context(), "2", plexapi.MetadataTypeEpisode, 150, 50) {
-		if err != nil {
-			t.Fatalf("UpdatedSince: %v", err)
-		}
-		keys = append(keys, it.RatingKey)
-	}
-	if !slices.Equal(keys, []string{"4", "1"}) {
-		t.Errorf("UpdatedSince keys = %q, want 4 then 1, oldest update first", keys)
-	}
-	if got := s.Requests(); len(got) == 0 || got[0] != "GET /library/sections/2/all?type=4&sort=updatedAt:asc&updatedAt>=150&includeGuids=1&X-Plex-Container-Start=0&X-Plex-Container-Size=50" {
-		t.Errorf("first request = %q", got)
-	}
 }
 
 func TestWalkSectionItemsRoundTrip(t *testing.T) {
@@ -623,9 +604,6 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			return err
 		},
 		"UpdateStatus": func(ctx context.Context, c *plexapi.Client) error { _, err := c.UpdateStatus(ctx); return err },
-		"UpdatedSince": func(ctx context.Context, c *plexapi.Client) error {
-			return first(c.UpdatedSince(ctx, "1", plexapi.MetadataTypeMovie, 0, 5))
-		},
 		"WalkHistory": func(ctx context.Context, c *plexapi.Client) error {
 			return first(c.WalkHistory(ctx, 0, plexapi.Page{Size: 5}))
 		},
@@ -659,7 +637,6 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			_, err := c.FetchDirectory[plexapi.Section](ctx, plexapi.SectionsPath())
 			return err
 		},
-		"UpdatedSincePath": list(plexapi.UpdatedSincePath("1", plexapi.MetadataTypeMovie, 0)),
 	}
 	gotMethods, gotBuilders := exported(t)
 	for _, name := range gotMethods {

@@ -83,10 +83,6 @@ func callEveryRoute(ctx context.Context, c *Client) {
 		_ = err
 		break
 	}
-	for _, err := range c.UpdatedSince(ctx, "1", 1, 1700000000, 10) {
-		_ = err
-		break
-	}
 	for _, err := range c.WalkHistory(ctx, 1700000000, Page{Size: 10}) {
 		_ = err
 		break
