@@ -17,7 +17,7 @@ between the version you pin and the one you are moving to, run
 
 ## A context paces each request attempt, and the walks take no wait
 
-- `WalkSectionItems`, `UpdatedSince` and `WalkHistory` no longer take a `wait` argument. To pace a walk, read it under `plexapi.Paced(ctx, wait)` and drop the argument. Where you passed `nil`, drop it.
+- `WalkSectionItems` and `WalkHistory` no longer take a `wait` argument. To pace a walk, read it under `plexapi.Paced(ctx, wait)` and drop the argument. Where you passed `nil`, drop it.
 - The wait has the type `func(context.Context)` and returns nothing. Where your wait returned an error to stop a walk, cancel the walk's context and return instead. A wait must also return once its context ends. The request then ends with the context's error.
 - The wait now runs before each request attempt whose context carries it, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times. Any server call under a `Paced` context waits this way, not only a walk, and [Pacing requests](how-it-works.md#pacing-requests) says which attempts carry the wait.
 - Under `WithHTTPClient`, `New` copies your client's fields, keeps sharing its jar and transport, and wraps that transport for pacing. It never changes your client, and a change you make to your client's fields after `New` no longer reaches the plexapi client.
@@ -119,6 +119,14 @@ so coming from v3.0.0, apply every v3.1.0 section below as well.
   `plexapi.New(serverURL, plexapi.Token(token))` becomes
   `plexapi.New(serverURL, masked.NewSecret(token))`, and the same goes for `ForToken` and `NewTV`.
   A token you already hold as a `masked.Secret` passes as it is.
+- `UpdatedSince` and `UpdatedSincePath` are gone, and `plextest` no longer answers the `updatedAt`
+  filter and sort they sent. Read the section with `WalkSectionItems` and keep the items whose
+  `UpdatedAt` is at or after your time.
+  - The items come in the server's order, not oldest change first.
+  - An item with no `updatedAt`, which the old filter left out, arrives with 0.
+  - A section that changes during the walk can hide an item from it ([walks](walks.md)). So do not
+    resume from the largest `UpdatedAt` you have read: compare the whole section with what you
+    stored, on every read.
 - `Client.Token()` returns a `masked.Secret`. Compare two tokens with `a.Equal(b)` in place of `==`,
   key an in-memory map on `Key()`, and call `Reveal()` only where you set the `X-Plex-Token` header
   of your own WebSocket dial.
@@ -211,14 +219,12 @@ Steps:
 - **A paged read against a server that advertises no `totalSize` at all now ends on
   `StopEndUnconfirmed`**, where it used to end with a nil error. `WalkSectionItems`, `SectionItems`
   and `WalkHistory` hand over every row such a server gave and report that no count of the read
-  placed them. `UpdatedSince` reaches that stop on a first answer listing no row alone, every other
-  answer under no count ending it with a plain error that hands no row over. That stop is the end of
-  this dialect rather than a failure: keep the rows and record what you built from them as
-  unconfirmed.
+  placed them. That stop is the end of this dialect rather than a failure: keep the rows and record
+  what you built from them as unconfirmed.
 - **An answer listing no row counts as that end too, the read's first answer included, from offset
   0 or an offset its first answer named**. An envelope carrying no `totalSize` beside no rows leaves
   the emptiness unmeasured. So `{"MediaContainer":{"size":0}}` now reports `StopEndUnconfirmed` on
-  all four reads from those offsets, instead of a complete walk of nothing. A consumer that
+  all three reads from those offsets, instead of a complete walk of nothing. A consumer that
   published "empty" off a nil end would have published it for a library holding thousands; a rowless
   answer counting 0 still ends such a read complete. A resumed read whose first answer does not name
   its offset reports `StopWindowUnconfirmed` instead.
@@ -291,12 +297,11 @@ Steps:
 - `WithMaxListRows` is new, defaulting to `DefaultMaxListRows`: the rows one paged listing read may
   hold, counted from its own `page.Start` so a resumed window is judged by its own rows.
   Every paged read ends on `StopRowLimit` rather than reading out a count above it, unless one
-  answer already delivered the listing whole. `UpdatedSince` is held to it too, so that walk now
-  has one `*IncompleteReadError` end where it had none.
+  answer already delivered the listing whole.
   Raise it for a library genuinely larger than the default; its derivation is in its own
   documentation.
 - Every section listing read now sends `includeGuids=1`, so the rows from `SectionItems`,
-  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince` ask for their external
+  `SectionItemsPage`, `WalkSectionItems` and `RecentlyAdded` ask for their external
   `Guid` array, with no read left out. A test or proxy rule that pins those request strings has to
   be updated; nothing in the decoded rows was removed. It is the same request count as before, and
   a listing row measures 2.6 KB plain against 66 bytes for two identifiers, under a 40 MB cap
@@ -348,22 +353,6 @@ Steps:
 - So no page of that route is evidence of a repeat, and the walk reads on rather than being cut
   short by one that never happened. A `historyKey` past the 512 bytes `HistoryEntry.HistoryKey`
   carries is dropped rather than cut, that bound being on what the field hands you.
-- `UpdatedSince` reports two stops: `StopRowLimit` at the row cap, and `StopEndUnconfirmed` for a
-  first answer listing no row under no `totalSize`. Every other end short of the listing is a plain
-  error, and what else changed for it is the `includeGuids=1` above and one error arm.
-- It still ends with a plain error for a server advertising no `totalSize` beside rows, and for a
-  later answer of the same read listing no row under none. The bound it stops an endless listing at
-  is the first answer's count plus `size`, so an answer under no count says nothing bounds the read
-  unless it is the first and lists no row. `WalkSectionItems`, `SectionItems` and `WalkHistory`
-  page such a server out instead and end on `StopEndUnconfirmed`, every row handed over.
-- The new arm names a bound that cannot move. Each request asks for the rows of the current
-  `updatedAt` second already read plus `size`. One second holding more rows than
-  `WithMaxListBodyBytes` can carry, about 15,500 at 2.7 KB a row, fails every attempt with
-  `*ResponseTooLargeError` whatever `size` the caller passes.
-- That error is now wrapped with what it means: the rows already read at the bound ride in every
-  further request of that walk, so they are the floor of its window. Ask for a smaller `size`
-  wherever `size` is the larger term, raise `WithMaxListBodyBytes` where that floor outgrows the cap
-  on its own, or rebuild the section with `WalkSectionItems`.
 - Nothing about identity pinning moves into the library. `plex-language-sync`, `plex-exporter` and
   `tautulli-remap` keep checking `Identity`'s `machineIdentifier` themselves, because no listing or
   by-key answer names the server that answered it, so plexapi cannot do it for them. What this
@@ -391,7 +380,6 @@ Steps:
 A GUID search no longer quotes a server-written key back into its error.
 
 - `ShowForEpisodeGUID` answers `*UnknownAnswerError` with code 200 for a match whose `grandparentRatingKey` is not a canonical rating key, where it returned an untyped error. `IsUnknownAnswer` now matches it, and `IsTransient` answers false. Its message names the rating key rule and no longer quotes the key.
-- An updated-since walk that refuses a page no longer names the row's rating key when the server repeats a row or ignores the `updatedAt` filter or sort. The message names the rule and the `updatedAt` values it compared.
 
 Decode errors no longer quote what the answer wrote. A server or a proxy chooses those bytes, so any of them could hold a credential.
 
@@ -483,7 +471,7 @@ Steps:
   `string(path)` becomes `path.String()`.
 - `Client.Sections` and `Client.FetchDirectory` now require the `MediaContainer` envelope the
   directory rows live in, and so does every other read: `SectionItems`,
-  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `CountSectionItems`,
+  `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `CountSectionItems`,
   `Children`, `AllLeaves`, `ItemsByGUID`, `ShowForEpisodeGUID`, `Sessions`, `History`,
   `WalkHistory`, `Metadata`, `FetchMetadata`, `FetchMetadataList`, `FetchMetadataByKey`,
   `Accounts`, `AdminAccount`, `Activities`, `StatisticsResources`, `StatisticsBandwidth`,
@@ -666,18 +654,12 @@ Steps:
   above covers, the two lists below are every value any error or log line in this package still
   renders with its own text. Caller-supplied, and all of them numbers:
 
-  - the metadata type and the updated-since bound an updated-since listing refuses
-    (`UpdatedSincePath`)
-  - the start and size of a page that is refused (`Page.validate`, `walkUpdated`)
-  - the updated-since bound a paging check names when a server sends an empty page, sends no unread
-    row, or sends a listing that keeps growing (`updatedWalk.check`, `updatedWalk.advance`)
+  - the start and size of a page that is refused (`Page.validate`)
 
   Answer-carried, so they come from the server rather than from you:
 
-  - the `updatedAt` of the row a paging check refuses, when a server ignores the `updatedAt` filter
-    or sort or sends a row with no rating key (`updatedWalk.check`)
   - the row counts, page offsets and listing totals the paging checks compare (`walkPage`,
-    `pager.advance`, `updatedWalk.check`, `updatedWalk.advance`)
+    `pager.advance`)
   - the status code and the byte limit the typed errors name (`*StatusError`,
     `*ResponseTooLargeError`)
   - the line a malformed `SharedServers` document broke on

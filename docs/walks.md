@@ -1,6 +1,6 @@
 # Walking a large listing
 
-This page covers the calls that read a listing too large for one answer, for developers who page through a section or read what changed in it. `WalkSectionItems` and `WalkHistory` page by offset, and `UpdatedSince` reads the items changed since a time. Each returns an iterator that yields one row at a time, or one error that ends the walk.
+This page covers the calls that read a listing too large for one answer, for developers who page through a section or watch history. `WalkSectionItems` and `WalkHistory` page by offset. Each returns an iterator that yields one row at a time, or one error that ends the walk.
 
 `SectionItems` pages the same way behind a slice, and the rule below covers it too. `RecentlyAdded` and `History` are the two listing reads that do not page, for reasons this page states.
 
@@ -107,9 +107,7 @@ Both refuse an envelope whose `totalSize` counts fewer rows than it listed, ever
 
 A count is the whole of what `CountSectionItems` reads, so an envelope carrying no `totalSize` at all counts nothing there and the call answers `*UnknownAnswerError` with code 200 rather than the number 0. A zero would say the section holds no item, and `{"MediaContainer":{"size":0}}` is what an intermediary that strips the field writes for a section holding thousands.
 
-`UpdatedSince` cannot read a listing whose answers carry no `totalSize`. The bound it stops an endless listing at is a count plus `size`, so an answer under no count ends it with a plain error, a later answer listing no row included. Only its first answer listing no row under none ends it on `StopEndUnconfirmed` instead, as the paged reads end there: nothing measured that listing's emptiness either. So it reports two stops, that one and `StopRowLimit` at the row cap, and every other end short of the listing is a plain error.
-
-No read here turns such a server's sections into a complete listing. `WalkSectionItems`, `SectionItems` and `WalkHistory` page one out and end on `StopEndUnconfirmed`, and `UpdatedSince` reports that stop for a first answer listing no row under no count. A paged read resumed at an offset its first answer did not name reports `StopWindowUnconfirmed` there instead. Each hands over every row it was given while reporting that no count of its own placed it.
+No read here turns such a server's sections into a complete listing. `WalkSectionItems`, `SectionItems` and `WalkHistory` page one out and end on `StopEndUnconfirmed`. A paged read resumed at an offset its first answer did not name reports `StopWindowUnconfirmed` there instead. Each hands over every row it was given while reporting that no count of its own placed it.
 
 ## Pacing a walk
 
@@ -122,7 +120,7 @@ No read here turns such a server's sections into a complete listing. `WalkSectio
 
 - `WalkSectionItems(key, type, page)` returns an iterator over a section from `page.Start`, `page.Size` items per request, so no single answer holds the whole section. It ends having read out the rows at or past that offset, `totalSize` of them from offset 0. The first error ends the walk and is yielded once.
 - If the listing keeps growing, the walk ends with an error. Its bound is the rows its first counted answer advertised at or past `page.Start`, plus `page.Size`, so a read resumed at offset 500 of a 1000-row listing ends after 500 rows and one page more. The page that crosses the bound is still read in full. The bound counts items, not requests, so a server sending pages shorter than `page.Size` is read in full too.
-- An item added, removed or updated during a walk can be skipped or read twice. These reads send no sort, so the order is the server's default and unmeasured: a listing that changes between two requests can shift a row across the window either way. A row handed over twice ends the walk on `StopUnidentified`, whether or not its answers counted rows; a row deleted while another arrives leaves a complete end that missed one. Reconcile by reading the section out again, or by resuming an incremental poll from the largest `updatedAt` it returned.
+- An item added, removed or updated during a walk can be skipped or read twice. These reads send no sort, so the order is the server's default and unmeasured: a listing that changes between two requests can shift a row across the window either way. A row handed over twice ends the walk on `StopUnidentified`, whether or not its answers counted rows; a row deleted while another arrives leaves a complete end that missed one. Reconcile by reading the section out again.
 - A walk can tell that a server ignored the page size when a page holds more rows than asked. Every page after the first like that ends the walk with a plain error, because the rows it never sent cannot be stepped over. A first page like that ends the walk too, with an error when it ends short of its `totalSize`.
 - A walk can tell that a server ignored the start offset too. A page from an offset past row 0 whose rows end past `totalSize` is not the window that offset asked for, whatever its size. The walk then returns only an error, without that page's rows. `SectionItemsPage` refuses such an answer the same way. An answer listing no row is exempt, that being how a listing which shrank below the offset answers.
 - A server ignoring the offset while answering every page with the same rows is caught by the repeated page instead (`StopNoProgress`), whether or not its envelopes count rows.
@@ -133,6 +131,8 @@ No read here turns such a server's sections into a complete listing. `WalkSectio
 - The repeated-page stop is reported on no history answer, and the read goes on to an answer that lists no row. A first answer of that shape under a `totalSize` of 0 or more ends the walk with no error, from offset 0 or an offset it named. Any other answer listing no row ends it on `StopWindowUnconfirmed` where the walk was resumed at an offset its first answer did not name, and on `StopEndUnconfirmed` otherwise. A server stuck at one window ends that walk at the row cap.
 - A `historyKey` longer than the 512 bytes `HistoryEntry.HistoryKey` carries is dropped rather than cut, that bound being on what the field hands you.
 - `SectionItems`, `SectionItemsPage` and `WalkSectionItems` return a section in the server's default order. Sending a sort would fix that order, which is what makes an offset a window of anything. The only sort measured on this route was measured on a video section. A sort field the route does not know answers 500, and these reads cover every section kind. So no sort goes out until the missing captures land, and `testdata/README.md` records them as owed.
+- Every section listing read asks for each row's external `Guid` array, which costs no extra request, only the identifiers' bytes in each answer.
+- What a row carrying that array holds is measured on the by-key answer, where an empty array says the item has no external identifier. Whether the listing route honours the parameter is not measured, and the capture is owed in `testdata/README.md`. Until it lands, read a blank `Guid` array from a listing row as unmeasured rather than as an item without identifiers, and confirm it by key. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch `README.md` documents, asks the plain listing and gets rows without that array.
 - `WalkHistory` pages through watch history by offset too, with the ends of a route whose count is not weighed, as the bullet above states. [How plexapi works](how-it-works.md#sessions-history-and-server-calls) covers what it returns.
 - The section listing route and the history route are not interchangeable, so the two walks send different queries. `/status/sessions/history/all` answers 400 to any comma-bearing sort, measured, so the history walk sends `sort=viewedAt:asc` alone and has no order inside a tied `viewedAt` second. A section page sends no sort at all.
 - The two ends differ there: a section read whose rows' identities do not add up ends on `StopUnidentified`, or on `StopNoProgress` for a whole page repeated. A history read has neither a measured identity nor a measured count, so it reads on to an answer that lists no row and reports that end as unconfirmed. Only a first answer listing no row under a count of 0 or more, at offset 0 or an offset it named, ends it with no error.
@@ -141,48 +141,17 @@ No read here turns such a server's sections into a complete listing. `WalkSectio
 
 A read that pages a listing stops at `WithMaxListRows` rows (default `DefaultMaxListRows`), counting the rows it reads and the count its answers advertise for the rows at or past its own offset. A read resumed deep into a listing is judged by that window rather than by the listing it was cut from, so a window inside the cap is read out whatever the whole listing counts.
 
-Every paged listing read is held to it, with no exception: `SectionItems`, `WalkSectionItems`, `WalkHistory` and `UpdatedSince`. `SectionItemsPage` and `RecentlyAdded` read one answer bounded by the caller's own window and `WithMaxListBodyBytes` instead.
+Every paged listing read is held to it, with no exception: `SectionItems`, `WalkSectionItems` and `WalkHistory`. `SectionItemsPage` and `RecentlyAdded` read one answer bounded by the caller's own window and `WithMaxListBodyBytes` instead.
 
 The cap bounds what a read may go on accumulating, so an answer that delivered every row the listing advertised is never weighed against it. A listing that arrives whole in one answer is handed over complete however far its count sits above the cap, because there is nothing left for a further request to add.
 
 The cap is where a read stops rather than a bound on the rows already in hand. An offset read still under the cap asks for the next window, so it hands over the cap plus that answer's rows and yields the answer that reached the cap. Where an advertised count alone passed the cap, such a read ends with `Read` below the cap, having yielded the rows that answer did carry.
 
-Every one of those ends is `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force, `UpdatedSince`'s included. So no server's `totalSize` decides how many answers one read asks for: a `totalSize` of five million rows stops the read instead of being read out. What one answer may hold is the read cap its own path carries, `WithMaxListBodyBytes` for the section listing reads and `WithMaxBodyBytes` for `WalkHistory`. The cap is also the backstop under which a listing that never ends cannot be paged for ever.
+Every one of those ends is `*IncompleteReadError` with `Stop` `StopRowLimit` and `Limit` the cap in force. So no server's `totalSize` decides how many answers one read asks for: a `totalSize` of five million rows stops the read instead of being read out. What one answer may hold is the read cap its own path carries, `WithMaxListBodyBytes` for the section listing reads and `WithMaxBodyBytes` for `WalkHistory`. The cap is also the backstop under which a listing that never ends cannot be paged for ever.
 
 Raise it with `WithMaxListRows` for a library genuinely larger than the default, or walk the listing with `WalkSectionItems`, which holds one page at a time whatever the cap. The walk still stops at the cap, so a library above it needs the option either way.
 
 The cap counts rows rather than requests, which matters when a server answers very few rows per page. A read that weighs no count, whose answers carry one row each, is asked for the cap plus one times: 200,001 requests at the default before `StopRowLimit` ends it. A read that weighs one stops sooner, the count being weighed against the cap on the answer carrying it. A caller sizing a request budget takes its worst case from the cap it sets, not from the listing's size.
-
-## Changes since a time
-
-- `UpdatedSince(key, type, sinceUnix, size)` returns an iterator over a section's movies (`MetadataTypeMovie`) or episodes (`MetadataTypeEpisode`) whose `updatedAt` is at or after a time, oldest change first. Plex moves `updatedAt` on a file upgrade, a rescan and a metadata change. Every request brings up to `size` new items.
-- Each request starts again at the first item of the newest `updatedAt` the walk has returned. It skips the items of that second it has already returned, by their rating key. So an item updated, added or removed during the walk never makes it skip another. An item updated during the walk comes again at its new place.
-- Inside one second, each request also makes room for the items of that second already returned. A second shared by many items costs larger requests. Every section listing read asks for each row's external `Guid` array, `UpdatedSince` included, which costs no extra request, only the identifiers' bytes in each answer.
-- What a row carrying that array holds is measured on the by-key answer, where an empty array says the item has no external identifier. Whether the listing route honours the parameter is not measured, and the capture is owed in `testdata/README.md`. Until it lands, read a blank `Guid` array from a listing row as unmeasured rather than as an item without identifiers, and confirm it by key. A caller passing `SectionItemsPath` to `FetchMetadataList` itself, the escape hatch `README.md` documents, asks the plain listing and gets rows without that array.
-- Code that stores the largest `updatedAt` it has read and resumes from it reads the items of that second again. The request sends `sort=updatedAt:asc`, one key, so a second shared by several items has no order of its own. The walk skips the rows of that second it has already returned by rating key rather than relying on one.
-
-## Items with no updatedAt never reach an incremental walk
-
-Plex's `updatedAt>=N` filter excludes every row that carries no `updatedAt` at all, for any bound including 0. On the captured section, 4461 items answer unfiltered and 4455 answer `updatedAt>=0`: the six rows missing are exactly the six with no `updatedAt`.
-
-So such an item can never reach a consumer through `UpdatedSince`, however far back the bound goes, and no error is raised for it anywhere, which is why it is written here. Only a full `WalkSectionItems` read of the section sees it. An index built from incremental polls alone stays blind to those items, so rebuild the section with `WalkSectionItems` on a schedule, or whenever the section's `CountSectionItems` disagrees with what the index holds.
-
-## When UpdatedSince stops with an error
-
-`UpdatedSince` ends with an error instead of leaving a gap. These answers end it:
-
-- an item below the bound, or items out of order
-- an item with no rating key, or one rating key twice
-- more items than asked, or more rows than its `totalSize` counts
-- any answer under no `totalSize` at all, unless it is the first answer and lists no row, which ends the read on `StopEndUnconfirmed` instead
-- no item while its `totalSize` counts some
-- no item the walk has not returned yet.
-
-It also ends with an error once it has returned `size` items more than the first answer's `totalSize`. A `size` below 1 is an error before any request. A failed request ends it as it ends `WalkSectionItems`, and an answer larger than the read cap is `*ResponseTooLargeError`. Two ends of this walk are `*IncompleteReadError`: `StopRowLimit` at the row cap, and `StopEndUnconfirmed` for a first answer listing no row under no `totalSize`. Every other end short of the listing is one of the plain errors above.
-
-One `updatedAt` second can wedge the bound, and a smaller `size` cannot free it once that second's own rows outgrow the read cap. Each request asks for the rows of that second already read plus `size`. A second holding more rows than `WithMaxListBodyBytes` can carry, about 15,500 at the 2.7 KB a row measures, fails every attempt with `*ResponseTooLargeError` whatever `size` is. The bound never moves past it.
-
-The walk wraps that error with what it means: the rows already read at the bound are the floor of every further request's window. So ask for a smaller `size` wherever `size` is the larger term, and raise `WithMaxListBodyBytes` where that floor outgrows the cap on its own. Reading the section out with `WalkSectionItems` has no such window, paging by offset instead.
 
 ## A complete walk is evidence, not proof
 

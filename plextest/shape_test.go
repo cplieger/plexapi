@@ -219,14 +219,14 @@ func shape(t *testing.T, name string, got reply, want []byte, rowsKey string) {
 	same(t, name, m, g.MediaContainer[rowsKey], w.MediaContainer[rowsKey])
 }
 
-func TestShapeUpdatedSince(t *testing.T) {
+func TestShapeSectionRows(t *testing.T) {
 	want := readFixture(t, "updated-since.json")
 	var typed envelope
 	decodeNumbers(t, want, &typed)
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "2", Type: "show"})
 	s.SetItems("2", typed.MediaContainer.Metadata...)
-	got := do(t, s, "GET /library/sections/2/all?type=4&sort=updatedAt:asc&updatedAt>=1792200404&X-Plex-Container-Start=0&X-Plex-Container-Size=50", true)
+	got := do(t, s, "GET /library/sections/2/all?type=4&X-Plex-Container-Start=0&X-Plex-Container-Size=50", true)
 	shape(t, "updated-since", got, want, "Metadata")
 }
 

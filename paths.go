@@ -121,38 +121,6 @@ func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (Li
 	}, nil
 }
 
-// UpdatedSincePath returns a section's listing path filtered server-side to
-// items of metadataType (MetadataTypeMovie or MetadataTypeEpisode) whose
-// updatedAt is at or after sinceUnix, oldest update first, asking for each
-// row's external GUIDs as every section listing read does. It refuses an
-// invalid section key, any other metadata type and a negative bound.
-func UpdatedSincePath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
-	if err := section.Validate(); err != nil {
-		return ListPath{}, err
-	}
-	if metadataType != MetadataTypeMovie && metadataType != MetadataTypeEpisode {
-		return ListPath{}, refuse("invalid metadata type %d for an updated-since listing", metadataType)
-	}
-	if sinceUnix < 0 {
-		return ListPath{}, refuse("invalid updated-since bound %d", sinceUnix)
-	}
-	return updatedSincePath(section, metadataType, sinceUnix), nil
-}
-
-func updatedSincePath(section RatingKey, metadataType int, sinceUnix int64) ListPath {
-	return ListPath{
-		path: fmt.Sprintf("/library/sections/%s/all?type=%d&sort=updatedAt:asc&updatedAt>=%d&includeGuids=1",
-			section.String(), metadataType, sinceUnix),
-		kind: callByObject,
-	}
-}
-
-func updatedSincePagePath(section RatingKey, metadataType int, sinceUnix int64, size int) ListPath {
-	p := updatedSincePath(section, metadataType, sinceUnix)
-	p.path += fmt.Sprintf("&X-Plex-Container-Start=0&X-Plex-Container-Size=%d", size)
-	return p
-}
-
 // metadataPath returns the metadata endpoint path for one library item,
 // validating the key first. The endpoint is polymorphic: the same path
 // returns a movie, show, season, or episode depending on the key. Unexported,

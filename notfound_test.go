@@ -723,14 +723,6 @@ func builder404Rows() []builder404Row {
 			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
 			return err
 		}},
-		{name: "UpdatedSincePath", kind: callByObject, call: func(t *testing.T, c *Client) error {
-			p, err := UpdatedSincePath("99999999", MetadataTypeEpisode, 1700000000)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = c.FetchMetadataList[consumerItem](t.Context(), p)
-			return err
-		}},
 	}
 }
 
@@ -1125,16 +1117,6 @@ func rowReads() []rowRead {
 		{name: "RecentlyAdded", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
 			rows, err := c.RecentlyAdded(t.Context(), "5", MetadataTypeEpisode, 1700000000)
 			return len(rows), err
-		}},
-		{name: "UpdatedSince", path: "GET /library/sections/5/all", paged: true, call: func(t *testing.T, c *Client) (int, error) {
-			n := 0
-			for _, err := range c.UpdatedSince(t.Context(), "5", MetadataTypeEpisode, 1700000000, 100) {
-				if err != nil {
-					return n, err
-				}
-				n++
-			}
-			return n, nil
 		}},
 		{name: "CountSectionItems", path: "GET /library/sections/5/all", call: func(t *testing.T, c *Client) (int, error) {
 			count, err := c.CountSectionItems(t.Context(), "5", MetadataTypeEpisode)

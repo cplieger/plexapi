@@ -45,11 +45,10 @@ episodes, err := client.AllLeaves(ctx, "1345") // every episode of a show
 sessions, err := client.Sessions(ctx)
 history, err := client.History(ctx, time.Now().Add(-24*time.Hour).Unix())
 
-// Episodes Plex changed since a time, an upgraded file included, oldest
-// change first, 500 per request.
-for ep, err := range client.UpdatedSince(ctx, "2", plexapi.MetadataTypeEpisode, since, 500) {
+// Every episode of a large section, 500 per request.
+for ep, err := range client.WalkSectionItems(ctx, "2", plexapi.MetadataTypeEpisode, plexapi.Page{Size: 500}) {
 	if err != nil { ... }
-	since = max(since, ep.UpdatedAt)
+	index(ep)
 }
 
 // Ask Plex to refresh one item's metadata; the retry loop never resends
@@ -101,10 +100,10 @@ client, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token), plexapi.Wi
 
 - `New(baseURL, token, ...Option)` builds a server client. The base URL can carry a path prefix, such as `https://proxy.example/plex` for Plex behind a reverse proxy at a sub-path, and every request goes under it, with or without a trailing slash. `ForToken` gives the same server and connection pool another user's token.
 - Options are `WithCACertPEM`, `WithProxy`, `WithMaxAttempts`, `WithBaseDelay`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxListBodyBytes`, `WithMaxListRows`, `WithLogger`, `WithObserver` and `WithHTTPClient`. `NewTV` takes `WithTVProxy`, `WithTVBaseURL` and `WithTVHTTPClient`.
-- Library reads are `Sections`, `SectionItems`, `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `UpdatedSince`, `Metadata`, `Children`, `AllLeaves`, `ItemsByFile`, `ItemsByGUID`, `ShowForEpisodeGUID` and `CountSectionItems`.
+- Library reads are `Sections`, `SectionItems`, `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded`, `Metadata`, `Children`, `AllLeaves`, `ItemsByFile`, `ItemsByGUID`, `ShowForEpisodeGUID` and `CountSectionItems`.
 - Activity and server reads are `Sessions`, `History`, `WalkHistory`, `Activities`, `UpdateStatus`, `Identity`, `Accounts`, `AdminAccount`, `Providers`, `StatisticsResources` and `StatisticsBandwidth`.
 - Writes are `SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles` and `RefreshMetadata`. `NewTV(token)` builds the plex.tv client, whose `SharedServers(machineID)` lists a server's shared users from plex.tv.
-- `WalkSectionItems` and `WalkHistory` read a large listing one `Page` at a time, `SectionItems` reads a whole section out through pages, and `UpdatedSince` reads only what changed. `RecentlyAdded` and `History` are the two listing reads that stay a single capped answer and report no completeness. No capture measures an order `RecentlyAdded`'s offsets would compose under, and `History` answers one window rather than a listing. Page history with `WalkHistory` where a short answer has to be told from a whole one.
+- `WalkSectionItems` and `WalkHistory` read a large listing one `Page` at a time, and `SectionItems` reads a whole section out through pages. `RecentlyAdded` and `History` are the two listing reads that stay a single capped answer and report no completeness. No capture measures an order `RecentlyAdded`'s offsets would compose under, and `History` answers one window rather than a listing. Page history with `WalkHistory` where a short answer has to be told from a whole one.
 - A section walk that ends with no error handed over every row its own answers advertised at or past its `page.Start`, each exactly once, while the listing held still. Any error ends it incomplete, so the `err` arm of the range loop is the whole signal. `WalkHistory` weighs no count. It ends with no error only where its first answer lists no row under a `totalSize` of its own, 0 or more, at offset 0 or an offset that answer named. [Walking a large listing](docs/walks.md) covers the ends and what a complete walk is and is not evidence of.
 - `FlexInt64` and `FlexBool` read fields Plex sends in more than one form.
 - `Player.State` is a `PlayerState`, and `Stream.SubtitleCodec` returns a `SubtitleCodec` whose `Kind` tells text, styled text and image subtitles apart.
@@ -160,7 +159,7 @@ Redirect refusal and TLS verification belong to the built-in transport. A client
 - `StopRowLimit` and `StopNoProgress` end a counted listing or an uncounted one. `StopNoTotal` and `StopBelowTotal` are built against a count the read weighed, so a listing no answer of which carried one cannot reach them. `StopUnidentified` ends either on the section listing route, whose rows name themselves. `StopWindowUnconfirmed` ends only a read resumed at a nonzero offset, and `docs/walks.md` holds the table.
 - The history route's rows do not name themselves, and its count is unmeasured under a filter. So that walk ends on `StopEndUnconfirmed`, the row cap, or `StopWindowUnconfirmed` where it was resumed at a nonzero offset its first answer did not name. It ends with no error only where a first answer listing no row under a `totalSize` of its own counting zero rows or more came back from offset 0, or named the offset asked for.
 - A server that advertises no count at all is paged out row by row. It ends on `StopEndUnconfirmed` where it answers no row, the read's first answer included, from offset 0 or an offset that answer named. The `totalSize` field is what would have measured that emptiness. A resumed read whose first answer names no offset reports `StopWindowUnconfirmed` in place of that end, first answer or later; a read the row cap or a repeated page stops reports that reason instead. `WalkSectionItems`, `SectionItems` and `WalkHistory` hand such a server's rows over and report that no count placed them.
-- `UpdatedSince` needs a count to bound an endless listing. Only its first answer listing no row under none reports `StopEndUnconfirmed`; every other answer under no count, rows or no rows, ends it with a plain error and hands no row over. Two reads refuse such an answer outright rather than reading on to that stop. `SectionItemsPage` reports `StopNoTotal` for an envelope carrying none, the count being half of what it hands back.
+- Two reads refuse an answer under no count outright rather than reading on to `StopEndUnconfirmed`. `SectionItemsPage` reports `StopNoTotal` for an envelope carrying none, the count being half of what it hands back.
 - `CountSectionItems` is the second, a count being the whole of what it reads. An envelope carrying none is `*IncompleteReadError` with `StopNoTotal` where a row came with it, and `*UnknownAnswerError` with code 200 where none did, never the number 0.
 - Every read with a typed decode target refuses an answer carrying no `MediaContainer` envelope (an empty body, `null`, `{}`) with `*UnknownAnswerError`: every typed read, the walk's own pages, the `Sections` call it starts from, `Identity` itself, and `GetInto`. So a wrong base URL or a non-Plex JSON origin cannot empty your index through any of them, nor let `Identity` hand back an empty `machineIdentifier` as the server you pinned. An envelope that lists no row decodes as zero rows rather than a refusal; whether a read reports that as a listing holding nothing is the count question above.
 - Two reads sit outside that rule. `Get` decodes into a result of your own and judges no answer's shape, so verifying a payload arrived is yours; read through `GetInto` to have the library do it. The plex.tv `SharedServers` call answers an empty list with an empty body in place of an empty `<MediaContainer/>`, so an empty body there is zero shared users with a nil error.
@@ -184,7 +183,7 @@ These are deliberate non-goals:
 ## Documentation
 
 - [How plexapi works](docs/how-it-works.md) is for developers who need each call's contract, the defaults, the read caps, the types and the error classes.
-- [Walking a large listing](docs/walks.md) is for developers who page through a section or read what changed in it since a time.
+- [Walking a large listing](docs/walks.md) is for developers who page through a section or watch history.
 - [Testing with plextest](docs/testing.md) is for developers who test code that reads Plex.
 - [Upgrading](docs/migrating.md) is for developers moving to a new release: one entry per changed or deleted symbol, with what to match instead.
 

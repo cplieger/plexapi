@@ -154,32 +154,6 @@ func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metada
 	return c.FetchMetadataList[Item](ctx, path)
 }
 
-// UpdatedSince walks a section's items of metadataType updated at or after
-// sinceUnix (UpdatedSincePath), oldest update first, up to size new items per
-// request, under the row cap [WithMaxListRows] sets. Each request reads from
-// the first item updated at or after the newest updatedAt yielded, so an item
-// that changes mid-walk never hides an unread one; an updated one comes
-// again. docs/walks.md lists every error that ends it, its two
-// *IncompleteReadError stops among them.
-func (c *Client) UpdatedSince(ctx context.Context, section RatingKey, metadataType int, sinceUnix int64, size int) iter.Seq2[Item, error] {
-	path, err := UpdatedSincePath(section, metadataType, sinceUnix)
-	if err != nil {
-		return func(yield func(Item, error) bool) { yield(Item{}, err) }
-	}
-	return walkUpdated(ctx, updatedRead{
-		route:  requestRoute(path.path),
-		bound:  sinceUnix,
-		rowCap: c.maxListRows,
-		size:   size,
-		fetch: func(ctx context.Context, since int64, size int) ([]Item, *int64, error) {
-			// UpdatedSincePath validated the arguments; a later
-			// bound is a checked row's, at or above sinceUnix.
-			rows, env, err := c.listPage(ctx, updatedSincePagePath(section, metadataType, since, size))
-			return rows, env.total, err
-		},
-	})
-}
-
 // Metadata fetches one library item by rating key. The endpoint is
 // polymorphic: the same call returns a movie, show, season, or episode Item
 // depending on what the key addresses. An answer that does not hold the asked
