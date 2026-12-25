@@ -4,505 +4,131 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
-	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/outbound/httpclient"
+	"github.com/cplieger/go/outbound/rest"
 )
 
-// UnknownAnswerError is returned when Plex's answer does not say whether this
-// server holds what the request named. Its Plex-marked 404 answers a call
-// naming an object (an item, a section, a media part) and one no builder
-// classified ([RawPath], [RawListPath]); its 200 answers a body the read that
-// got it cannot use, which its message names. A 404 names no server, so
-// four different causes answer identically (testdata/README.md).
-type UnknownAnswerError struct {
-	// Method is the request method.
-	Method string
-	// Path is the request's route: the server-relative path alone, with the
-	// query string stripped. A path a caller builds ([Client.Get],
-	// [Client.GetInto], [RawPath]) is rendered as written, so a credential
-	// pasted into one of its route segments survives here; the one route this
-	// package builds from an argument, [TV.SharedServers], names that
-	// segment's placeholder rather than the identifier passed. Plex accepts
-	// X-Plex-Token as a query parameter, so a query a caller built can carry
-	// the credential, and this field reaches a consumer's logs.
-	Path string
-	// Code is the answer's status: 404, or 200 for an answer Plex wrote that no
-	// read can use.
-	Code int
+var (
+	// ErrKey is a token [New], [Client.ForToken] or [NewTV] does not take. The
+	// text around it says why and never repeats it.
+	ErrKey = errors.New("the Plex token")
+	// ErrArgument is an argument a call does not take, so nothing was sent.
+	// The text around it names the argument and the rule, never the value.
+	ErrArgument = errors.New("not a valid argument")
+	// ErrRouteNotServed is Plex's own 404 for a route that names no item,
+	// library or media part, such as the statistics of a server without Plex
+	// Pass. The *[rest.RefusedError] is in it too. A 404 that something else
+	// wrote, such as a proxy, is the RefusedError alone.
+	ErrRouteNotServed = errors.New("this Plex server does not serve the route")
+)
 
-	// namedObject records that the request's path addressed an object, which
-	// is what lets Error name the subject. A value built outside this package
-	// leaves it false, so such a message names no subject rather than naming
-	// one the builder never claimed.
-	namedObject bool
+// notFoundPage is the body of every 404 Plex writes (testdata/answers). For a
+// key it does not hold it is the same, so there it says nothing about the route.
+const notFoundPage = "<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>"
 
-	// flaw records what made a 200 unusable, which is what Error names. Its
-	// zero value is the keyless answer, so a value built outside this package
-	// reports the case its exported fields describe rather than one only this
-	// package detects.
-	flaw answerFlaw
+func routeError(r rest.Request, err error) error {
+	refused, ok := errors.AsType[*rest.RefusedError](err)
+	if ok && statusCode(err) == http.StatusNotFound && string(refused.Said()) == notFoundPage && !strings.Contains(r.Route, "/{") {
+		return fmt.Errorf("%w: %w", ErrRouteNotServed, err)
+	}
+	return err
 }
 
-// answerFlaw says what made a 200 unusable: one rule, "a 200 that is not a
-// usable Plex answer is an unknown answer", holds for every body shape, so a
-// new shape adds a message here rather than a second error class.
-type answerFlaw int
+func statusCode(err error) int {
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		return status.Code
+	}
+	return 0
+}
+
+func refuse(argument, rule string) error {
+	return fmt.Errorf("%w: %s %s", ErrArgument, argument, rule)
+}
+
+// flaw is what makes an answer unusable although it is JSON of the right shape:
+// nothing a Plex server writes, such as an item without its key.
+type flaw struct{ field, text string }
+
+func (f flaw) err() error { return rest.NewAnswerError(f.field, f.text) }
+
+func unusable(r rest.Request, f flaw) error { return at(r, f.err()) }
 
 const (
-	// answerKeyless is an envelope that does not hold the asked rating key.
-	answerKeyless answerFlaw = iota
-	// answerEnvelopeless is a body carrying no MediaContainer envelope at all.
-	answerEnvelopeless
-	// answerTrailingData is a body carrying more than one JSON value.
-	answerTrailingData
-	// answerValueless is a non-empty body that starts no JSON value at all.
-	answerValueless
-	// answerCountless is a count read's envelope carrying no totalSize.
-	answerCountless
-	// answerInvalidKey is a row naming a key that breaks the rating key rule.
-	answerInvalidKey
-	// answerIdentityless is an identity envelope naming no machineIdentifier.
-	answerIdentityless
-	// answerSearchUncounted is a file search's envelope carrying no totalSize.
-	answerSearchUncounted
-	// answerSearchMissized is a file search's size missing or not its rows'.
-	answerSearchMissized
-	// answerSearchOverflow is a file search counting more matches than it lists.
-	answerSearchOverflow
-	// answerSearchUndercounted is a file search counting fewer than it lists.
-	answerSearchUndercounted
-	// answerSearchPartless is a file search row with no part naming a file.
-	answerSearchPartless
+	inRows  = "/MediaContainer/Metadata"
+	inCount = "/MediaContainer/totalSize"
 )
 
-// Error implements the error interface.
-func (e *UnknownAnswerError) Error() string {
-	if e.Code == http.StatusOK {
-		switch e.flaw {
-		case answerEnvelopeless:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with no MediaContainer envelope, so "+
-				"the answer carries no payload at all, which is not an envelope carrying nothing: "+
-				"an empty body, null or {} is what a wrong base URL or a non-Plex origin answers, "+
-				"while a Plex server answers an envelope whatever it holds, one with zero rows "+
-				"when it holds nothing", e.Method, e.Path)
-		case answerTrailingData:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with data after the JSON value, so "+
-				"the body is not one Plex answer: two concatenated answers, a stream of JSON "+
-				"values or an error page appended to an envelope is what a wrong base URL or a "+
-				"proxy answers, while a Plex server answers exactly one JSON value", e.Method, e.Path)
-		case answerValueless:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with a body that starts no JSON "+
-				"value, so the answer carries no payload at all: whitespace alone is what a wrong "+
-				"base URL, a non-Plex origin or a proxy answers, and the same origin answers it "+
-				"the same way, while a Plex server answers exactly one JSON value", e.Method, e.Path)
-		case answerCountless:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
-				"totalSize, so the answer counts nothing: a count read as 0 there would say the "+
-				"section holds no item, which is what an intermediary stripping the field answers "+
-				"too, while a Plex server counts the rows a listing holds", e.Method, e.Path)
-		case answerInvalidKey:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with a grandparentRatingKey that breaks "+
-				"the rating key rule (%s), so the answer names no show a read can use: a Plex server "+
-				"writes every rating key that way, while a wrong base URL, a non-Plex origin or a "+
-				"proxy answers whatever it holds", e.Method, e.Path, invalidKeyRule)
-		case answerIdentityless:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
-				"machineIdentifier or an empty one, so the answer names no server: pinned as \"\", "+
-				"it would match the next answer naming none and refuse the real server, while a "+
-				"Plex server names itself in every identity answer", e.Method, e.Path)
-		case answerSearchUncounted:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search with an envelope carrying no "+
-				"totalSize, so nothing says its rows are every match: the search asks for a page, which "+
-				"Plex counts, and an empty answer read without the count would say no item holds the "+
-				"file", e.Method, e.Path)
-		case answerSearchMissized:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search with a size that is missing or "+
-				"differs from the rows it lists, so the answer does not say it holds what it carries: a "+
-				"cut or rewritten body answers that way, while a Plex server sizes every answer by its "+
-				"rows", e.Method, e.Path)
-		case answerSearchOverflow:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search counting more matches than the "+
-				"rows it lists, so the matches did not all arrive in the one page the search asks for "+
-				"and the file's holders cannot be told from the rows that came", e.Method, e.Path)
-		case answerSearchUndercounted:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search counting fewer matches than the "+
-				"rows it lists, so its count and its rows contradict each other and neither places "+
-				"the rows", e.Method, e.Path)
-		case answerSearchPartless:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search with a row carrying no media "+
-				"part that names a file, so the row cannot be matched against the file asked for: Plex "+
-				"sends every part of a row its section search matched", e.Method, e.Path)
-		default:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
-				"asked for, so whether this server holds that key is unknown: another Plex server "+
-				"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
-		}
-	}
-	meaning := "does not hold or does not serve what the request named, which no builder " +
-		"classified, so whether that is an object or a route is unknown too"
-	if e.namedObject {
-		meaning = "does not hold the item, section or media part the request named, which is not " +
-			"the same as that object being gone"
-	}
-	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server %s: "+
-		"the answer names no server, so a base URL pointing at another Plex server, or a path a "+
-		"proxy rewrote, answers the same request the same way",
-		e.Method, e.Path, e.Code, meaning)
-}
+var (
+	noEnvelope  = flaw{field: "/MediaContainer", text: "it is missing; is the address right?"}
+	page        = flaw{text: "it is a page and nothing Plex sends; is the address right?"}
+	otherItem   = flaw{field: inRows, text: "it does not hold the item asked for"}
+	brokenItem  = flaw{field: inRows + "/[]", text: "a value in the item asked for has another type"}
+	noCount     = flaw{field: inCount, text: "it is missing, so nothing is counted"}
+	wrongCount  = flaw{field: inCount, text: "it is below the rows sent"}
+	endless     = flaw{field: inCount, text: "it grows as fast as the list is read"}
+	tooManyRows = flaw{field: inRows, text: "it has more rows than asked for"}
+	otherRows   = flaw{field: inRows, text: "its rows are not those of the offset asked for"}
+	namelessRow = flaw{field: inRows + "/[]/ratingKey", text: "it is missing"}
+)
 
-var _ httpclient.Transient = (*UnknownAnswerError)(nil)
-
-// IsTransient keys on whether the method is a write. A read's 404 is
-// transient, since a remounted section, a finished scan or a corrected base
-// URL answers differently and the transport never retries a 404; a write's is
-// not, since its outcome is unknown and a retry wrapper acts on this verdict.
-// A method RFC 9110 calls safe is a read, any other, an unset one included, a
-// write. A 200 is never transient: the same origin decodes the same answer. No
-// false here is absence: check which server answered ([Client.Identity]), then
-// walk.
-func (e *UnknownAnswerError) IsTransient() bool {
-	if e.Code != http.StatusNotFound {
-		return false
-	}
-	return isSafeMethod(e.Method)
-}
-
-// isSafeMethod reports whether method is one RFC 9110 section 9.2.1 defines as
-// safe, which is what makes its 404 worth re-asking. An unset method is not
-// one, so an error built outside this package reports not transient rather
-// than licensing a re-send.
-func isSafeMethod(method string) bool {
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return true
-	default:
-		return false
-	}
-}
-
-// IsUnknownAnswer reports whether err is (or wraps) an *UnknownAnswerError.
-func IsUnknownAnswer(err error) bool {
-	_, ok := errors.AsType[*UnknownAnswerError](err)
-	return ok
-}
-
-// ErrRouteNotServed is returned when Plex answers 404 for a call classified as
-// a route, whose path names no object: this server does not serve it, as with a
-// Plex Pass-gated statistics endpoint. A call naming an object and an
-// unclassified one ([RawPath], [RawListPath]) answer *UnknownAnswerError, so no
-// hand-built by-key read reaches a degradation arm; a by-key path handed to
-// [Client.Get] or [Client.GetInto] still does, so read by key through
-// [Client.FetchMetadataByKey]. Nothing is reported gone and the answer names no
-// server; a bad token is a 401. errors.Is matches it wrapped.
-var ErrRouteNotServed = errors.New("route not served by this Plex server")
-
-// ErrAmbiguousGUID is returned when one episode GUID matches library items
-// under more than one show, so no single show key answers the lookup. The
-// matches Plex listed all exist, so it is no evidence that a show is gone.
-// Returned wrapped with method and path, so errors.Is matches it.
-var ErrAmbiguousGUID = errors.New("episode GUID matches items under more than one show")
-
-// StatusError is returned for a non-200 answer other than a Plex-marked 404,
-// after any transparent retries are exhausted: an unmarked 404, whoever wrote
-// it (docs/migrating.md), and the 401 a bad token gets
-// (testdata/answers/answer-held-key-no-token.json) among them. The plex.tv
-// client ([TV.SharedServers]) returns one for every non-200 answer, 404
-// included, and checks no marker.
-type StatusError struct {
-	Method string
-	// Path is the request's route, with no query string, for the reason
-	// [UnknownAnswerError.Path] gives.
-	Path string
-	Code int
-}
-
-// Error renders Code and its standard text from [http.StatusText], never the
-// answer's reason phrase: the server or an intermediary writes that text, so a
-// credential echoed into it would reach every log that prints this error.
-func (e *StatusError) Error() string {
-	if text := http.StatusText(e.Code); text != "" {
-		return fmt.Sprintf("plex API %s %s: %d %s", e.Method, e.Path, e.Code, text)
-	}
-	return fmt.Sprintf("plex API %s %s: %d", e.Method, e.Path, e.Code)
-}
-
-var _ httpclient.Transient = (*StatusError)(nil)
-
-// Is matches target for Code as [httpclient.StatusError.Is] does.
-func (e *StatusError) Is(target error) bool {
-	se := httpclient.StatusError{Code: e.Code}
-	return se.Is(target)
-}
-
-// IsTransient reports [httpclient.StatusError.IsTransient] for Code.
-func (e *StatusError) IsTransient() bool {
-	se := httpclient.StatusError{Code: e.Code}
-	return se.IsTransient()
-}
-
-// IsConfigError reports whether err holds a non-nil *StatusError with a 4xx
-// code that [httpclient.IsRetryableStatus] does not retry.
-func IsConfigError(err error) bool {
-	se, ok := errors.AsType[*StatusError](err)
-	if !ok || se == nil {
-		return false
-	}
-	return se.Code >= 400 && se.Code < 500 && !httpclient.IsRetryableStatus(se.Code)
-}
-
-// ResponseTooLargeError is returned when a response body exceeds the
-// endpoint's read cap.
-type ResponseTooLargeError struct {
-	Method string
-	// Path is the route with no query string, as [UnknownAnswerError.Path].
-	Path  string
-	Limit int64
-}
-
-// Error implements the error interface.
-func (e *ResponseTooLargeError) Error() string {
-	return fmt.Sprintf("plex API %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
-}
-
-var _ httpclient.Transient = (*ResponseTooLargeError)(nil)
-
-// IsTransient is false: a retry reads the same body under the same cap, so it
-// fails the same way. Only the caller changes that, by raising a [Client]'s
-// cap ([WithMaxBodyBytes], [WithMaxListBodyBytes]) and asking again;
-// [TV.SharedServers] reads under the fixed [DefaultMaxBodyBytes].
-func (*ResponseTooLargeError) IsTransient() bool {
-	return false
-}
-
-// InputError is returned when a call refuses its caller's argument before
-// sending anything: a base URL or CA pin [New] cannot use, a request path that
-// is empty, absolute or resolves to the server root, a malformed rating key, an
-// empty GUID, or a metadata type, bound or page a builder refuses. Its message
-// names the rule the argument broke and renders no address, key, GUID or token:
-// a refused path renders its route with the query stripped, and a refused type,
-// bound or page renders its numbers. It wraps the cause a refusal delegated:
-// [httpclient.ErrNoCertsInPEM] for a CA pin holding no certificate.
-type InputError struct {
-	err error
-}
-
-// refuse forwards format and args to fmt.Errorf, so a %w verb names the cause
-// the *InputError unwraps to.
-func refuse(format string, args ...any) error {
-	return &InputError{err: fmt.Errorf(format, args...)}
-}
-
-// Error implements the error interface.
-func (e *InputError) Error() string {
-	if e.err == nil {
-		return "plexapi: invalid input"
-	}
-	return e.err.Error()
-}
-
-// Unwrap returns the cause a refusal delegated, nil for one the package made.
-func (e *InputError) Unwrap() error {
-	return errors.Unwrap(e.err)
-}
-
-var _ httpclient.Transient = (*InputError)(nil)
-
-// IsTransient is false: a retry sends the same argument, which is refused the
-// same way.
-func (*InputError) IsTransient() bool {
-	return false
-}
-
-// IsInputError reports whether err is (or wraps) an *InputError.
-func IsInputError(err error) bool {
-	_, ok := errors.AsType[*InputError](err)
-	return ok
-}
-
-// ReadStop names which answer ended a listing read short of the rows it
-// accounted for, so a consumer matches the fault rather than reading a number.
+// ReadStop says what ended a paged read before its end.
 type ReadStop int
 
 const (
-	// StopNoTotal is an answer carrying rows under no totalSize after a count
-	// this read weighed had counted some: with the count gone, nothing places
-	// those rows in a listing. A one-shot page read
-	// ([Client.SectionItemsPage]) reports it for an envelope carrying no
-	// totalSize whether or not that answer listed a row, the count being half
-	// of what it hands back. Total is the highest count an earlier answer
-	// gave, 0 for a one-shot read.
+	// StopNoTotal is an answer with rows and no totalSize after one that had
+	// counted more.
 	StopNoTotal ReadStop = iota + 1
-	// StopBelowTotal is an answer that listed no row while a totalSize the
-	// read had weighed, that answer's own or an earlier one's, advertised
-	// more rows than it had delivered: rows the server itself counted never
-	// arrived. A count is weighed only where it counts the rows this read's
-	// own filter selects, and [Client.WalkHistory]'s can exclude rows its
-	// count includes, so no answer of that route reports this stop. A read
-	// starting at or past that count is not this stop: it ends with no row,
-	// complete where its first answer named that offset.
+	// StopBelowTotal is an answer without a row before the count was reached.
 	StopBelowTotal
-	// StopRowLimit is a read asked to hold more rows than the row cap in force
-	// ([WithMaxListRows]) allows: its own rows, or the count its answers
-	// advertised for the rows at or past its offset, passed the cap with a
-	// further request still to go out. An answer that completed the listing is
-	// not weighed, having nothing left to accumulate. The answer that reached
-	// the cap is yielded before the stop.
+	// StopRowLimit is a list of more rows than [Client.MaxListRows].
 	StopRowLimit
-	// StopNoProgress is a page repeating the rows the page before it
-	// delivered: the server is answering every offset with the same window,
-	// so the rest of the listing cannot be reached by paging. That page's
-	// rows are yielded a second time before the stop and Read counts them.
-	// Only a route whose rows name themselves reports it (docs/walks.md).
+	// StopNoProgress is a page with the rows of the page before it, which are
+	// yielded a second time.
 	StopNoProgress
-	// StopUnidentified is a read of a route whose rows name themselves that
-	// could not tell the rows it handed over apart: its offsets reached the
-	// count its answers advertised with fewer identities than that, or it
-	// handed one identity over twice where no answer counted rows. Every row
-	// is yielded before the stop, and Read holds them.
+	// StopUnidentified is a row that came twice, so another may be missing.
 	StopUnidentified
-	// StopWindowUnconfirmed is a read resumed at a nonzero Page.Start whose
-	// first answer named another offset, or none: its rows are all yielded,
-	// and no answer agreed they came from the window asked for. The doubt is
-	// the read's, so it replaces any end that would be complete or
-	// StopEndUnconfirmed; another stop's own reason is reported instead.
+	// StopWindowUnconfirmed is a read from a [Page.Start] above 0 whose first
+	// answer did not name that offset.
 	StopWindowUnconfirmed
-	// StopEndUnconfirmed is an answer listing no row that no count places, on
-	// a read from offset 0 or one whose first answer named that offset: a
-	// later answer of a read no count of which was weighed, or a first answer
-	// carrying no totalSize at all, or one below zero on a route whose count
-	// is not weighed. A finished listing and a server that stopped answer
-	// alike, Total being 0.
+	// StopEndUnconfirmed is an answer without a row where no count says that the
+	// list ends there. A [Client.WalkHistory] that yielded a row ends so at best.
 	StopEndUnconfirmed
 )
 
-// String names the stop, so a log line or a metric label carries the name
-// rather than the number. A value this package did not produce renders as
-// its number.
 func (s ReadStop) String() string {
 	switch s {
 	case StopNoTotal:
-		return "StopNoTotal"
+		return "an answer with rows has no totalSize"
 	case StopBelowTotal:
-		return "StopBelowTotal"
+		return "an answer has no rows before the count is reached"
 	case StopRowLimit:
-		return "StopRowLimit"
+		return "it has more rows than MaxListRows"
 	case StopNoProgress:
-		return "StopNoProgress"
+		return "a page repeats the page before it"
 	case StopUnidentified:
-		return "StopUnidentified"
+		return "a row came twice"
 	case StopWindowUnconfirmed:
-		return "StopWindowUnconfirmed"
+		return "the first answer does not name the offset asked for"
 	case StopEndUnconfirmed:
-		return "StopEndUnconfirmed"
+		return "no count says that it ends here"
 	}
-	return fmt.Sprintf("ReadStop(%d)", int(s))
+	return "for no known reason"
 }
 
-// IncompleteReadError is returned when a listing read did not deliver the rows
-// it accounted for. A walk ending with no error handed over each row at or
-// past page.Start its answers advertised, exactly once, while the listing held
-// still (docs/walks.md); any error ends it incomplete. [Client.WalkHistory]
-// weighs no count and ends with no error only where its first answer listed no
-// row under a totalSize of its own, 0 or more, from offset 0 or one it named.
-// No end is a verdict on an item: absence stays the caller's conclusion from a
-// complete walk plus a pinned server ([Client.Identity]).
+// IncompleteReadError is a paged read that may lack rows. Those that came were
+// yielded before it, and a row missing from them is not known to be absent.
+// docs/walks.md says when each stop happens.
 type IncompleteReadError struct {
-	// Method is the request method.
-	Method string
-	// Path is the route with no query string, as [UnknownAnswerError.Path].
-	Path string
-	// Stop names which answer ended the read.
 	Stop ReadStop
-	// Total is the highest row count the read's answers advertised, and 0
-	// on a route whose count this walk does not weigh ([Client.WalkHistory])
-	// whatever its answers advertised.
+	// Total is the highest count an answer gave, 0 for [Client.WalkHistory],
+	// which does not trust it.
 	Total int64
-	// Read is the rows the read got through before it stopped, the rows a
-	// StopNoProgress page handed over twice included. A one-shot read reads
-	// no page, so it reports 0.
+	// Read is how many rows came.
 	Read int64
-	// Limit is the row cap that stopped the read under StopRowLimit
-	// ([WithMaxListRows]), 0 under every other stop.
-	Limit int64
 }
 
-// Error implements the error interface.
 func (e *IncompleteReadError) Error() string {
-	switch e.Stop {
-	case StopNoTotal:
-		if e.Total == 0 {
-			if e.Read == 0 {
-				return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so the count this read "+
-					"hands back cannot be given and a 0 there would say the section holds no item: that "+
-					"reports this read, never that the listing holds nothing more", e.Method, e.Path)
-			}
-			return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so its rows cannot be "+
-				"placed in a listing and the read stopped after %d rows: that reports this read, never "+
-				"that the listing holds nothing more", e.Method, e.Path, e.Read)
-		}
-		return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so neither its own rows nor "+
-			"the %d rows an earlier answer counted can be placed and the read stopped after %d rows: "+
-			"that reports this read, never that the listing holds nothing more",
-			e.Method, e.Path, e.Total, e.Read)
-	case StopBelowTotal:
-		return fmt.Sprintf("plex %s %s: Plex answered no row while an answer of this read advertised %d, "+
-			"so the read stopped after %d rows instead of reading the listing out: that reports this read, "+
-			"never that the rows it did not reach are gone", e.Method, e.Path, e.Total, e.Read)
-	case StopRowLimit:
-		// A read whose own rows passed the cap held them; one a count alone
-		// passed never received them, so the two cannot share a verb.
-		carried := "advertised"
-		if e.Read > e.Limit {
-			carried = "held"
-		}
-		return fmt.Sprintf("plex %s %s: Plex's answers %s more rows than the %d-row read cap "+
-			"(WithMaxListRows), so the read stopped after %d rows: raise the cap for a library larger "+
-			"than it, which every paged listing read is held to",
-			e.Method, e.Path, carried, e.Limit, e.Read)
-	case StopNoProgress:
-		return fmt.Sprintf("plex %s %s: Plex answered the next page with the rows of the page before "+
-			"it, so paging cannot reach the rest of this listing and the read stopped after %d rows: "+
-			"that reports this read, never that the rows it did not reach are gone", e.Method, e.Path, e.Read)
-	case StopUnidentified:
-		if e.Total == 0 {
-			return fmt.Sprintf("plex %s %s: Plex handed one of this read's %d rows over twice, so the read "+
-				"cannot say every row of the listing came over: that reports this read, never that a row "+
-				"is gone", e.Method, e.Path, e.Read)
-		}
-		return fmt.Sprintf("plex %s %s: Plex's pages reached the %d rows they advertised with %d rows "+
-			"handed over, one of them sent twice, so the read cannot say every advertised row came over: "+
-			"that reports this read, never that a row is gone", e.Method, e.Path, e.Total, e.Read)
-	case StopEndUnconfirmed:
-		if e.Read == 0 {
-			// Read 0 is the first answer: a later rowless one needs rows before it.
-			return fmt.Sprintf("plex %s %s: Plex answered no row and no totalSize placing a row came "+
-				"with it, the field absent or counting below zero, so nothing measured whether that "+
-				"listing holds nothing: that reports this read, never that the listing is empty",
-				e.Method, e.Path)
-		}
-		return fmt.Sprintf("plex %s %s: Plex answered no row where this read had already handed rows over, "+
-			"and no count this read weighed placed those rows in a listing, so the read stopped after %d "+
-			"rows: that reports this read, never that the rows it did not reach are gone",
-			e.Method, e.Path, e.Read)
-	case StopWindowUnconfirmed:
-		if e.Read == 0 {
-			// Read 0 leaves no row to place, so the fact is that nothing came over.
-			return fmt.Sprintf("plex %s %s: Plex's first answer to this read did not name the offset it "+
-				"asked for and listed no row, so no row came over and no answer agreed which window the "+
-				"read was given: that reports this read, never that the listing holds nothing more",
-				e.Method, e.Path)
-		}
-		return fmt.Sprintf("plex %s %s: Plex's first answer to this read did not name the offset it asked "+
-			"for, so the %d rows this read handed over cannot be placed in the window it resumed at: that "+
-			"reports this read, never that the listing holds nothing more", e.Method, e.Path, e.Read)
-	}
-	return fmt.Sprintf("plex %s %s: the read stopped after %d rows of %d",
-		e.Method, e.Path, e.Read, e.Total)
-}
-
-// IsIncompleteRead reports whether err is (or wraps) an *IncompleteReadError,
-// whichever stop it names.
-func IsIncompleteRead(err error) bool {
-	_, ok := errors.AsType[*IncompleteReadError](err)
-	return ok
+	return fmt.Sprintf("the list may lack rows: %s (%d read, %d counted)", e.Stop, e.Read, e.Total)
 }

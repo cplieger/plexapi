@@ -3,74 +3,63 @@ package plexapi
 import (
 	"context"
 	"iter"
+	"strconv"
+
+	"github.com/cplieger/go/outbound/rest"
 )
 
-// Sessions returns the currently playing sessions (GET /status/sessions).
-// Session items populate User, Player, Session, TranscodeSession, and the
-// Media graph; a direct-play session has no TranscodeSession.
+// Sessions reads what plays now. Only the owner's token may. An item has its
+// User, Player, Session and files, and a TranscodeSession unless it is played
+// as it is.
 func (c *Client) Sessions(ctx context.Context) ([]Item, error) {
 	return c.FetchMetadata[Item](ctx, SessionsPath())
 }
 
-// History returns watch-history entries viewed at or after sinceUnix, newest
-// first, filtered server-side (see HistoryPath for the literal-operator wire
-// contract). It reads one capped answer and reports no completeness: read
-// history with [Client.WalkHistory] where a short answer must be told apart.
-func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
-	return c.FetchMetadata[Item](ctx, HistoryPath(sinceUnix))
-}
-
-// WalkHistory pages through watch history viewed at or after sinceUnix,
-// oldest first (see HistoryPagePath), from page.Start, page.Size rows per
-// request, under the general read cap. It fails as WalkSectionItems does. Two
-// limits are this route's (docs/walks.md): it weighs no count, so it ends
-// with no error only where its first answer listed no row under a totalSize
-// of 0 or more, from offset 0 or an offset that answer named; and it takes no
-// second sort key, so a tied viewedAt second can hand a row over twice
-// unnoticed.
+// WalkHistory yields what was played at or after sinceUnix, oldest first, from
+// page.Start on and page.Size at a time. Nothing says what Plex counts here and
+// no field names a row, so it reads on until an answer has no row, and once it
+// yielded one its best end is an *[IncompleteReadError] with
+// [StopEndUnconfirmed]. Rows of the same second have no order: one of them can
+// come twice or be skipped.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page) iter.Seq2[HistoryEntry, error] {
-	return walkPages(ctx, listWalk[HistoryEntry]{
-		route:  requestRoute(historyPagePath(sinceUnix, page).path),
-		page:   page,
-		rowCap: c.maxListRows,
-		fetch: func(ctx context.Context, p Page) (listedPage[HistoryEntry], error) {
-			var resp MC[struct {
-				TotalSize *int64       `json:"totalSize"`
-				Offset    *int64       `json:"offset"`
-				Metadata  []historyRow `json:"Metadata"`
-			}]
-			path := historyPagePath(sinceUnix, p) // walkPages validated the page
-			if err := fetchPath(ctx, c, path, &resp); err != nil {
-				return listedPage[HistoryEntry]{}, err
+	request := func(p Page) rest.Request {
+		return rest.Request{
+			// A second sort key is a 400 here.
+			Route: "/status/sessions/history/all?sort=viewedAt:asc&viewedAt>={since}" +
+				"&X-Plex-Container-Start={start}&X-Plex-Container-Size={size}",
+			Path: []string{strconv.FormatInt(sinceUnix, 10), strconv.Itoa(p.Start), strconv.Itoa(p.Size)},
+		}
+	}
+	return walk[HistoryEntry]{
+		request: request(page), page: page, maxRows: c.MaxListRows,
+		fetch: func(ctx context.Context, p Page) (answered[HistoryEntry], error) {
+			mc, err := read[pageOf[historyRow]](ctx, c, request(p))
+			if err != nil {
+				return answered[HistoryEntry]{}, err
 			}
-			rows := resp.MediaContainer.Metadata
-			entries := make([]listedRow[HistoryEntry], len(rows))
-			for i, r := range rows {
-				entries[i] = listedRow[HistoryEntry]{row: r.entry()}
+			rows := make([]HistoryEntry, len(mc.Rows))
+			for i := range mc.Rows {
+				rows[i] = mc.Rows[i].entry()
 			}
-			return listedPage[HistoryEntry]{
-				route: requestRoute(path.path),
-				env:   envelope{total: resp.MediaContainer.TotalSize, offset: resp.MediaContainer.Offset},
-				rows:  entries,
-			}, nil
+			return answered[HistoryEntry]{total: mc.TotalSize, offset: mc.Offset, rows: rows}, nil
 		},
-	})
+	}.all(ctx)
 }
 
-// maxHistoryKeyBytes bounds HistoryEntry.HistoryKey. A longer key is
-// dropped rather than cut, because a cut key could collide with another.
-const maxHistoryKeyBytes = 512
+// maxHistoryKey bounds HistoryEntry.HistoryKey. A longer one is left out and not
+// cut: cut, it could equal another.
+const maxHistoryKey = 512
 
 type historyRow struct {
-	RatingKey  string    `json:"ratingKey"`
-	HistoryKey string    `json:"historyKey"`
-	ViewedAt   FlexInt64 `json:"viewedAt"`
-	AccountID  FlexInt64 `json:"accountID"`
+	RatingKey  string  `json:"ratingKey"`
+	HistoryKey string  `json:"historyKey"`
+	ViewedAt   FlexInt `json:"viewedAt"`
+	AccountID  FlexInt `json:"accountID"`
 }
 
 func (r *historyRow) entry() HistoryEntry {
 	e := HistoryEntry{RatingKey: r.RatingKey, ViewedAt: int64(r.ViewedAt), AccountID: int64(r.AccountID)}
-	if len(r.HistoryKey) <= maxHistoryKeyBytes {
+	if len(r.HistoryKey) <= maxHistoryKey {
 		e.HistoryKey = r.HistoryKey
 	}
 	return e

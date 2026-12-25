@@ -7,7 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/outbound/httpclient"
 	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/plexapi/v4/plextest"
 )
@@ -18,7 +19,7 @@ func TestSocketDoor(t *testing.T) {
 	s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie, Title: "Movies"})
 	s.SetItems("1", plexapi.Item{RatingKey: "10", Type: "movie", Title: "Alpha"})
 
-	c, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1))
+	c, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token), http.DefaultClient, httpclient.WithMaxAttempts(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,8 +34,7 @@ func TestInProcessDoor(t *testing.T) {
 		s := plextest.New(t)
 		s.Hang("GET /status/sessions") // held until cleanup
 
-		c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token),
-			plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+		c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), &http.Client{Transport: s.Transport()})
 		if err != nil {
 			t.Fatal(err)
 		}

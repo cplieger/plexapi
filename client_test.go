@@ -2,519 +2,431 @@ package plexapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
-	"time"
 
-	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/outbound/httpclient"
+	"github.com/cplieger/go/outbound/rest"
 )
 
-// newTestClient builds a Client against srv with fast retries.
-func newTestClient(t *testing.T, srv *httptest.Server, opts ...Option) *Client {
+const testToken = "tok-4242-secret"
+
+func newTestClient(t *testing.T, srv *httptest.Server, opts ...httpclient.Option) *Client {
 	t.Helper()
-	opts = append([]Option{WithBaseDelay(time.Millisecond)}, opts...)
-	c, err := New(srv.URL, masked.NewSecret("test-token"), opts...)
+	c, err := New(srv.URL, masked.NewSecret(testToken), srv.Client(), append([]httpclient.Option{httpclient.WithBaseDelay(1)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
-func TestNewValidation(t *testing.T) {
-	tests := []struct {
-		name    string
-		url     string
-		wantErr string
-	}{
-		{name: "ftp scheme", url: "ftp://plex:32400", wantErr: "http or https"},
-		{name: "no host", url: "http://", wantErr: "host"},
-		{name: "garbage", url: "http://plex:32400\x7f", wantErr: "invalid"},
-		{name: "valid http", url: "http://plex:32400"},
-		{name: "valid https with path", url: "https://plex.example.com/plex"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := New(tt.url, masked.NewSecret("tok"))
-			if tt.wantErr == "" {
-				if err != nil {
-					t.Errorf("New(%q) error = %v", tt.url, err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("New(%q) error = %v, want containing %q", tt.url, err, tt.wantErr)
-			}
-		})
-	}
+// seen is what a server was asked.
+type seen struct {
+	mu     sync.Mutex
+	lines  []string
+	tokens []string
 }
 
-func TestNewRejectsEmptyCAPEM(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		pem  []byte
-	}{
-		{name: "garbage", pem: []byte("not a pem")},
-		{name: "empty", pem: []byte{}},
-		{name: "nil", pem: nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := New("https://plex:32400", masked.NewSecret("tok"), WithCACertPEM(tc.pem)); err == nil {
-				t.Errorf("New(WithCACertPEM(%q)) succeeded, want a construction error", tc.pem)
-			}
-		})
-	}
+func (s *seen) requests() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.lines)
 }
 
-// TestTokenTravelsInHeaderOnly pins the token-confidentiality contract:
-// X-Plex-Token is a header, the URL never carries it.
-func TestTokenTravelsInHeaderOnly(t *testing.T) {
-	var gotToken, gotURI, gotAccept string
+// serve answers every request with h and keeps what was asked.
+func serve(t *testing.T, h http.HandlerFunc) (*httptest.Server, *seen) {
+	t.Helper()
+	s := &seen{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotToken = r.Header.Get("X-Plex-Token")
-		gotAccept = r.Header.Get("Accept")
-		gotURI = r.RequestURI
-		_, _ = w.Write([]byte(`{}`))
+		s.mu.Lock()
+		s.lines = append(s.lines, r.Method+" "+r.RequestURI)
+		s.tokens = append(s.tokens, r.Header.Get("X-Plex-Token"))
+		s.mu.Unlock()
+		h(w, r)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv, s
+}
 
-	c := newTestClient(t, srv)
-	if err := c.Get(t.Context(), "/identity", nil); err != nil {
+func answer(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+// statusOf is the status err holds, 0 if none.
+func statusOf(err error) int {
+	if se, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		return se.Code
+	}
+	return 0
+}
+
+type call func(context.Context, *Client) error
+
+// path is a FetchMetadata of what a path builder gave.
+func path(p Path, err error) call {
+	return func(ctx context.Context, c *Client) error {
+		if err != nil {
+			return err
+		}
+		_, err := c.FetchMetadata[Item](ctx, p)
+		return err
+	}
+}
+
+func drain[T any](seq func(func(T, error) bool)) error {
+	for _, err := range seq {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// The reads by what they ask for: a route, which a server may not serve, or an
+// item or a section, which it may not hold.
+var (
+	routeReads = map[string]call{
+		"Identity":            func(ctx context.Context, c *Client) error { _, err := c.Identity(ctx); return err },
+		"AdminAccount":        func(ctx context.Context, c *Client) error { _, err := c.AdminAccount(ctx); return err },
+		"Providers":           func(ctx context.Context, c *Client) error { _, err := c.Providers(ctx); return err },
+		"StatisticsResources": func(ctx context.Context, c *Client) error { _, err := c.StatisticsResources(ctx, 6); return err },
+		"StatisticsBandwidth": func(ctx context.Context, c *Client) error { _, err := c.StatisticsBandwidth(ctx, 6); return err },
+		"Activities":          func(ctx context.Context, c *Client) error { _, err := c.Activities(ctx); return err },
+		"UpdateStatus":        func(ctx context.Context, c *Client) error { _, err := c.UpdateStatus(ctx); return err },
+		"Sections":            func(ctx context.Context, c *Client) error { _, err := c.Sections(ctx); return err },
+		"Sessions":            func(ctx context.Context, c *Client) error { _, err := c.Sessions(ctx); return err },
+		"WalkHistory":         func(ctx context.Context, c *Client) error { return drain(c.WalkHistory(ctx, 5, Page{Size: 2})) },
+		"ShowForEpisodeGUID": func(ctx context.Context, c *Client) error {
+			_, err := c.ShowForEpisodeGUID(ctx, "plex://episode/guid-4242")
+			return err
+		},
+		"GetInto": func(ctx context.Context, c *Client) error {
+			var out MC[struct{}]
+			return c.GetInto(ctx, "/:/prefs", &out)
+		},
+		"HistoryPath":  path(HistoryPath(5), nil),
+		"SessionsPath": path(SessionsPath(), nil),
+	}
+	objectReads = map[string]call{
+		"Metadata":     func(ctx context.Context, c *Client) error { _, err := c.Metadata(ctx, "4242"); return err },
+		"SectionItems": func(ctx context.Context, c *Client) error { _, err := c.SectionItems(ctx, "4242"); return err },
+		"WalkSectionItems": func(ctx context.Context, c *Client) error {
+			return drain(c.WalkSectionItems(ctx, "4242", 0, Page{Size: 2}))
+		},
+		"CountSectionItems": func(ctx context.Context, c *Client) error { _, err := c.CountSectionItems(ctx, "4242", 1); return err },
+		"ItemsByFile": func(ctx context.Context, c *Client) error {
+			_, err := c.ItemsByFile(ctx, "4242", MetadataTypeMovie, "/movies/file-4242.mkv")
+			return err
+		},
+		"RecentlyAddedPath": path(RecentlyAddedPath("4242", MetadataTypeEpisode, 5)),
+		"ChildrenPath":      path(ChildrenPath("4242")),
+		"AllLeavesPath":     path(AllLeavesPath("4242")),
+	}
+	writes = map[string]call{
+		"RefreshMetadata": func(ctx context.Context, c *Client) error { return c.RefreshMetadata(ctx, "4242") },
+		"SetAudioStream": func(ctx context.Context, c *Client) error {
+			return c.SetAudioStream(ctx, StreamSelection{PartID: 4242, StreamID: 1})
+		},
+		"SetSubtitleStream": func(ctx context.Context, c *Client) error {
+			return c.SetSubtitleStream(ctx, StreamSelection{PartID: 4242, StreamID: 1})
+		},
+	}
+)
+
+// each runs fn for every call of the groups.
+func each(t *testing.T, fn func(*testing.T, string, call), groups ...map[string]call) {
+	t.Helper()
+	for _, g := range groups {
+		for name, c := range g {
+			t.Run(name, func(t *testing.T) { fn(t, name, c) })
+		}
+	}
+}
+
+func TestNewRefuses(t *testing.T) {
+	good := masked.NewSecret(testToken)
+	for _, address := range []string{"", "plex:32400", "ftp://plex.example", "http://", "http://user:pass-4242@plex.example", "http://plex.example/?X-Plex-Token=t-4242"} {
+		if c, err := New(address, good, http.DefaultClient); c != nil || !errors.Is(err, rest.ErrAddress) || strings.Contains(err.Error(), "4242") {
+			t.Errorf("New(%q) = %v, want ErrAddress without the address", address, err)
+		}
+	}
+	c, err := New("http://plex.example", good, http.DefaultClient)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if gotToken != "test-token" {
-		t.Errorf("X-Plex-Token header = %q", gotToken)
-	}
-	if strings.Contains(gotURI, "test-token") {
-		t.Errorf("token leaked into URI %q", gotURI)
-	}
-	if !strings.Contains(gotURI, "identity") {
-		t.Errorf("unexpected URI %q", gotURI)
-	}
-	if gotAccept != "application/json" {
-		t.Errorf("Accept header = %q, want application/json", gotAccept)
-	}
-}
-
-// TestPathGuard pins the same-origin defense: absolute and scheme-relative
-// references must be rejected before any request is sent.
-func TestPathGuard(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("request escaped the path guard")
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer srv.Close()
-	c := newTestClient(t, srv)
-
-	for _, path := range []string{
-		"https://evil.example.com/steal",
-		"http://evil.example.com/steal",
-		"//evil.example.com/steal",
-	} {
-		err := c.Get(t.Context(), path, nil)
-		if err == nil || !strings.Contains(err.Error(), "must be relative") {
-			t.Errorf("Get(%q) error = %v, want path-guard rejection", path, err)
-		}
-	}
-}
-
-// TestRedirectRefused pins the redirect policy: a 302 is surfaced as a
-// StatusError, never followed (following would forward X-Plex-Token).
-func TestRedirectRefused(t *testing.T) {
-	var followed atomic.Bool
-	evil := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		followed.Store(true)
-	}))
-	defer evil.Close()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, evil.URL, http.StatusFound)
-	}))
-	defer srv.Close()
-
-	c := newTestClient(t, srv)
-	err := c.Get(t.Context(), "/x", nil)
-	se, ok := errors.AsType[*StatusError](err)
-	if !ok || se.Code != http.StatusFound {
-		t.Errorf("Get through 302 = %v, want StatusError 302", err)
-	}
-	if followed.Load() {
-		t.Error("client followed the redirect")
-	}
-}
-
-func TestDoStatusMapping(t *testing.T) {
-	tests := []struct {
-		name   string
-		status int
-		body   string
-		marker bool
-		check  func(t *testing.T, err error)
-	}{
-		{name: "404 on a route is ErrRouteNotServed", status: 404, marker: true, check: func(t *testing.T, err error) {
-			t.Helper()
-			if !errors.Is(err, ErrRouteNotServed) {
-				t.Fatalf("err = %v, want ErrRouteNotServed", err)
+	for _, token := range []string{"", "t-4242 ", "t-4242\n", "t-4242\x7f", "t-4242\u00e9"} {
+		secret := masked.NewSecret(token)
+		_, errNew := New("http://plex.example", secret, http.DefaultClient)
+		_, errUser := c.ForToken(secret)
+		_, errTV := NewTV(secret, http.DefaultClient)
+		for _, err := range []error{errNew, errUser, errTV} {
+			if !errors.Is(err, ErrKey) || strings.Contains(err.Error(), "4242") {
+				t.Errorf("token %q: %v, want ErrKey without the token", token, err)
 			}
-			if !strings.Contains(err.Error(), "GET /x") {
-				t.Errorf("message %q does not name the call", err)
-			}
-		}},
-		{name: "401 is StatusError", status: 401, check: func(t *testing.T, err error) {
-			t.Helper()
-			se, ok := errors.AsType[*StatusError](err)
-			if !ok || se.Code != 401 {
-				t.Errorf("err = %v, want StatusError 401", err)
-			}
-		}},
-		{name: "empty body is fine", status: 200, body: "", check: func(t *testing.T, err error) {
-			t.Helper()
-			if err != nil {
-				t.Errorf("err = %v", err)
-			}
-		}},
-		{name: "malformed JSON errors", status: 200, body: "{truncated", check: func(t *testing.T, err error) {
-			t.Helper()
-			if err == nil || !strings.Contains(err.Error(), "decoding") {
-				t.Errorf("err = %v, want decode error", err)
-			}
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if tt.marker {
-					w.Header().Set(plexProtocolHeader, "1.0")
-				}
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(tt.body))
-			}))
-			defer srv.Close()
-			var out map[string]any
-			err := newTestClient(t, srv, WithMaxAttempts(1)).Get(t.Context(), "/x", &out)
-			tt.check(t, err)
-		})
+		}
 	}
 }
 
-func TestDoBodyCap(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		big := strings.Repeat("x", int(DefaultMaxBodyBytes)+10)
-		_, _ = w.Write([]byte(`{"pad":"` + big + `"}`))
-	}))
-	defer srv.Close()
-	var out map[string]any
-	err := newTestClient(t, srv).Get(t.Context(), "/x", &out)
-	tle, ok := errors.AsType[*ResponseTooLargeError](err)
-	if !ok || tle.Limit != DefaultMaxBodyBytes {
-		t.Errorf("err = %v, want ResponseTooLargeError with limit %d", err, DefaultMaxBodyBytes)
-	}
-	if !strings.Contains(err.Error(), "GET /x") {
-		t.Errorf("message %q does not name the call that blew the cap", err)
-	}
-	if ok && tle.IsTransient() {
-		t.Error("IsTransient() = true, want false: a retry reads the same body under the same cap")
-	}
-	if httpclient.IsTransient(fmt.Errorf("wrapped: %w", err)) {
-		t.Error("httpclient.IsTransient(wrapped ResponseTooLargeError) = true, want false")
+func TestUnencrypted(t *testing.T) {
+	for address, want := range map[string]bool{"http://plex.example": true, "http://plex:32400": false, "https://plex.example": false} {
+		if c, err := New(address, masked.NewSecret("t"), http.DefaultClient); err != nil || c.Unencrypted() != want {
+			t.Errorf("%s: Unencrypted is not %v, %v", address, want, err)
+		}
 	}
 }
 
-// TestStreamDecodeEdges pins the streaming-decode contract of decodeBody:
-// over-cap always wins as the typed error, exactly-at-cap decodes, and
-// trailing non-whitespace stays an error like json.Unmarshal's.
-func TestStreamDecodeEdges(t *testing.T) {
-	serve := func(t *testing.T, payload string) *Client {
-		t.Helper()
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(payload))
-		}))
-		t.Cleanup(srv.Close)
-		return newTestClient(t, srv, WithMaxBodyBytes(64))
-	}
-	var out map[string]any
-
-	t.Run("over cap with valid JSON prefix is the typed error", func(t *testing.T) {
-		c := serve(t, `{"pad":"`+strings.Repeat("x", 200)+`"}`)
-		err := c.Get(t.Context(), "/x", &out)
-		tle, ok := errors.AsType[*ResponseTooLargeError](err)
-		if !ok || tle.Limit != 64 {
-			t.Errorf("err = %v, want ResponseTooLargeError limit 64", err)
+// Every call goes below the address, with the token in the header alone.
+func TestTokenTravelsInTheHeaderAlone(t *testing.T) {
+	each(t, func(t *testing.T, _ string, do call) {
+		srv, s := serve(t, answer(200, `{"MediaContainer":{}}`))
+		c, err := New(srv.URL+"/plex/", masked.NewSecret(testToken), srv.Client())
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-	t.Run("valid value with huge trailing content is over-cap not trailing", func(t *testing.T) {
-		c := serve(t, `{}`+strings.Repeat(" ", 200))
-		err := c.Get(t.Context(), "/x", &out)
-		if _, ok := errors.AsType[*ResponseTooLargeError](err); !ok {
-			t.Errorf("err = %v, want ResponseTooLargeError", err)
+		_ = do(t.Context(), c)
+		if len(s.lines) != 1 || s.tokens[0] != testToken {
+			t.Fatalf("requests %q with tokens %q, want one with the token", s.lines, s.tokens)
 		}
-	})
-	t.Run("exactly at cap decodes", func(t *testing.T) {
-		payload := `{"pad":"` + strings.Repeat("x", 64-10) + `"}`
-		if int64(len(payload)) != 64 {
-			t.Fatalf("fixture drifted: len = %d, want 64", len(payload))
+		if _, target, _ := strings.Cut(s.lines[0], " "); !strings.HasPrefix(target, "/plex/") || strings.Contains(target, testToken) {
+			t.Errorf("asked %q, want it below /plex/ and without the token", target)
 		}
-		c := serve(t, payload)
-		if err := c.Get(t.Context(), "/x", &out); err != nil {
-			t.Errorf("exactly-at-cap Get: %v", err)
-		}
-	})
-	t.Run("trailing non-whitespace within cap is an unknown answer", func(t *testing.T) {
-		c := serve(t, `{} garbage`)
-		err := c.Get(t.Context(), "/x", &out)
-		if !IsUnknownAnswer(err) {
-			t.Errorf("err = %v (%T), want *UnknownAnswerError", err, err)
-		}
-	})
-	t.Run("truncated JSON within cap is a decode error", func(t *testing.T) {
-		c := serve(t, `{"pad":`)
-		err := c.Get(t.Context(), "/x", &out)
-		if err == nil || !strings.Contains(err.Error(), "decoding response") {
-			t.Errorf("err = %v, want a decoding-response error", err)
-		}
-	})
-	t.Run("trailing whitespace within cap decodes clean", func(t *testing.T) {
-		c := serve(t, `{}   `)
-		if err := c.Get(t.Context(), "/x", &out); err != nil {
-			t.Errorf("trailing-whitespace Get: %v", err)
-		}
-	})
-	// A body filling the cap exactly is inside the limit; a decode failure
-	// on it must be a decode failure, not a cap error naming a cap the
-	// response never exceeded.
-	t.Run("exactly at cap with malformed JSON is a decode error", func(t *testing.T) {
-		payload := `{"pad":"` + strings.Repeat("x", 56)
-		if int64(len(payload)) != 64 {
-			t.Fatalf("fixture drifted: len = %d, want 64", len(payload))
-		}
-		c := serve(t, payload)
-		err := c.Get(t.Context(), "/x", &out)
-		if tle, ok := errors.AsType[*ResponseTooLargeError](err); ok {
-			t.Errorf("Get on a 64-byte body at a 64-byte cap = %v, want a decode error not a %d-byte over-cap error", err, tle.Limit)
-		}
-		if err == nil || !strings.Contains(err.Error(), "decoding response") {
-			t.Errorf("Get on a 64-byte body at a 64-byte cap = %v, want a decoding-response error", err)
-		}
-	})
-}
-
-// TestMaxAttemptsBelowOneMakesOneAttempt pins the documented floor of
-// WithMaxAttempts: a non-positive count still means exactly one attempt.
-func TestMaxAttemptsBelowOneMakesOneAttempt(t *testing.T) {
-	tests := []struct {
-		name     string
-		attempts int
-	}{
-		{name: "zero", attempts: 0},
-		{name: "negative", attempts: -3},
-		{name: "one", attempts: 1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var calls atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				calls.Add(1)
-				w.WriteHeader(http.StatusServiceUnavailable)
-			}))
-			defer srv.Close()
-
-			err := newTestClient(t, srv, WithMaxAttempts(tt.attempts)).Get(t.Context(), "/x", nil)
-			se, ok := errors.AsType[*StatusError](err)
-			if !ok || se.Code != http.StatusServiceUnavailable {
-				t.Errorf("Get under WithMaxAttempts(%d) = %v, want StatusError 503", tt.attempts, err)
-			}
-			if got := calls.Load(); got != 1 {
-				t.Errorf("WithMaxAttempts(%d): server saw %d requests, want 1", tt.attempts, got)
-			}
-		})
-	}
-}
-
-// TestGetRetriesTransient pins transparent retry: a 503 then 200 sequence
-// succeeds without caller involvement.
-func TestGetRetriesTransient(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte(`{"MediaContainer":{}}`))
-	}))
-	defer srv.Close()
-	var out MC[map[string]any]
-	if err := newTestClient(t, srv).Get(t.Context(), "/x", &out); err != nil {
-		t.Fatalf("Get = %v after transient 503", err)
-	}
-	if calls.Load() != 2 {
-		t.Errorf("server saw %d calls, want 2", calls.Load())
-	}
-}
-
-// A GET is retried exactly on the statuses httpclient's one rule accepts, and
-// a PUT is sent once whatever it answers.
-func TestRetriesFollowTheSharedStatusRule(t *testing.T) {
-	for _, tc := range []struct {
-		status int
-		calls  int32
-	}{
-		{http.StatusRequestTimeout, 3},
-		{http.StatusTooManyRequests, 3},
-		{http.StatusInternalServerError, 3},
-		{http.StatusInsufficientStorage, 3},
-		{599, 3},
-		{http.StatusBadRequest, 1},
-		{http.StatusNotImplemented, 1},
-		{http.StatusHTTPVersionNotSupported, 1},
-		{http.StatusVariantAlsoNegotiates, 1},
-		{http.StatusLoopDetected, 1},
-		{http.StatusNotExtended, 1},
-		{http.StatusNetworkAuthenticationRequired, 1},
-	} {
-		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
-			var calls atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				calls.Add(1)
-				w.WriteHeader(tc.status)
-			}))
-			defer srv.Close()
-			var out MC[map[string]any]
-			_ = newTestClient(t, srv, WithMaxAttempts(3)).Get(t.Context(), "/x", &out)
-			if got := calls.Load(); got != tc.calls {
-				t.Errorf("GET answered %d drew %d calls, want %d", tc.status, got, tc.calls)
-			}
-		})
-	}
-	t.Run("PUT 408", func(t *testing.T) {
-		var calls atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			calls.Add(1)
-			w.WriteHeader(http.StatusRequestTimeout)
-		}))
-		defer srv.Close()
-		_ = newTestClient(t, srv, WithMaxAttempts(3)).SetAudioStream(t.Context(), StreamSelection{PartID: 1, StreamID: 2})
-		if got := calls.Load(); got != 1 {
-			t.Errorf("PUT answered 408 drew %d calls, want 1", got)
-		}
-	})
-}
-
-// TestPutNeverRetried pins the mutation contract: a PUT that answers 503 is
-// NOT retried (at-most-once application).
-func TestPutNeverRetried(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer srv.Close()
-	c := newTestClient(t, srv)
-	err := c.SetAudioStream(t.Context(), StreamSelection{PartID: 1, StreamID: 2})
-	se, ok := errors.AsType[*StatusError](err)
-	if !ok || se.Code != 503 {
-		t.Fatalf("err = %v, want StatusError 503", err)
-	}
-	if calls.Load() != 1 {
-		t.Errorf("PUT was attempted %d times, want exactly 1", calls.Load())
-	}
-}
-
-func TestObserverCountsRetries(t *testing.T) {
-	var calls atomic.Int32
-	var retries atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) < 3 {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer srv.Close()
-	c := newTestClient(t, srv, WithObserver(httpclient.Observer{Attempt: func(a httpclient.Attempt) {
-		if a.Wait > 0 {
-			retries.Add(1)
-		}
-	}}))
-	if err := c.Get(t.Context(), "/x", nil); err != nil {
-		t.Fatal(err)
-	}
-	if retries.Load() != 2 {
-		t.Errorf("observer counted %d retries, want 2", retries.Load())
-	}
+	}, routeReads, objectReads, writes)
 }
 
 func TestForToken(t *testing.T) {
-	var gotToken string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotToken = r.Header.Get("X-Plex-Token")
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer srv.Close()
+	srv, s := serve(t, answer(200, ""))
 	c := newTestClient(t, srv)
-	u := c.ForToken(masked.NewSecret("user-token"))
-	if err := u.Get(t.Context(), "/x", nil); err != nil {
+	c.MaxListRows = 7
+	user, err := c.ForToken(masked.NewSecret("user-token"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if gotToken != "user-token" {
-		t.Errorf("token = %q, want user-token", gotToken)
+	for _, client := range []*Client{user, c} {
+		if err := client.SetAudioStream(t.Context(), StreamSelection{PartID: 1, StreamID: 2}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if u.httpClient != c.httpClient {
-		t.Error("ForToken did not share the transport")
+	if want := []string{"user-token", testToken}; !slices.Equal(s.tokens, want) {
+		t.Errorf("tokens = %q, want %q", s.tokens, want)
 	}
-	if !c.Token().Equal(masked.NewSecret("test-token")) {
-		t.Error("original client token mutated")
+	if user.MaxListRows != 7 || !user.Token().Equal(masked.NewSecret("user-token")) || !c.Token().Equal(masked.NewSecret(testToken)) {
+		t.Error("the new Client lacks the row limit or its own token, or changed the first one")
 	}
 }
 
-// TestWithTimeoutDefaultOnlyWithoutCallerDeadline pins the request-timeout
-// wiring end-to-end: the WithTimeout default bounds a request only when
-// the caller brought no deadline, and a caller deadline is never undercut.
-func TestWithTimeoutDefaultOnlyWithoutCallerDeadline(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-time.After(150 * time.Millisecond):
-			_, _ = w.Write([]byte(`{}`))
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	c := newTestClient(t, srv, WithTimeout(30*time.Millisecond), WithMaxAttempts(1))
-
-	// No caller deadline: the 30ms default applies and the slow response
-	// exceeds it.
-	if err := c.Get(t.Context(), "/", nil); err == nil {
-		t.Error("expected the WithTimeout default to bound the request")
-	}
-	// Generous caller deadline: never undercut by the 30ms default.
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if err := c.Get(ctx, "/", nil); err != nil {
-		t.Errorf("caller deadline was undercut by the smaller default: %v", err)
-	}
-}
-
-func TestIsConfigError(t *testing.T) {
-	for _, code := range statusCodes() {
-		want := code >= 400 && code < 500 && !httpclient.IsRetryableStatus(code)
-		if got := IsConfigError(fmt.Errorf("wrapped: %w", &StatusError{Code: code})); got != want {
-			t.Errorf("HTTP %d: IsConfigError = %v, want %v", code, got, want)
-		}
-	}
-	for name, err := range map[string]error{
-		"nil":                  nil,
-		"a nil *StatusError":   (*StatusError)(nil),
-		"a transport failure":  errors.New("dial tcp: refused"),
-		"a wrapped nil status": fmt.Errorf("wrapped: %w", (*StatusError)(nil)),
+// Plex answers a changed or unknown thing with a 404 of its own. It says that a
+// route is not served only where the route names nothing the server may lack.
+func TestNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		own          bool
+	}{
+		{"Plex's own", "answer-route-missing", true},
+		{"Plex's own through a proxy", "answer-proxy-route-missing", true},
+		{"another site's", "answer-wrong-base", false},
+		{"another site's with Plex's header", "answer-proxy-added-marker", false},
 	} {
-		if IsConfigError(err) {
-			t.Errorf("%s: IsConfigError = true", name)
+		check := func(served bool) func(*testing.T, string, call) {
+			return func(t *testing.T, _ string, do call) {
+				err := do(t.Context(), newTestClient(t, answerServer(t, tc.answer)))
+				if statusOf(err) != http.StatusNotFound || errors.Is(err, ErrRouteNotServed) != served {
+					t.Errorf("%v, want a 404 and ErrRouteNotServed %v", err, served)
+				}
+			}
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			each(t, check(tc.own), routeReads)
+			each(t, check(false), objectReads, writes)
+		})
+	}
+}
+
+func TestRefusedTokenIsNoMissingRoute(t *testing.T) {
+	each(t, func(t *testing.T, _ string, do call) {
+		err := do(t.Context(), newTestClient(t, answerServer(t, "answer-route-no-token")))
+		if !errors.Is(err, httpclient.ErrUnauthorized) || errors.Is(err, ErrRouteNotServed) {
+			t.Errorf("%v, want a 401 alone", err)
+		}
+	}, routeReads, objectReads)
+}
+
+// An answer without the envelope is none of Plex, so no read may take it for an
+// empty list.
+func TestNoReadTakesAnotherAnswerForAnEmptyOne(t *testing.T) {
+	for _, body := range []string{``, ` `, `null`, `{}`, `{"MediaContainer":null}`, `[]`, `<html>`, `{"MediaContainer":{}} {}`, `{"MediaContainer":{"Metadata":[]}`} {
+		t.Run(body, func(t *testing.T) {
+			srv, _ := serve(t, answer(200, body))
+			each(t, func(t *testing.T, _ string, do call) {
+				err := do(t.Context(), newTestClient(t, srv))
+				if _, ok := errors.AsType[*rest.AnswerError](err); !ok {
+					t.Errorf("%v, want an AnswerError", err)
+				}
+			}, routeReads, objectReads)
+		})
+	}
+}
+
+func TestReadsAreTriedAgainAndWritesAreNot(t *testing.T) {
+	check := func(want int) func(*testing.T, string, call) {
+		return func(t *testing.T, _ string, do call) {
+			srv, s := serve(t, answer(http.StatusServiceUnavailable, ""))
+			if err := do(t.Context(), newTestClient(t, srv)); statusOf(err) != http.StatusServiceUnavailable || len(s.requests()) != want {
+				t.Errorf("%v after %d requests, want a 503 after %d", err, len(s.requests()), want)
+			}
 		}
 	}
-	if !IsConfigError(errors.Join(errors.New("ctx"), &StatusError{Code: 400})) {
-		t.Error("IsConfigError = false for a joined 400")
+	each(t, check(3), routeReads, objectReads)
+	each(t, check(1), writes)
+	each(t, func(t *testing.T, _ string, do call) {
+		srv, s := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+		})
+		if err := do(t.Context(), newTestClient(t, srv)); statusOf(err) != http.StatusTemporaryRedirect || len(s.requests()) != 1 {
+			t.Errorf("%v after %q, want a 307 that is not followed", err, s.requests())
+		}
+	}, writes)
+}
+
+func TestGetInto(t *testing.T) {
+	srv, s := serve(t, answer(200, `{"MediaContainer":{"Setting":[{"id":"a"}]}}`))
+	c := newTestClient(t, srv)
+	var out MC[struct{ Setting []struct{ ID string } }]
+	if err := c.GetInto(t.Context(), "/:/prefs", &out); err != nil || len(out.MediaContainer.Setting) != 1 || out.MediaContainer.Setting[0].ID != "a" {
+		t.Errorf("GetInto = %+v, %v; want the setting", out, err)
 	}
+	var id MC[ServerIdentity]
+	if err := newTestClient(t, answerServer(t, "answer-identity")).GetInto(t.Context(), "/identity", &id); err != nil || id.MediaContainer.MachineIdentifier == "" {
+		t.Errorf("GetInto of the recorded identity = %+v, %v", id, err)
+	}
+	for _, route := range []string{"", ":/prefs", "http://elsewhere.example/", "/x?X-Plex-Token=t-4242", "/x/{key}"} {
+		if err := c.GetInto(t.Context(), route, &out); err == nil || strings.Contains(err.Error(), "4242") {
+			t.Errorf("GetInto(%q) = %v, want a refusal without the query", route, err)
+		}
+	}
+	if want := []string{"GET /:/prefs"}; !slices.Equal(s.requests(), want) {
+		t.Errorf("requests = %q, want %q", s.requests(), want)
+	}
+}
+
+// A section list may be longer than any other answer. The history may not: if
+// Plex ignored its filter, that is an error.
+func TestOnlySectionListsMayBeLong(t *testing.T) {
+	long := `{"MediaContainer":{"totalSize":1,"size":1,"filler":"` + strings.Repeat("x", 10<<20) + `","Metadata":[{"ratingKey":"1"}]}}`
+	srv, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if start := r.URL.Query().Get("X-Plex-Container-Start"); start != "" && start != "0" {
+			t.Errorf("a second page was asked for: %s", r.RequestURI)
+		}
+		_, _ = w.Write([]byte(long))
+	})
+	for name, want := range map[string]bool{"SectionItems": true, "WalkSectionItems": true, "RecentlyAddedPath": true, "Metadata": false, "ChildrenPath": false, "CountSectionItems": false} {
+		_, tooLong := errors.AsType[*httpclient.ResponseTooLargeError](objectReads[name](t.Context(), newTestClient(t, srv)))
+		if tooLong == want {
+			t.Errorf("%s: too long %v, want %v", name, tooLong, !want)
+		}
+	}
+	for _, name := range []string{"WalkHistory", "HistoryPath", "Sessions"} {
+		if _, tooLong := errors.AsType[*httpclient.ResponseTooLargeError](routeReads[name](t.Context(), newTestClient(t, srv))); !tooLong {
+			t.Errorf("%s took more than 10 MiB", name)
+		}
+	}
+}
+
+// No error, nor one inside it, shows the token, the address or a value. What the
+// JSON reader said is excepted: rest documents that it can quote the answer.
+func TestNoErrorRendersWhatItWasGiven(t *testing.T) {
+	servers := map[string]*httptest.Server{"no server": nil}
+	for name, a := range map[string]http.HandlerFunc{
+		"404":          answer(404, notFoundPage),
+		"500":          answer(500, "echo "+testToken),
+		"page":         answer(200, "<html>"+testToken),
+		"no envelope":  answer(200, `{"`+testToken+`":1}`),
+		"other type":   answer(200, `{"MediaContainer":{"machineIdentifier":["`+testToken+`"],"Metadata":["`+testToken+`"],"Directory":"`+testToken+`"}}`),
+		"other item":   answer(200, `{"MediaContainer":{"totalSize":1,"size":1,"Metadata":[{"ratingKey":"`+testToken+`","index":"`+testToken+`"}]}}`),
+		"broken item":  answer(200, `{"MediaContainer":{"totalSize":1,"size":1,"Metadata":[{"ratingKey":"4242","index":"`+testToken+`","year":"`+testToken+`"}]}}`),
+		"other show":   answer(200, `{"MediaContainer":{"Metadata":[{"grandparentRatingKey":"`+testToken+`"}]}}`),
+		"nothing at 0": answer(200, `{"MediaContainer":{"totalSize":3}}`),
+	} {
+		servers[name], _ = serve(t, a)
+	}
+	for name, srv := range servers {
+		address, client := "http://127.0.0.1:1", http.DefaultClient
+		if srv != nil {
+			address, client = srv.URL, srv.Client()
+		}
+		c, err := New(address+"/base-4242", masked.NewSecret(testToken), client, httpclient.WithMaxAttempts(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.MaxListRows = 3 // these servers never end a list
+		each(t, func(t *testing.T, _ string, do call) {
+			err := do(t.Context(), c)
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				text := fmt.Sprintf("%v %+v", e, e)
+				if strings.Contains(text, "4242") || strings.Contains(text, "127.0.0.1") {
+					t.Errorf("%s: %T shows a value: %s", name, e, text)
+				}
+				if _, ok := e.(*rest.AnswerError); ok {
+					break
+				}
+			}
+		}, routeReads, objectReads, writes)
+	}
+}
+
+func TestNoPrintingRendersTheToken(t *testing.T) {
+	c, err := New("http://plex.example", masked.NewSecret(testToken), http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tv, err := NewTV(masked.NewSecret(testToken), http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := SharedServer{AccessToken: masked.NewSecret(testToken)}
+	for name, v := range map[string]any{"client": c, "client value": *c, "token": c.Token(), "tv": tv, "shared": shared} {
+		var logs strings.Builder
+		slog.New(slog.NewTextHandler(&logs, nil)).Info("m", "v", v)
+		slog.New(slog.NewJSONHandler(&logs, nil)).Info("m", "v", v)
+		b, _ := json.Marshal(shared)
+		for _, text := range []string{fmt.Sprintf("%v %+v %#v %s %q %x", v, v, v, v, v, v), logs.String(), string(b)} {
+			if strings.Contains(text, testToken) {
+				t.Errorf("%s shows the token: %s", name, text)
+			}
+		}
+	}
+}
+
+// A page of another program is no change made, whatever its status.
+func TestAPageIsNoChange(t *testing.T) {
+	for _, body := range []string{"<html><body>Sign in</body></html>", "\n<!DOCTYPE html><title>x</title>"} {
+		each(t, func(t *testing.T, _ string, do call) {
+			srv, _ := serve(t, answer(http.StatusOK, body))
+			err := do(t.Context(), newTestClient(t, srv))
+			if _, ok := errors.AsType[*rest.AnswerError](err); !ok {
+				t.Errorf("%v, want an AnswerError", err)
+			}
+		}, writes)
+	}
+}
+
+// Only a 404 with Plex's page says that Plex does not serve a route.
+func TestPlexsPageWithAnotherStatusIsNoMissingRoute(t *testing.T) {
+	each(t, func(t *testing.T, _ string, do call) {
+		srv, _ := serve(t, answer(http.StatusForbidden, notFoundPage))
+		if err := do(t.Context(), newTestClient(t, srv)); statusOf(err) != http.StatusForbidden || errors.Is(err, ErrRouteNotServed) {
+			t.Errorf("%v, want a 403 alone", err)
+		}
+	}, routeReads)
 }

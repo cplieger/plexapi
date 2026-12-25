@@ -5,6 +5,52 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## The requests go through outbound
+
+plexapi now needs `github.com/cplieger/go/core` and `github.com/cplieger/go/outbound` in place of `go/masked`, `go/httpclient/v2` and `go/xmlx`. Its own request code, options and transport errors are gone, and so is what no known app used.
+
+Making a client:
+
+- `New` takes the `http.Client` that carries the requests: `plexapi.New(address, token)` becomes `plexapi.New(address, token, httpclient.New(30*time.Second))`, and `masked.NewSecret` comes from `core/masked`. `NewTV(token)` becomes `NewTV(token, client)`.
+- `WithProxy(fn)` and `WithCACertPEM(pem)` become settings of that client: `httpclient.New(30*time.Second, httpclient.WithProxy(fn))`, and `&http.Client{Transport: transport}` with `transport, err := httpclient.CATransport(pem)`. `WithHTTPClient(c)`, `WithTVHTTPClient(c)` and `WithTVProxy(fn)` are that argument too. `WithTVBaseURL` is gone. The proxy function now sees the request as it is sent, its token included, so do not log the request there.
+- `WithMaxAttempts`, `WithBaseDelay`, `WithLogger` and `WithObserver` come from `httpclient` and are passed to `New` as before. The first wait is up to a second in place of 200 ms.
+- `WithTimeout` is gone. Put the budget of a call on its context. The client's own `Timeout` bounds one try, the wait for the first byte included, which had a limit of 15 seconds of its own.
+- `WithMaxListRows(n)` becomes `client.MaxListRows = n` before the first call. `WithMaxBodyBytes`, `WithMaxListBodyBytes` and the `DefaultMax` constants are gone; the limits stay 10 and 40 MiB.
+- `New` logs nothing. Ask `client.Unencrypted()` once and say it in your own log.
+- An empty token, and an address with a user, a password or a query, is refused.
+- `ForToken` returns an error too, for a token that cannot be one.
+- `BaseURL`, `BaseTransport` and `RedirectPolicy` are gone. For a connection of your own, use the address and the transport you gave `New`, and `httpclient.RefuseAllRedirects`.
+
+Requests:
+
+- A 429 is tried again only with `httpclient.WithRateLimitRetry`. `SharedServers` is tried again like any read.
+- A read follows a redirect below the address, where every redirect was refused.
+- A `Paced` wait no longer counts against the `Timeout` of your client, and a redirect does not wait again.
+- Any status from 200 to 299 is accepted, where only 200 was.
+- An answer with a name that stands twice in one object is refused. Text that is not UTF-8, such as an old file name, still comes with U+FFFD in its broken places.
+
+Errors:
+
+- `*StatusError` becomes `*httpclient.StatusError`, whose `Code` you read. `Method` and `Path` stand in the text of the error around it.
+- `*UnknownAnswerError` with code 404 is that status error with code 404 and is no longer transient. With code 200 it becomes `*rest.AnswerError`. `IsUnknownAnswer` is gone.
+- `ErrRouteNotServed` holds the status error too. Plex's own 404 is now known by its page and not by its `X-Plex-Protocol` header, so a proxy that drops the header no longer hides it.
+- `*ResponseTooLargeError` becomes `*httpclient.ResponseTooLargeError`.
+- `*InputError` and `IsInputError` become `ErrArgument`, `ErrKey` or `rest.ErrAddress`, matched with `errors.Is`.
+- `ErrAmbiguousGUID` becomes a `*rest.AnswerError`. A JSON error of `encoding/json` is one too.
+- `IsConfigError` is gone. It was a status from 400 to 499 other than 408 and 429.
+- `IncompleteReadError` has no `Method`, `Path` and `Limit`, and `IsIncompleteRead` is gone: use `errors.AsType`. A count or a page that contradicts itself is a `*rest.AnswerError`, where it was an error without a type.
+
+Calls:
+
+- `FetchMetadataList` is `FetchMetadata`, and `ListPath` is `Path`. `FetchDirectory` with `SectionsPath` is `Sections`.
+- `Children`, `AllLeaves`, `History` and `RecentlyAdded` become `FetchMetadata[plexapi.Item]` with `ChildrenPath`, `AllLeavesPath`, `HistoryPath` or `RecentlyAddedPath`.
+- `SectionItemsPage` becomes `WalkSectionItems`, `Accounts` becomes `AdminAccount`, and `DisableSubtitles(part)` becomes `SetSubtitleStream` with `StreamID` 0.
+- `Get`, `ItemsByGUID`, `RawPath`, `RawListPath`, `SectionItemsPath`, `SectionItemsPagePath` and `HistoryPagePath` are gone. `GetInto` stays and refuses a route with a query.
+- `FlexInt64` is `FlexInt`, which now holds 64 bits.
+- The `SubtitleCodec` constants and `Stream.IsVideo` are gone. Compare the word or the `StreamType`.
+- These fields are gone: `AccountID`, `GrandparentKey`, `Key`, `Label`, `LibrarySectionTitle`, `ParentRatingKey`, `UpdatedAt` and `ViewedAt` of `Item`; `UUID`, `Title` and `Subtitle` of `Activity`; `MachineIdentifier` of `Player`; `ID` of `SessionUser`; `TranscodeHwFullPipeline` of `TranscodeSession`. Read them into a type of your own with `FetchMetadata` or `GetInto`. `plextest` does not send them either.
+- `plextest`: a scripted 404 that shall be `ErrRouteNotServed` needs Plex's page as its body, which [Testing with plextest](testing.md#requests-that-fail-your-test) shows.
+
 ## A failed body read is reported before a field's refusal
 
 - plexapi now judges a server's JSON answer it decodes in a fixed order. A body over the read cap comes first, then data after the first complete value, then a read error the client met anywhere in the body, then the decode.
@@ -19,7 +65,7 @@ between the version you pin and the one you are moving to, run
 
 - `WalkSectionItems` and `WalkHistory` no longer take a `wait` argument. To pace a walk, read it under `plexapi.Paced(ctx, wait)` and drop the argument. Where you passed `nil`, drop it.
 - The wait has the type `func(context.Context)` and returns nothing. Where your wait returned an error to stop a walk, cancel the walk's context and return instead. A wait must also return once its context ends. The request then ends with the context's error.
-- The wait now runs before each request attempt whose context carries it, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times. Any server call under a `Paced` context waits this way, not only a walk, and [Pacing requests](how-it-works.md#pacing-requests) says which attempts carry the wait.
+- The wait now runs before each request attempt whose context carries it, a retry included, where it ran once before each page. A request the built-in retry loop tries three times waits three times. Any server call under a `Paced` context waits this way, not only a walk, and [Pacing requests](how-it-works.md#pacing) says which attempts carry the wait.
 - Under `WithHTTPClient`, `New` copies your client's fields, keeps sharing its jar and transport, and wraps that transport for pacing. It never changes your client, and a change you make to your client's fields after `New` no longer reaches the plexapi client.
 - A `WithObserver` attempt's duration includes its wait, and an attempt that ended in its wait is reported with the context's error. `WithTimeout`'s limit counts the waits.
 

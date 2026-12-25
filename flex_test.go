@@ -2,42 +2,11 @@ package plexapi
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
 func TestFlexInt(t *testing.T) {
-	tests := []struct {
-		name    string
-		in      string
-		want    int
-		wantErr bool
-	}{
-		{name: "bare number", in: `14`, want: 14},
-		{name: "quoted number", in: `"14"`, want: 14},
-		{name: "null", in: `null`, want: 0},
-		{name: "empty string", in: `""`, want: 0},
-		{name: "negative", in: `-3`, want: -3},
-		{name: "quoted negative", in: `"-3"`, want: -3},
-		{name: "float errors", in: `1.5`, wantErr: true},
-		{name: "text errors", in: `"abc"`, wantErr: true},
-		{name: "object errors", in: `{}`, wantErr: true},
-		{name: "array errors", in: `[]`, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var f FlexInt
-			err := json.Unmarshal([]byte(tt.in), &f)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
-			}
-			if !tt.wantErr && int(f) != tt.want {
-				t.Errorf("FlexInt = %d, want %d", f, tt.want)
-			}
-		})
-	}
-}
-
-func TestFlexInt64(t *testing.T) {
 	tests := []struct {
 		name    string
 		in      string
@@ -50,18 +19,23 @@ func TestFlexInt64(t *testing.T) {
 		{name: "null", in: `null`, want: 0},
 		{name: "empty string", in: `""`, want: 0},
 		{name: "negative", in: `-3`, want: -3},
+		{name: "quoted negative", in: `"-3"`, want: -3},
 		{name: "max int64", in: `9223372036854775807`, want: 9223372036854775807},
 		{name: "overflow errors", in: `9223372036854775808`, wantErr: true},
 		{name: "float errors", in: `1.5`, wantErr: true},
 		{name: "text errors", in: `"abc"`, wantErr: true},
 		{name: "object errors", in: `{}`, wantErr: true},
+		{name: "array errors", in: `[]`, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := FlexInt64(99)
+			f := FlexInt(99)
 			err := json.Unmarshal([]byte(tt.in), &f)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Unmarshal(%s) err = %v, wantErr %v", tt.in, err, tt.wantErr)
+			}
+			if err != nil && strings.Contains(err.Error(), "abc") {
+				t.Errorf("error %q repeats the value", err)
 			}
 			if !tt.wantErr && int64(f) != tt.want {
 				t.Errorf("Unmarshal(%s) = %d, want %d", tt.in, f, tt.want)

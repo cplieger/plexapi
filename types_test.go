@@ -1,6 +1,8 @@
 package plexapi
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +10,20 @@ import (
 	"slices"
 	"testing"
 )
+
+// pastTheEnd is what Plex answers from a start behind the rows of body: the
+// start, no row, and the count (testdata/README.md, "A nonzero start's offset
+// echo").
+func pastTheEnd(t *testing.T, body, start string) []byte {
+	t.Helper()
+	var env MC[struct {
+		Metadata []json.RawMessage `json:"Metadata"`
+	}]
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		t.Errorf("fixture body: %v", err)
+	}
+	return fmt.Appendf(nil, `{"MediaContainer":{"offset":%s,"size":0,"totalSize":%d,"Metadata":[]}}`, start, len(env.MediaContainer.Metadata))
+}
 
 func recordedServer(t *testing.T, name string) *httptest.Server {
 	t.Helper()
@@ -52,6 +68,9 @@ func TestDecodePartFileAndStreamKey(t *testing.T) {
 		if len(item.Media) != 1 || len(item.Media[0].Part) != 1 {
 			t.Fatalf("media graph = %+v, want one media with one part", item.Media)
 		}
+		if want := []GUID{{ID: "imdb://tt0062622"}, {ID: "tmdb://62"}, {ID: "tvdb://242"}}; !slices.Equal(item.GUIDs, want) {
+			t.Errorf("GUIDs = %q, want %q", item.GUIDs, want)
+		}
 		part := item.Media[0].Part[0]
 		const wantFile = "/media/movies/2001 A Space Odyssey (1968) {imdb-tt0062622}/2001 A Space Odyssey (1968) {imdb-tt0062622} - [Bluray-1080p][EAC3 5.1][DV HDR10][x265]-CtrlHD.mkv"
 		if part.File != wantFile {
@@ -78,7 +97,11 @@ func TestDecodePartFileAndStreamKey(t *testing.T) {
 	})
 
 	t.Run("recently added", func(t *testing.T) {
-		items, err := newTestClient(t, recordedServer(t, "recently-added.json")).RecentlyAdded(t.Context(), "1", MetadataTypeMovie, 1791504000)
+		p, err := RecentlyAddedPath("1", MetadataTypeMovie, 1791504000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := newTestClient(t, recordedServer(t, "recently-added.json")).FetchMetadata[Item](t.Context(), p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,32 +169,5 @@ func TestDecodeUpgradedFilePair(t *testing.T) {
 	}
 	if bf, af := bm.Part[0].File, am.Part[0].File; bf == "" || af == "" || bf == af {
 		t.Errorf("part files %q then %q, want two different paths", bf, af)
-	}
-}
-
-func TestDecodeUpdatedAt(t *testing.T) {
-	tests := []struct {
-		file             string
-		addedAt, updated int64
-	}{
-		{file: "upgraded-file-before.json", addedAt: 1792110060, updated: 1792199733},
-		{file: "upgraded-file-after.json", addedAt: 1792110060, updated: 1792289582},
-	}
-	for _, tt := range tests {
-		t.Run(tt.file, func(t *testing.T) {
-			items, err := newTestClient(t, recordedServer(t, tt.file)).SectionItems(t.Context(), "2")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(items) != 1 {
-				t.Fatalf("items = %d, want 1", len(items))
-			}
-			if got := items[0].AddedAt; got != tt.addedAt {
-				t.Errorf("AddedAt = %d, want %d", got, tt.addedAt)
-			}
-			if got := items[0].UpdatedAt; got != tt.updated {
-				t.Errorf("UpdatedAt = %d, want %d", got, tt.updated)
-			}
-		})
 	}
 }

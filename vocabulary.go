@@ -25,29 +25,13 @@ func (s PlayerState) Known() bool {
 // lowercase ASCII as [Stream.SubtitleCodec] returns it.
 type SubtitleCodec string
 
-// The subtitle codec words Plex Media Server sends, each recorded from a
-// server's answer (testdata/README.md).
-const (
-	SubtitleCodecSRT     SubtitleCodec = "srt"
-	SubtitleCodecSMI     SubtitleCodec = "smi"
-	SubtitleCodecVTT     SubtitleCodec = "vtt"
-	SubtitleCodecWebVTT  SubtitleCodec = "webvtt"
-	SubtitleCodecMovText SubtitleCodec = "mov_text"
-	SubtitleCodecASS     SubtitleCodec = "ass"
-	SubtitleCodecSSA     SubtitleCodec = "ssa"
-	SubtitleCodecPGS     SubtitleCodec = "pgs"
-	SubtitleCodecVobSub  SubtitleCodec = "vobsub"
-	SubtitleCodecIDX     SubtitleCodec = "idx"
-	SubtitleCodecDVB     SubtitleCodec = "dvb_subtitle"
-)
-
 // SubtitleKind is what a subtitle codec carries: text, the ASS and SSA family
 // of styled text, or images.
 type SubtitleKind int
 
 // The subtitle kinds. SubtitleText is a text format other than ASS and SSA,
 // which can still carry some formatting. SubtitleUnknown is the kind of a
-// word no codec constant names.
+// word Plex is not known to send.
 const (
 	SubtitleUnknown SubtitleKind = iota
 	SubtitleText
@@ -55,22 +39,23 @@ const (
 	SubtitleImage
 )
 
+// subtitleKinds are the words Plex Media Server sends, each recorded from a
+// server's answer (testdata/README.md).
 var subtitleKinds = map[SubtitleCodec]SubtitleKind{
-	SubtitleCodecSRT:     SubtitleText,
-	SubtitleCodecSMI:     SubtitleText,
-	SubtitleCodecVTT:     SubtitleText,
-	SubtitleCodecWebVTT:  SubtitleText,
-	SubtitleCodecMovText: SubtitleText,
-	SubtitleCodecASS:     SubtitleStyled,
-	SubtitleCodecSSA:     SubtitleStyled,
-	SubtitleCodecPGS:     SubtitleImage,
-	SubtitleCodecVobSub:  SubtitleImage,
-	SubtitleCodecIDX:     SubtitleImage,
-	SubtitleCodecDVB:     SubtitleImage,
+	"srt":          SubtitleText,
+	"smi":          SubtitleText,
+	"vtt":          SubtitleText,
+	"webvtt":       SubtitleText,
+	"mov_text":     SubtitleText,
+	"ass":          SubtitleStyled,
+	"ssa":          SubtitleStyled,
+	"pgs":          SubtitleImage,
+	"vobsub":       SubtitleImage,
+	"idx":          SubtitleImage,
+	"dvb_subtitle": SubtitleImage,
 }
 
-// Kind returns the kind of c, or SubtitleUnknown for a word outside the
-// codec constants.
+// Kind returns the kind of c, or SubtitleUnknown for any other word.
 func (c SubtitleCodec) Kind() SubtitleKind { return subtitleKinds[c] }
 
 // SubtitleCodec returns the codec word of a subtitle stream with its ASCII
