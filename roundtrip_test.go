@@ -18,17 +18,18 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/outbound/httpclient"
+	"github.com/cplieger/go/outbound/rest"
 	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/plexapi/v4/plextest"
 )
 
-// client reaches s in process. WithHTTPClient replaces the retry
-// transport, so each call sends one request.
+// client reaches s in process and sends each request once.
 func client(t *testing.T, s *plextest.Server) *plexapi.Client {
 	t.Helper()
 	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token),
-		plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+		&http.Client{Transport: s.Transport()}, httpclient.WithMaxAttempts(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +86,14 @@ func wantLines(t *testing.T, s *plextest.Server, want ...string) {
 	}
 }
 
+// status is the status err holds, 0 if none.
+func status(err error) int {
+	if se, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		return se.Code
+	}
+	return 0
+}
+
 func ratingKeys(items []plexapi.Item) []string {
 	var out []string
 	for i := range items {
@@ -95,7 +104,7 @@ func ratingKeys(items []plexapi.Item) []string {
 
 func TestIdentityAndSectionsRoundTrip(t *testing.T) {
 	s := plextest.New(t)
-	scanned := plexapi.FlexInt64(1792200404)
+	scanned := plexapi.FlexInt(1792200404)
 	sections := []plexapi.Section{
 		{Key: "1", Title: "Movies", Type: plexapi.SectionTypeMovie, ScannedAt: &scanned, Locations: []plexapi.Location{{Path: "/data/movies"}}},
 		{Key: "2", Title: "TV", Type: plexapi.SectionTypeShow},
@@ -125,14 +134,6 @@ func TestSectionListingsRoundTrip(t *testing.T) {
 		}
 		wantLines(t, s, "GET /library/sections/2/all?X-Plex-Container-Size=1000&X-Plex-Container-Start=0&includeGuids=1")
 	})
-	t.Run("one page and its count", func(t *testing.T) {
-		s := showServer(t, 6)
-		got, total, err := client(t, s).SectionItemsPage(t.Context(), "2", plexapi.MetadataTypeEpisode, plexapi.Page{Start: 4, Size: 2})
-		if err != nil || total != 6 || !slices.Equal(ratingKeys(got), []string{"4", "5"}) {
-			t.Errorf("SectionItemsPage() = %q, %d, %v; want 4 and 5 of 6", ratingKeys(got), total, err)
-		}
-		wantLines(t, s, "GET /library/sections/2/all?X-Plex-Container-Size=2&X-Plex-Container-Start=4&includeGuids=1&type=4")
-	})
 	t.Run("count", func(t *testing.T) {
 		s := plextest.New(t)
 		s.SetSections(plexapi.Section{Key: "2", Type: plexapi.SectionTypeShow})
@@ -152,9 +153,9 @@ func TestSectionListingsRoundTrip(t *testing.T) {
 	})
 	t.Run("recently added", func(t *testing.T) {
 		s := showServer(t, 4)
-		got, err := client(t, s).RecentlyAdded(t.Context(), "2", plexapi.MetadataTypeEpisode, 102)
+		got, err := client(t, s).FetchMetadata[plexapi.Item](t.Context(), must(plexapi.RecentlyAddedPath("2", plexapi.MetadataTypeEpisode, 102)))
 		if err != nil || !slices.Equal(ratingKeys(got), []string{"3", "2"}) {
-			t.Errorf("RecentlyAdded() = %q, %v; want 3 then 2, newest first", ratingKeys(got), err)
+			t.Errorf("RecentlyAddedPath = %q, %v; want 3 then 2, newest first", ratingKeys(got), err)
 		}
 		wantLines(t, s, "GET /library/sections/2/all?type=4&sort=addedAt:desc&addedAt>=102&includeGuids=1")
 	})
@@ -164,7 +165,7 @@ func TestSectionListingsRoundTrip(t *testing.T) {
 		if err != nil || !slices.Equal(ratingKeys(got), []string{"1"}) {
 			t.Errorf("ItemsByFile() = %q, %v; want the one episode holding the file", ratingKeys(got), err)
 		}
-		wantLines(t, s, "GET /library/sections/2/all?type=4&file=%2Ftv%2Fe1.mkv&X-Plex-Container-Start=0&X-Plex-Container-Size=100")
+		wantLines(t, s, "GET /library/sections/2/all?X-Plex-Container-Size=100&X-Plex-Container-Start=0&file=%2Ftv%2Fe1.mkv&type=4")
 	})
 }
 
@@ -237,11 +238,11 @@ func TestByKeyRoundTrip(t *testing.T) {
 	if err := c.RefreshMetadata(t.Context(), "42"); err != nil {
 		t.Errorf("RefreshMetadata(held key) = %v", err)
 	}
-	if _, err := c.Metadata(t.Context(), "43"); !plexapi.IsUnknownAnswer(err) {
-		t.Errorf("Metadata(key not held) = %v, want *UnknownAnswerError", err)
+	if _, err := c.Metadata(t.Context(), "43"); status(err) != http.StatusNotFound || errors.Is(err, plexapi.ErrRouteNotServed) {
+		t.Errorf("Metadata(key not held) = %v, want a 404 that says nothing of the route", err)
 	}
-	if err := c.RefreshMetadata(t.Context(), "43"); !plexapi.IsUnknownAnswer(err) {
-		t.Errorf("RefreshMetadata(key not held) = %v, want *UnknownAnswerError", err)
+	if err := c.RefreshMetadata(t.Context(), "43"); status(err) != http.StatusNotFound || errors.Is(err, plexapi.ErrRouteNotServed) {
+		t.Errorf("RefreshMetadata(key not held) = %v, want a 404 that says nothing of the route", err)
 	}
 	wantLines(t, s, "GET /library/metadata/42", "PUT /library/metadata/42/refresh", "GET /library/metadata/43", "PUT /library/metadata/43/refresh")
 
@@ -258,7 +259,7 @@ func TestByKeyRoundTrip(t *testing.T) {
 func TestSessionsAndHistoryRoundTrip(t *testing.T) {
 	s := plextest.New(t)
 	s.SetSessions(plexapi.Item{
-		RatingKey: "1", SessionKey: "3", User: &plexapi.SessionUser{ID: 7, Title: "alice"},
+		RatingKey: "1", SessionKey: "3", User: &plexapi.SessionUser{Title: "alice"},
 		Player: &plexapi.Player{State: plexapi.PlayerPlaying, Local: true},
 		Media:  []plexapi.Media{{ID: 55, Part: []plexapi.Part{{ID: 66, Decision: "transcode", Stream: []plexapi.Stream{{ID: 77, StreamType: plexapi.StreamTypeAudio}}}}}},
 	})
@@ -268,50 +269,29 @@ func TestSessionsAndHistoryRoundTrip(t *testing.T) {
 	)
 	c := client(t, s)
 	sessions, err := c.Sessions(t.Context())
-	if err != nil || len(sessions) != 1 || sessions[0].User.ID != 7 || !sessions[0].Player.Local || sessions[0].Media[0].Part[0].Stream[0].ID != 77 || sessions[0].Media[0].Part[0].Decision != "transcode" {
+	if err != nil || len(sessions) != 1 || sessions[0].User.Title != "alice" || !sessions[0].Player.Local || sessions[0].Media[0].Part[0].Stream[0].ID != 77 || sessions[0].Media[0].Part[0].Decision != "transcode" {
 		t.Errorf("Sessions() = %+v, %v; want the seeded session", sessions, err)
 	}
-	history, err := c.History(t.Context(), 1700000000)
-	if err != nil || len(history) != 1 || history[0].RatingKey != "55" || history[0].ViewedAt != 1700000100 {
-		t.Errorf("History() = %+v, %v; want the one play at or after the bound", history, err)
+	type play struct {
+		RatingKey string          `json:"ratingKey"`
+		AccountID plexapi.FlexInt `json:"accountID"`
+	}
+	history, err := c.FetchMetadata[play](t.Context(), plexapi.HistoryPath(1700000000))
+	if err != nil || !slices.Equal(history, []play{{RatingKey: "55", AccountID: 7}}) {
+		t.Errorf("HistoryPath = %+v, %v; want the one play at or after the bound", history, err)
 	}
 	wantLines(t, s, "GET /status/sessions", "GET /status/sessions/history/all?sort=viewedAt:desc&viewedAt>=1700000000")
-
-	// Literal answers keep the client's own decoding pinned: a quoted
-	// accountID, and a count with no rows.
-	t.Run("quoted history fields", func(t *testing.T) {
-		s := plextest.New(t)
-		s.Answer("GET /status/sessions/history/all?sort=viewedAt:desc&viewedAt>=1700000000", plextest.Answer{
-			Body: `{"MediaContainer":{"Metadata":[{"ratingKey":"55","type":"episode","accountID":"7","librarySectionID":3}]}}`,
-		})
-		got, err := client(t, s).History(t.Context(), 1700000000)
-		if err != nil || len(got) != 1 || got[0].AccountID != 7 || got[0].LibrarySectionID != 3 {
-			t.Errorf("History() = %+v, %v; want account 7 in section 3", got, err)
-		}
-	})
-	t.Run("a count with no rows", func(t *testing.T) {
-		s := plextest.New(t)
-		s.Answer("GET /library/sections/2/all?X-Plex-Container-Size=1&X-Plex-Container-Start=0&type=4", plextest.Answer{Body: `{"MediaContainer":{"totalSize":4360}}`})
-		s.Answer("GET /library/sections/4/all?X-Plex-Container-Size=1&X-Plex-Container-Start=0&type=4", plextest.Answer{Body: `{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"7"}]}}`})
-		c := client(t, s)
-		if n, err := c.CountSectionItems(t.Context(), "2", plexapi.MetadataTypeEpisode); err != nil || n != 4360 {
-			t.Errorf("CountSectionItems() of a count-only answer = %d, %v; want 4360", n, err)
-		}
-		if n, err := c.CountSectionItems(t.Context(), "4", plexapi.MetadataTypeEpisode); !plexapi.IsIncompleteRead(err) || n != 0 {
-			t.Errorf("CountSectionItems() of a row under no count = %d, %v; want 0 and *IncompleteReadError", n, err)
-		}
-	})
 }
 
 // A section key that is not a number is refused before any request.
 func TestInvalidSectionKeySendsNothing(t *testing.T) {
 	s := showServer(t, 1)
 	c := client(t, s)
-	if _, err := c.SectionItems(t.Context(), "2; DROP"); !plexapi.IsInputError(err) {
-		t.Errorf("SectionItems() = %v, want *InputError", err)
+	if _, err := c.SectionItems(t.Context(), "2; DROP"); !errors.Is(err, plexapi.ErrArgument) {
+		t.Errorf("SectionItems() = %v, want ErrArgument", err)
 	}
-	if _, err := c.CountSectionItems(t.Context(), "2; DROP", plexapi.MetadataTypeEpisode); !plexapi.IsInputError(err) {
-		t.Errorf("CountSectionItems() = %v, want *InputError", err)
+	if _, err := c.CountSectionItems(t.Context(), "2; DROP", plexapi.MetadataTypeEpisode); !errors.Is(err, plexapi.ErrArgument) {
+		t.Errorf("CountSectionItems() = %v, want ErrArgument", err)
 	}
 	wantLines(t, s)
 }
@@ -363,9 +343,8 @@ func TestWalkHistoryRoundTrip(t *testing.T) {
 	}
 }
 
-// Each 404 class reads as its own error: Plex's marked 404 for a route it
-// does not serve, its marked 404 for a key it does not hold, and a 404
-// with no X-Plex-Protocol, which something other than Plex wrote.
+// Plex's own 404 for a route, its own for a key it does not hold, and one that
+// something else wrote.
 func TestNotFoundClassesRoundTrip(t *testing.T) {
 	s := plextest.New(t)
 	s.Answer("GET /statistics/resources?*", captured(t, "answer-route-missing"))
@@ -378,12 +357,12 @@ func TestNotFoundClassesRoundTrip(t *testing.T) {
 	if _, err := c.UpdateStatus(t.Context()); !errors.Is(err, plexapi.ErrRouteNotServed) {
 		t.Errorf("UpdateStatus() on a marked 404 = %v, want ErrRouteNotServed", err)
 	}
-	if _, err := c.Metadata(t.Context(), "8"); !plexapi.IsUnknownAnswer(err) {
-		t.Errorf("Metadata(key not held) = %v, want *UnknownAnswerError", err)
+	if _, err := c.Metadata(t.Context(), "8"); status(err) != http.StatusNotFound || errors.Is(err, plexapi.ErrRouteNotServed) {
+		t.Errorf("Metadata(key not held) = %v, want a 404 that says nothing of the route", err)
 	}
 	_, err := c.Metadata(t.Context(), "9")
-	if se, ok := errors.AsType[*plexapi.StatusError](err); !ok || se.Code != http.StatusNotFound || !plexapi.IsConfigError(err) {
-		t.Errorf("Metadata() on an unmarked 404 = %v, want a *StatusError 404 that IsConfigError reports", err)
+	if _, ok := errors.AsType[*rest.RefusedError](err); !ok || status(err) != http.StatusNotFound {
+		t.Errorf("Metadata() on another 404 = %v, want a *rest.RefusedError 404", err)
 	}
 }
 
@@ -456,7 +435,7 @@ func first[T any](seq func(func(T, error) bool)) error {
 
 // exported lists, from the package's own source, the exported Client
 // methods (generic ones included) and the exported functions that return
-// a Path or a ListPath.
+// a Path.
 func exported(t *testing.T) (methods, builders []string) {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -491,7 +470,7 @@ func exported(t *testing.T) (methods, builders []string) {
 				continue
 			}
 			for _, r := range fd.Type.Results.List {
-				if id, ok := r.Type.(*ast.Ident); ok && (id.Name == "Path" || id.Name == "ListPath") {
+				if id, ok := r.Type.(*ast.Ident); ok && id.Name == "Path" {
 					builders = append(builders, fd.Name.Name)
 				}
 			}
@@ -503,10 +482,9 @@ func exported(t *testing.T) (methods, builders []string) {
 // notRequests send nothing or read any path a caller names. A row outside
 // scriptOnlyRows is served from data.
 var (
-	notRequests    = []string{"BaseTransport", "BaseURL", "ForToken", "Get", "GetInto", "RedirectPolicy", "Token"}
-	rawBuilders    = []string{"RawListPath", "RawPath"}
+	notRequests    = []string{"ForToken", "GetInto", "Token", "Unencrypted"}
 	scriptOnlyRows = []string{
-		"Accounts", "Activities", "AdminAccount", "AllLeaves", "Children", "DisableSubtitles", "ItemsByGUID", "Providers",
+		"Activities", "AdminAccount", "Providers",
 		"SetAudioStream", "SetSubtitleStream", "ShowForEpisodeGUID", "StatisticsBandwidth", "StatisticsResources",
 		"UpdateStatus", "path AllLeavesPath", "path ChildrenPath",
 	}
@@ -527,22 +505,14 @@ func must[P any](p P, err error) P {
 // does not read.
 func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 	methods := map[string]call{
-		"Accounts":     func(ctx context.Context, c *plexapi.Client) error { _, err := c.Accounts(ctx); return err },
 		"Activities":   func(ctx context.Context, c *plexapi.Client) error { _, err := c.Activities(ctx); return err },
 		"AdminAccount": func(ctx context.Context, c *plexapi.Client) error { _, err := c.AdminAccount(ctx); return err },
-		"AllLeaves":    func(ctx context.Context, c *plexapi.Client) error { _, err := c.AllLeaves(ctx, "20"); return err },
-		"Children":     func(ctx context.Context, c *plexapi.Client) error { _, err := c.Children(ctx, "20"); return err },
 		"CountSectionItems": func(ctx context.Context, c *plexapi.Client) error {
 			_, err := c.CountSectionItems(ctx, "1", plexapi.MetadataTypeMovie)
 			return err
 		},
 		"CountSectionItems with no type": func(ctx context.Context, c *plexapi.Client) error {
 			_, err := c.CountSectionItems(ctx, "1", 0)
-			return err
-		},
-		"DisableSubtitles": func(ctx context.Context, c *plexapi.Client) error { return c.DisableSubtitles(ctx, 11) },
-		"FetchDirectory": func(ctx context.Context, c *plexapi.Client) error {
-			_, err := c.FetchDirectory[plexapi.Section](ctx, plexapi.SectionsPath())
 			return err
 		},
 		"FetchMetadata": func(ctx context.Context, c *plexapi.Client) error {
@@ -553,38 +523,17 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			_, err := c.FetchMetadataByKey[plexapi.Item](ctx, "10")
 			return err
 		},
-		"FetchMetadataList": func(ctx context.Context, c *plexapi.Client) error {
-			_, err := c.FetchMetadataList[plexapi.Item](ctx, must(plexapi.SectionItemsPath("1")))
-			return err
-		},
-		"History":  func(ctx context.Context, c *plexapi.Client) error { _, err := c.History(ctx, 0); return err },
 		"Identity": func(ctx context.Context, c *plexapi.Client) error { _, err := c.Identity(ctx); return err },
 		"ItemsByFile": func(ctx context.Context, c *plexapi.Client) error {
 			_, err := c.ItemsByFile(ctx, "1", plexapi.MetadataTypeMovie, "/m/a.mkv")
 			return err
 		},
-		"ItemsByGUID": func(ctx context.Context, c *plexapi.Client) error {
-			_, err := c.ItemsByGUID(ctx, "imdb://tt1")
-			return err
-		},
-		"Metadata":  func(ctx context.Context, c *plexapi.Client) error { _, err := c.Metadata(ctx, "10"); return err },
-		"Providers": func(ctx context.Context, c *plexapi.Client) error { _, err := c.Providers(ctx); return err },
-		"RecentlyAdded": func(ctx context.Context, c *plexapi.Client) error {
-			_, err := c.RecentlyAdded(ctx, "1", plexapi.MetadataTypeMovie, 0)
-			return err
-		},
+		"Metadata":        func(ctx context.Context, c *plexapi.Client) error { _, err := c.Metadata(ctx, "10"); return err },
+		"Providers":       func(ctx context.Context, c *plexapi.Client) error { _, err := c.Providers(ctx); return err },
 		"RefreshMetadata": func(ctx context.Context, c *plexapi.Client) error { return c.RefreshMetadata(ctx, "10") },
 		"SectionItems":    func(ctx context.Context, c *plexapi.Client) error { _, err := c.SectionItems(ctx, "1"); return err },
-		"SectionItemsPage": func(ctx context.Context, c *plexapi.Client) error {
-			_, _, err := c.SectionItemsPage(ctx, "1", plexapi.MetadataTypeMovie, plexapi.Page{Size: 5})
-			return err
-		},
-		"SectionItemsPage with no type from row 1": func(ctx context.Context, c *plexapi.Client) error {
-			_, _, err := c.SectionItemsPage(ctx, "1", 0, plexapi.Page{Start: 1, Size: 5})
-			return err
-		},
-		"Sections": func(ctx context.Context, c *plexapi.Client) error { _, err := c.Sections(ctx); return err },
-		"Sessions": func(ctx context.Context, c *plexapi.Client) error { _, err := c.Sessions(ctx); return err },
+		"Sections":        func(ctx context.Context, c *plexapi.Client) error { _, err := c.Sections(ctx); return err },
+		"Sessions":        func(ctx context.Context, c *plexapi.Client) error { _, err := c.Sessions(ctx); return err },
 		"SetAudioStream": func(ctx context.Context, c *plexapi.Client) error {
 			return c.SetAudioStream(ctx, plexapi.StreamSelection{PartID: 11, StreamID: 12})
 		},
@@ -611,12 +560,6 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			return first(c.WalkSectionItems(ctx, "1", plexapi.MetadataTypeMovie, plexapi.Page{Size: 5}))
 		},
 	}
-	list := func(p plexapi.ListPath, err error) call {
-		return func(ctx context.Context, c *plexapi.Client) error {
-			_, ferr := c.FetchMetadataList[plexapi.Item](ctx, must(p, err))
-			return ferr
-		}
-	}
 	meta := func(p plexapi.Path, err error) call {
 		return func(ctx context.Context, c *plexapi.Client) error {
 			_, ferr := c.FetchMetadata[plexapi.Item](ctx, must(p, err))
@@ -624,19 +567,11 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 		}
 	}
 	builders := map[string]call{
-		"AllLeavesPath":        meta(plexapi.AllLeavesPath("20")),
-		"ChildrenPath":         meta(plexapi.ChildrenPath("20")),
-		"HistoryPagePath":      meta(plexapi.HistoryPagePath(0, plexapi.Page{Size: 5})),
-		"HistoryPath":          meta(plexapi.HistoryPath(0), nil),
-		"RecentlyAddedPath":    list(plexapi.RecentlyAddedPath("1", plexapi.MetadataTypeMovie, 0)),
-		"SectionItemsPagePath": list(plexapi.SectionItemsPagePath("1", plexapi.MetadataTypeMovie, plexapi.Page{Size: 5})),
-		"SectionItemsPagePath with no type from row 1": list(plexapi.SectionItemsPagePath("1", 0, plexapi.Page{Start: 1, Size: 5})),
-		"SectionItemsPath": list(plexapi.SectionItemsPath("1")),
-		"SessionsPath":     meta(plexapi.SessionsPath(), nil),
-		"SectionsPath": func(ctx context.Context, c *plexapi.Client) error {
-			_, err := c.FetchDirectory[plexapi.Section](ctx, plexapi.SectionsPath())
-			return err
-		},
+		"AllLeavesPath":     meta(plexapi.AllLeavesPath("20")),
+		"ChildrenPath":      meta(plexapi.ChildrenPath("20")),
+		"HistoryPath":       meta(plexapi.HistoryPath(0), nil),
+		"RecentlyAddedPath": meta(plexapi.RecentlyAddedPath("1", plexapi.MetadataTypeMovie, 0)),
+		"SessionsPath":      meta(plexapi.SessionsPath(), nil),
 	}
 	gotMethods, gotBuilders := exported(t)
 	for _, name := range gotMethods {
@@ -645,7 +580,7 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 		}
 	}
 	for _, name := range gotBuilders {
-		if _, ok := builders[name]; !ok && !slices.Contains(rawBuilders, name) {
+		if _, ok := builders[name]; !ok {
 			t.Errorf("%s has no row here: say whether the fake serves its path from data or as unmodelled", name)
 		}
 	}
@@ -678,7 +613,7 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			s.SetItems("1", items...)
 			s.SetHistory(plays...)
 			c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token),
-				plexapi.WithHTTPClient(&http.Client{Transport: exchanges{t: t, rt: s.Transport(), rec: rec}}))
+				&http.Client{Transport: exchanges{t: t, rt: s.Transport(), rec: rec}}, httpclient.WithMaxAttempts(1))
 			if err != nil {
 				t.Fatal(err)
 			}

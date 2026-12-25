@@ -19,7 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/plexapi/v4/plextest"
 )
@@ -113,9 +113,9 @@ func keys(t *testing.T, r reply) []string {
 	return out
 }
 
-func movie(key string, added, updated int64, file string) plexapi.Item {
+func movie(key string, added int64, file string) plexapi.Item {
 	return plexapi.Item{
-		RatingKey: key, Type: "movie", Title: "Movie " + key, AddedAt: added, UpdatedAt: updated,
+		RatingKey: key, Type: "movie", Title: "Movie " + key, AddedAt: added,
 		Media: []plexapi.Media{{ID: 1, Part: []plexapi.Part{{ID: 10, File: file}}}},
 	}
 }
@@ -124,9 +124,9 @@ func movieServer(t testing.TB) *plextest.Server {
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie", Title: "Movies"}, plexapi.Section{Key: "2", Type: "show"}, plexapi.Section{Key: "3", Type: "artist"})
 	s.SetItems("1",
-		movie("11", 100, 300, "/m/Alpha.mkv"),
-		movie("12", 200, 0, "/m/beta.MKV"),
-		movie("13", 100, 200, "/m/Gamma.mkv"))
+		movie("11", 100, "/m/Alpha.mkv"),
+		movie("12", 200, "/m/beta.MKV"),
+		movie("13", 100, "/m/Gamma.mkv"))
 	return s
 }
 
@@ -420,7 +420,7 @@ func TestURLStartsOnce(t *testing.T) {
 			t.Fatalf("URL() = %q, want one loopback URL for every call (%q)", u, urls)
 		}
 	}
-	c, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token))
+	c, err := plexapi.New(s.URL(), masked.NewSecret(plextest.Token), http.DefaultClient)
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -533,7 +533,7 @@ func TestUnmodelledSectionCannotWalkEmpty(t *testing.T) {
 	r := &recorder{TB: t}
 	s := movieServer(r)
 	s.SetItems("3", plexapi.Item{RatingKey: "31", Type: "artist"})
-	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), &http.Client{Transport: s.Transport()})
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -584,7 +584,7 @@ func TestListingRules(t *testing.T) {
 func TestAbsentTimestamps(t *testing.T) {
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
-	s.SetItems("1", movie("32", 0, -5, "/b.mkv"), movie("31", -1, 0, "/a.mkv"), movie("33", 5, 5, "/c.mkv"))
+	s.SetItems("1", movie("32", 0, "/b.mkv"), movie("31", -1, "/a.mkv"), movie("33", 5, "/c.mkv"))
 	for _, tc := range []struct {
 		line string
 		want []string
@@ -604,8 +604,8 @@ func TestAbsentTimestamps(t *testing.T) {
 func TestQuerySyntax(t *testing.T) {
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
-	s.SetItems("1", movie("11", 1, 1, "/m/Two Words.mkv"), movie("12", 1, 1, "/m/Two+Words.mkv"),
-		movie("13", 1, 1, "/m/Café.mkv"), movie("14", 1, 1, "/m/\uFFFD.mkv"))
+	s.SetItems("1", movie("11", 1, "/m/Two Words.mkv"), movie("12", 1, "/m/Two+Words.mkv"),
+		movie("13", 1, "/m/Café.mkv"), movie("14", 1, "/m/\uFFFD.mkv"))
 	for _, tc := range []struct {
 		line string
 		want []string
@@ -743,7 +743,7 @@ func TestByKeyAndRefresh(t *testing.T) {
 // A playing item seeded as both catalog and session reads its session
 // fields only from the sessions route, and every number keeps its digits.
 func TestProjections(t *testing.T) {
-	size := plexapi.FlexInt64(1<<62 + 1)
+	size := plexapi.FlexInt(1<<62 + 1)
 	on := new(plexapi.FlexBool)
 	if err := on.UnmarshalJSON([]byte("true")); err != nil {
 		t.Fatal(err)
@@ -753,9 +753,8 @@ func TestProjections(t *testing.T) {
 		Stream: []plexapi.Stream{{ID: 3, StreamType: plexapi.StreamTypeAudio, Selected: true}},
 	}
 	it := plexapi.Item{
-		RatingKey: "5", Type: "movie", SessionKey: "8", AddedAt: 1, AccountID: 4, ViewedAt: 3,
-		Label:            []plexapi.Label{{Tag: "kids"}},
-		User:             &plexapi.SessionUser{ID: 7, Title: "u"},
+		RatingKey: "5", Type: "movie", SessionKey: "8", AddedAt: 1,
+		User:             &plexapi.SessionUser{Title: "u"},
 		Player:           &plexapi.Player{State: "playing"},
 		Session:          &plexapi.SessionBandwidth{Location: "lan"},
 		TranscodeSession: &plexapi.TranscodeSession{VideoDecision: "transcode", TranscodeHwRequested: on},
@@ -769,7 +768,7 @@ func TestProjections(t *testing.T) {
 	byKey := do(t, s, "GET /library/metadata/5", true)
 	session := do(t, s, "GET /status/sessions", true)
 	for name, r := range map[string]reply{"listing": listing, "by key": byKey} {
-		for _, f := range []string{"User", "Player", "Session", "TranscodeSession", "sessionKey", "decision", "viewedAt", "accountID"} {
+		for _, f := range []string{"User", "Player", "Session", "TranscodeSession", "sessionKey", "decision"} {
 			if strings.Contains(r.body, `"`+f+`"`) {
 				t.Errorf("%s carries %q: %s", name, f, r.body)
 			}
@@ -778,25 +777,20 @@ func TestProjections(t *testing.T) {
 			t.Errorf("%s lost the part size's digits: %s", name, r.body)
 		}
 	}
-	for _, f := range []string{`"Stream"`, `"Label"`} {
-		if strings.Contains(listing.body, f) || !strings.Contains(byKey.body, f) {
-			t.Errorf("%s: listing %s, by key %s; want it by key only", f, listing.body, byKey.body)
-		}
+	if strings.Contains(listing.body, `"Stream"`) || !strings.Contains(byKey.body, `"Stream"`) {
+		t.Errorf("Stream: listing %s, by key %s; want it by key only", listing.body, byKey.body)
 	}
-	for _, f := range []string{`"User":{"id":"7"`, `"Player"`, `"Session"`, `"sessionKey":"8"`, `"decision":"transcode"`, `"transcodeHwRequested":true`, `"id":"1"`, `"id":"2"`, `"id":"3"`, `"size":4611686018427387905`, `"selected":true`} {
+	for _, f := range []string{`"User":{"title":"u"`, `"Player"`, `"Session"`, `"sessionKey":"8"`, `"decision":"transcode"`, `"transcodeHwRequested":true`, `"id":"1"`, `"id":"2"`, `"id":"3"`, `"size":4611686018427387905`, `"selected":true`} {
 		if !strings.Contains(session.body, f) {
 			t.Errorf("session answer lacks %s: %s", f, session.body)
 		}
 	}
-	if strings.Contains(session.body, `"accountID"`) || strings.Contains(session.body, `"viewedAt"`) {
-		t.Errorf("session answer carries a history field: %s", session.body)
-	}
-	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), &http.Client{Transport: s.Transport()})
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 	got, err := c.Sessions(t.Context())
-	if err != nil || len(got) != 1 || got[0].User == nil || got[0].User.ID != 7 || *got[0].Media[0].Part[0].Size != size {
+	if err != nil || len(got) != 1 || got[0].User == nil || got[0].User.Title != "u" || *got[0].Media[0].Part[0].Size != size {
 		t.Errorf("Sessions() = %+v, %v; want the seeded session back", got, err)
 	}
 }
@@ -828,7 +822,7 @@ func TestInvalidFlagIsASetupError(t *testing.T) {
 }
 
 func TestFilePathsAreUTF8(t *testing.T) {
-	bad := movie("21", 1, 1, "/m/ok.mkv")
+	bad := movie("21", 1, "/m/ok.mkv")
 	bad.Media = append(bad.Media, plexapi.Media{ID: 2, Part: []plexapi.Part{{ID: 12, File: "/m/two.mkv"}, {ID: 13, File: "/m/secretvalue\xa9.mkv"}}})
 	for name, tc := range map[string]struct {
 		set  func(*plextest.Server)
@@ -866,8 +860,8 @@ func TestFilePathsAreUTF8(t *testing.T) {
 	}
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
-	s.SetItems("1", movie("11", 1, 1, "/m/Café.mkv"))
-	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithMaxAttempts(1), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+	s.SetItems("1", movie("11", 1, "/m/Café.mkv"))
+	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), &http.Client{Transport: s.Transport()})
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -883,7 +877,7 @@ func TestIdentityAndSections(t *testing.T) {
 	}
 	s.SetIdentity(&plexapi.ServerIdentity{FriendlyName: "f", MachineIdentifier: "m", Version: "1.43"})
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie", Title: "Movies", Locations: []plexapi.Location{{Path: "/m", ID: 3}}})
-	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), &http.Client{Transport: s.Transport()})
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -901,7 +895,7 @@ func TestIdentityAndSections(t *testing.T) {
 func TestSettersCopy(t *testing.T) {
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
-	items := []plexapi.Item{movie("1", 1, 1, "/a.mkv")}
+	items := []plexapi.Item{movie("1", 1, "/a.mkv")}
 	s.SetItems("1", items...)
 	items[0].Media[0].Part[0].File = "/changed.mkv"
 	if got := do(t, s, "GET /library/metadata/1", true).body; !bytes.Contains([]byte(got), []byte("/a.mkv")) {

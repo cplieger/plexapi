@@ -33,13 +33,11 @@ var zeroWritten = []string{"channels", "index", "librarySectionID", "parentIndex
 // seed and the model alike, so the comparison would no longer see it.
 var reads = map[string][]string{
 	"row": {
-		"lastViewedAt", "viewCount", "User", "TranscodeSession", "Session", "Player", "grandparentRatingKey", "key",
-		"ratingKey", "grandparentKey", "title", "parentTitle", "grandparentTitle", "type", "guid", "librarySectionTitle",
-		"sessionKey", "parentRatingKey", "Guid", "Media", "Label", "addedAt", "updatedAt", "viewedAt", "year", "index",
-		"parentIndex", "librarySectionID", "accountID",
+		"lastViewedAt", "viewCount", "User", "TranscodeSession", "Session", "Player", "grandparentRatingKey",
+		"ratingKey", "title", "parentTitle", "grandparentTitle", "type", "guid",
+		"sessionKey", "Guid", "Media", "addedAt", "year", "index", "parentIndex", "librarySectionID",
 	},
 	"Guid":  {"id"},
-	"Label": {"tag"},
 	"Media": {"videoResolution", "videoCodec", "Part", "id", "bitrate"},
 	"Part":  {"size", "file", "decision", "Stream", "id"},
 	"Stream": {
@@ -47,11 +45,11 @@ var reads = map[string][]string{
 		"audioChannelLayout", "id", "streamType", "channels", "selected", "default", "forced", "hearingImpaired",
 		"visualImpaired",
 	},
-	"User":    {"title", "id"},
-	"Player":  {"device", "product", "state", "machineIdentifier", "local"},
+	"User":    {"title"},
+	"Player":  {"device", "product", "state", "local"},
 	"Session": {"location", "bandwidth"},
 	"TranscodeSession": {
-		"transcodeHwRequested", "transcodeHwFullPipeline", "transcodeHwDecoding", "transcodeHwEncoding", "videoDecision",
+		"transcodeHwRequested", "transcodeHwDecoding", "transcodeHwEncoding", "videoDecision",
 		"audioDecision", "subtitleDecision", "sourceVideoCodec", "sourceAudioCodec", "videoCodec", "audioCodec",
 	},
 	"Directory": {"scannedAt", "key", "title", "type", "Location"},
