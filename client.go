@@ -8,8 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -373,7 +373,7 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 	if host == "" || host == "localhost" {
 		return
 	}
-	if ip := net.ParseIP(host); ip != nil {
+	if ip, err := netip.ParseAddr(host); err == nil {
 		if ip.IsLoopback() {
 			return
 		}
