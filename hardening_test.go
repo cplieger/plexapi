@@ -67,6 +67,11 @@ func TestWarnIfPlaintextURL(t *testing.T) {
 		{name: "http ipv6 with an interface name warns", url: "http://[fe80::1%25eth0]:32400", wantWarn: true},
 		{name: "http loopback ipv6 with an interface name quiet", url: "http://[::1%25eth0.5]:32400"},
 		{name: "http mapped loopback quiet", url: "http://[::ffff:127.0.0.1]:32400"},
+		{name: "http name with an ideographic full stop warns", url: "http://plex\u3002example:32400", wantWarn: true},
+		{name: "http name with a fullwidth full stop warns", url: "http://plex\uFF0Eexample:32400", wantWarn: true},
+		{name: "http ipv4 with halfwidth full stops warns", url: "http://192\uFF610\uFF612\uFF6110:32400", wantWarn: true},
+		{name: "http name with an empty punycode label warns", url: "http://plex\u3002example\u3002xn--:32400", wantWarn: true},
+		{name: "http loopback ipv4 in fullwidth digits and full stops quiet", url: "http://1\uFF127\u30020\uFF0E0\uFF611:32400"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
