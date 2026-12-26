@@ -19,6 +19,7 @@ import (
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
+	"golang.org/x/net/idna"
 )
 
 // DefaultMaxBodyBytes caps metadata, session, history, and server-info
@@ -370,6 +371,10 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 		return
 	}
 	host := u.Hostname()
+	// net/http dials the ASCII form (idnaASCII). Its copy of idna converts a few names this one refuses, so their full stops count below.
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii
+	}
 	if host == "" || host == "localhost" {
 		return
 	}
@@ -377,7 +382,7 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 		if ip.IsLoopback() {
 			return
 		}
-	} else if !strings.Contains(host, ".") {
+	} else if !strings.ContainsAny(host, ".\u3002\uFF0E\uFF61") {
 		return
 	}
 	logger.Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. " +
