@@ -64,6 +64,9 @@ func TestWarnIfPlaintextURL(t *testing.T) {
 		{name: "http remote host warns", url: "http://plex.example.com:32400", wantWarn: true},
 		{name: "http remote ipv4 warns", url: "http://203.0.113.7:32400", wantWarn: true},
 		{name: "http remote ipv6 warns", url: "http://[2001:db8::1]:32400", wantWarn: true},
+		{name: "http ipv6 with an interface name warns", url: "http://[fe80::1%25eth0]:32400", wantWarn: true},
+		{name: "http loopback ipv6 with an interface name quiet", url: "http://[::1%25eth0.5]:32400"},
+		{name: "http mapped loopback quiet", url: "http://[::ffff:127.0.0.1]:32400"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

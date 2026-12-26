@@ -8,8 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
@@ -373,7 +373,7 @@ func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
 	if host == "" || host == "localhost" {
 		return
 	}
-	if ip := net.ParseIP(host); ip != nil {
+	if ip, err := netip.ParseAddr(host); err == nil {
 		if ip.IsLoopback() {
 			return
 		}
@@ -684,8 +684,15 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 		return valuelessAnswer(method, route)
 	case decErr == io.ErrUnexpectedEOF:
 		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
+	// No whole value was read, so a syntax error here is the body's own and
+	// not one a field's type returned.
 	default:
-		return decodeFailure(method, route, decErr, result)
+		err := decodeFailure(method, route, decErr, result)
+		if cause, ok := errors.AsType[*json.SyntaxError](err); ok {
+			return fmt.Errorf("plex %s %s: decoding response: %w, so the answer is not JSON: "+
+				"check the base URL and any proxy in front of Plex", method, route, cause)
+		}
+		return err
 	}
 }
 
