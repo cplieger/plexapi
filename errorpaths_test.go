@@ -433,6 +433,57 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 	})
 }
 
+// TestNoJSONErrorNamesTheCause holds that the error for an answer that is no
+// JSON says what to check, and quotes no more of it than its first bad byte.
+func TestNoJSONErrorNamesTheCause(t *testing.T) {
+	for name, body := range map[string]string{
+		"a sign-in page": "<html><body>Sign in as s3cr3t</body></html>",
+		"plain text":     "s3cr3t is up",
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			_, err := newTestClient(t, srv).Identity(t.Context())
+			if cause, ok := errors.Unwrap(err).(*json.SyntaxError); !ok || cause.Offset != 0 {
+				t.Fatalf("err = %v, want it to wrap a *json.SyntaxError with no offset", err)
+			}
+			if msg := err.Error(); !strings.Contains(msg, "base URL") || strings.Contains(msg, "s3cr3t") {
+				t.Errorf("err = %q, want it to name the base URL and none of the answer's text", msg)
+			}
+		})
+	}
+	t.Run("a field's own syntax error in a JSON answer", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"MediaContainer":{"field":"x"}}`))
+		}))
+		defer srv.Close()
+		var out MC[struct {
+			Field syntaxErrorField `json:"field"`
+		}]
+		err := newTestClient(t, srv).GetInto(t.Context(), "/x", &out)
+		if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+			t.Fatalf("err = %v, want a *json.SyntaxError", err)
+		}
+		if strings.Contains(err.Error(), "base URL") {
+			t.Errorf("err = %q, want no word on the base URL: the answer is JSON", err)
+		}
+	})
+}
+
+// syntaxErrorField is a caller-owned field type that returns the syntax error
+// of the text inside its string.
+type syntaxErrorField struct{}
+
+func (*syntaxErrorField) UnmarshalJSON(b []byte) error {
+	var text string
+	if err := json.Unmarshal(b, &text); err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(text), new(any))
+}
+
 func TestSharedServersOversizedBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(make([]byte, DefaultMaxBodyBytes+10))
