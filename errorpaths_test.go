@@ -446,11 +446,11 @@ func TestNoJSONErrorNamesTheCause(t *testing.T) {
 			}))
 			defer srv.Close()
 			_, err := newTestClient(t, srv).Identity(t.Context())
-			if cause, ok := errors.Unwrap(err).(*json.SyntaxError); !ok || cause.Offset != 0 {
+			if cause, ok := errors.AsType[*json.SyntaxError](err); !ok || cause.Offset != 0 {
 				t.Fatalf("err = %v, want it to wrap a *json.SyntaxError with no offset", err)
 			}
-			if msg := err.Error(); !strings.Contains(msg, "base URL") || strings.Contains(msg, "s3cr3t") {
-				t.Errorf("err = %q, want it to name the base URL and none of the answer's text", msg)
+			if msg := err.Error(); !strings.Contains(msg, "base URL") || !strings.Contains(msg, "proxy") || strings.Contains(msg, "s3cr3t") {
+				t.Errorf("err = %q, want it to name the base URL, the proxy and none of the answer's text", msg)
 			}
 		})
 	}
