@@ -95,7 +95,9 @@ func WithTVBaseURL(base string) TVOption {
 func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 	t := &TV{token: token, base: plexTVBase}
 	for _, opt := range opts {
-		opt(t)
+		if opt != nil {
+			opt(t)
+		}
 	}
 	if t.httpClient != nil {
 		if t.proxy != nil {

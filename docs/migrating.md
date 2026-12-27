@@ -5,12 +5,16 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A track choice that cannot exist is refused before it is sent
+
+- **If you call `SetAudioStream` with stream 0**, or any track call with a part below 1 or a stream below 0, you now get an `*InputError` and nothing is sent. Plex got the request before. `SetSubtitleStream` with stream 0 still turns the subtitles off.
+
 ## A web page is no answer of Plex, and a hang is worth another try
 
 - **If you look for a `*json.SyntaxError` to find a web page in place of Plex's answer**, that code can go. Such an answer is now an `*UnknownAnswerError` with code 200, which `IsUnknownAnswer` matches, as an empty answer is. The `*json.SyntaxError` stays below it, so `errors.As` still finds it. On a read with a typed answer, a JSON value that is no object, such as `[]`, is one too.
 - **If your app stops at its start on an `*UnknownAnswerError`**, it now also stops when a proxy shows a page in place of Plex. A 502 or 503 of a proxy is a `*StatusError` as before.
 - **If you repeat a call as long as `httpclient.IsTransient` is true**, make sure that you wait in between. When your context has no deadline and a server hangs until the ceiling of `WithTimeout` ends a read (2 minutes by default), the error is now transient. It was final. A deadline or a cancel of your own is final as before.
-- **If you repeat a track change or a metadata refresh while its error is transient**, that code never repeats one now. After a timeout, a broken connection or a 502 or 504 of a proxy, Plex may have made the change, so read the item to see what it holds.
+- **If you repeat a track change while its error is transient**, that code never repeats one now. After a timeout, a broken connection or a 502 or 504 of a proxy, Plex may have made the change, so read the item to see what it holds.
 
 ## `Stream` has the path of a sidecar subtitle file
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -532,33 +533,36 @@ func TestWriteAnswerBreaksOff(t *testing.T) {
 			t.Run(name+" on "+call, func(t *testing.T) {
 				t.Parallel()
 				err := write(t.Context(), newTestClient(t, srv, WithTimeout(2*time.Second)))
-				if err == nil || !strings.Contains(err.Error(), "reading body") || httpclient.IsTransient(err) {
-					t.Errorf("err = %v, want the failed read, not worth sending again", err)
+				if err == nil || !strings.Contains(err.Error(), "reading body") || httpclient.IsTransient(err) != (call == "RefreshMetadata") {
+					t.Errorf("err = %v, want the failed read, worth sending again for a refresh alone", err)
 				}
 			})
 		}
 	}
 }
 
-// Plex may have made a change whose answer was lost, so no failed write is worth sending
-// again by itself.
-func TestAFailedWriteIsNeverTransient(t *testing.T) {
+// Plex may have made a track change whose answer was lost, and sent again it could undo a
+// newer one. A refresh can be asked for twice.
+func TestWhichFailedWriteIsWorthAnotherTry(t *testing.T) {
 	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(silent.Close)
 	broken := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
 	t.Cleanup(broken.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) }))
 	t.Cleanup(proxy.Close)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
 	for name, srv := range map[string]*httptest.Server{
 		"no answer before WithTimeout": silent,
 		"a connection closed":          broken,
 		"a proxy's 504":                proxy,
+		"no connection":                gone,
 	} {
 		for call, write := range writes {
 			t.Run(name+" on "+call, func(t *testing.T) {
 				err := write(t.Context(), newTestClient(t, srv, WithTimeout(100*time.Millisecond)))
-				if err == nil || httpclient.IsTransient(err) {
-					t.Errorf("err = %v, want one that is not transient", err)
+				if want := call == "RefreshMetadata"; err == nil || httpclient.IsTransient(err) != want {
+					t.Errorf("err = %v, want one that is transient: %v", err, want)
 				}
 			})
 		}
@@ -756,5 +760,33 @@ func TestIsConfigError(t *testing.T) {
 	}
 	if !IsConfigError(errors.Join(errors.New("ctx"), &StatusError{Code: 400})) {
 		t.Error("IsConfigError = false for a joined 400")
+	}
+}
+
+// A slice of options built by conditional appends can hold a nil.
+func TestANilOptionIsSkipped(t *testing.T) {
+	if _, err := New("https://plex.example", masked.NewSecret("t"), nil, WithTimeout(time.Second), nil); err != nil {
+		t.Errorf("New = %v", err)
+	}
+	if _, err := NewTV(masked.NewSecret("t"), nil); err != nil {
+		t.Errorf("NewTV = %v", err)
+	}
+}
+
+// An app that sets its default logger after it built the client still gets the warning
+// there. No t.Parallel: it swaps the process's default.
+func TestTheDefaultLoggerIsAskedForWhenLogging(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 64)) }))
+	defer srv.Close()
+	c := newTestClient(t, srv, WithMaxBodyBytes(8))
+	saved := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(saved) })
+	var log strings.Builder
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	if err := c.Get(t.Context(), "/x", new(any)); err == nil {
+		t.Fatal("an answer over the cap was taken")
+	}
+	if !strings.Contains(log.String(), "exceeded read cap") {
+		t.Errorf("the default logger set after New got %q", log.String())
 	}
 }
