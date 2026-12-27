@@ -116,7 +116,7 @@ Watch history uses the general cap on purpose, in `WalkHistory` too. If Plex ign
 - `Activities()` returns the server's running background tasks, such as a library scan or credits detection. `Progress` is a percentage, -1 when Plex cannot tell and nil when absent. `LibrarySectionID` is the section the task works on, empty for a server-wide task.
 - `UpdateStatus()` returns the server's last update check and the releases it found, with their state. It returns `ErrRouteNotServed` when the server has no updater. Download links are left out, because Plex puts the server token in them.
 - `Identity()` returns the server name, machine ID, version, platform, Plex Pass status and active transcode count.
-- `Accounts()` returns the server's local accounts, the IDs history entries refer to. `AdminAccount()` returns the owner, which is always account ID 1.
+- `Accounts()` returns the server's local accounts, the IDs history entries refer to. `AdminAccount()` returns the owner. Plex gives the owner the account ID 1, as seen on version 1.43.3.
 - `Providers()` returns duration and storage totals per library.
 - `StatisticsResources(timespan)` and `StatisticsBandwidth(timespan)` return CPU, memory and bandwidth samples. They need Plex Pass and return `ErrRouteNotServed` without it, so a caller can skip them cleanly.
 
@@ -183,50 +183,49 @@ Every `id` on `Media`, `Part` and `Stream` is a `FlexInt`, because `/status/sess
 
 ## Errors
 
-On a read that names a rating key, plexapi reports the item absent only when Plex said so, and Plex never says so. A missing item, an unserved route and a refresh of a missing key come back from the server as the same 404, with the same `X-Plex-Protocol: 1.0` header and the same 85-byte body, byte for byte, and that answer names no server, so another Plex server behind a wrong base URL writes it too. `testdata/answers/` holds the recordings.
+Every error begins with `plexapi:`, and most name the call and its route. None holds the query or the server's address. A path you wrote yourself appears as you wrote it, so keep the token out of it. `KindOf(err)` sorts it into one word, see [Kinds of errors](#kinds-of-errors). When you need more, `errors.As` and `errors.Is` reach these:
 
-So no error below means "this item is gone", and a caller that decides a key is stale reads that from a complete listing walk, `WalkSectionItems`, against the server `Identity` pinned, never from one answer.
+| Error | When you get it | Is another try worth it? |
+| --- | --- | --- |
+| `*StatusError` | The server answered another status than 200, after the retries. A missing or wrong token is a 401. A 404 without the header `X-Plex-Protocol` is a `*StatusError` too | For 408 and for a 5xx that can pass, never after a track change |
+| `*UnknownAnswerError` with code 404 | Plex itself answered 404 for an item, a section or a media part, or for a path you wrote with `RawPath` or `RawListPath` | For a read. After a write, read the item anew instead |
+| `*UnknownAnswerError` with code 200 | The answer cannot be used, see [A 200 that is no answer](#a-200-that-is-no-answer) | No |
+| `ErrRouteNotServed` | Plex itself answered 404 for a route that names no item, such as the statistics on a server without Plex Pass | No |
+| `*IncompleteReadError` | A list ended before it was complete. `Stop` says why, see [Did the walk read everything](walks.md#did-the-walk-read-everything) | `Stop` says what went wrong. Rows can repeat or come from another part of the list, and nothing follows from a missing one. After `StopRowLimit`, raise `WithMaxListRows` first |
+| `*ResponseTooLargeError` | The body is over its cap | Not before you raise it with `WithMaxBodyBytes` or `WithMaxListBodyBytes`. The cap of `SharedServers` is fixed |
+| `ErrAmbiguousGUID` | One episode GUID matched items in two shows. Both exist | No |
+| `*InputError` | Your own argument was refused, and nothing was sent. The text names the rule and not the value. When `New` or `NewTV` refused it, it matches `ErrConfig` too | No |
 
-A GUID search (`ItemsByGUID`, `ShowForEpisodeGUID`) is not a by-key read: it returns the matches Plex listed, and no match is a search result, never a verdict that an item is gone. Matches that disagree on their show are `ErrAmbiguousGUID`, which the caller must not read as no match.
+Ask `httpclient.IsTransient(err)` whether another try is worth it, never the error's own method. It is false for every failed track change, where the `*StatusError` inside can say otherwise. plexapi itself never repeats a request after a 404, so your own count bounds those tries. It is false for a 429 too, although that passes: wait longer, then ask again.
 
-A credential fault is not one of those answers. Plex answers the existence question first: a key the server holds answers 401 without a usable token, and a key it does not hold answers 404 whatever token you send, including none. The recordings pin both.
+`IsUnknownAnswer`, `IsInputError` and `IsConfigError` ask for one group. `IsConfigError` is true for a `*StatusError` with a 4xx code other than 408 and 429. Most of them are a wrong address, token or permission. A 409 can clear by itself.
 
-A walk is the strongest absence evidence the API offers, and it is still not proof. `WalkSectionItems` reports what the section listed, and cannot tell you which server answered or whether the section was mounted. No listing answer carries the server's identity. So another Plex server behind a wrong base URL walks its own section, and a section whose storage is unmounted lists zero rows with a 200. Read from offset 0, an envelope listing no row while counting zero ends the walk with no error, and one carrying no `totalSize` at all ends it on `StopEndUnconfirmed`.
+A `*StatusError` also matches httpclient's `ErrUnauthorized`, `ErrForbidden`, `ErrRateLimited` and `ErrServerError`.
 
-What a walk does tell you is whether it read the window it asked for out. An end with no error handed over every row its answers advertised at or past its `page.Start`, each exactly once. That holds as far as the listing's rows did not change under the read. Any error, `*IncompleteReadError` included, ends it incomplete.
+### What a 404 of Plex means
 
-A read that reached the advertised count while one row came twice ends on `StopUnidentified`. One resumed at a nonzero offset whose first answer did not name that offset ends on `StopWindowUnconfirmed` wherever it would otherwise end complete or on `StopEndUnconfirmed`. [Walking a large listing](walks.md#did-the-walk-read-everything) has every stop.
+Plex never says that an item is gone. A missing item, a route it does not know and a refresh of a missing item all give the same 404 with the same 85 bytes and the header `X-Plex-Protocol: 1.0`. The answer names no server, so another Plex at a wrong address gives it too. "Plex itself" on this page means that header: a proxy that sets it on its own 404 looks like Plex. `testdata/answers/` holds the recordings.
 
-A read reports `StopEndUnconfirmed` where no answer of it carried a `totalSize`.
+- To find out what is gone, read the whole list with `WalkSectionItems` from the server you know by `Identity`'s `machineIdentifier`. [A complete walk is evidence, not proof](walks.md#a-complete-walk-is-evidence-not-proof) says what to watch for, such as a disk that is not mounted.
+- A wrong token never looks like a missing item. For an item it holds, Plex answers 401 without a valid token. For one it does not hold, it answers 404 whatever the token is.
+- A 404 without the header came from something else than your Plex server, or a proxy took the header away. It is a `*StatusError`, on every call. If code that expects `ErrRouteNotServed` stops working behind a proxy, look at that header first.
+- A path you give to `Get` or `GetInto` counts as a route, so its 404 is `ErrRouteNotServed` even when it names an item. Read one item with `Metadata` or `FetchMetadataByKey`.
+- A search is no verdict. `ItemsByGUID` and `ShowForEpisodeGUID` return what Plex listed. No item and an empty show key mean that nothing matched, not that an item is gone.
 
-Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before, as a fault to investigate rather than as items that went away.
+### A 200 that is no answer
 
-- `*UnknownAnswerError` is returned when a call whose path names an object gets an answer that says nothing about it: a 404 carrying a nonempty `X-Plex-Protocol` header, or a 200 whose envelope does not hold the rating key you asked for.
-  - Every read with a typed decode target adds these 200s:
-    - an answer carrying no `MediaContainer` envelope at all (an empty body, `null`, `{}` or a list), which carries no payload and so is not an envelope carrying nothing;
-    - a body carrying data after its JSON value, which is two concatenated answers, a stream of JSON values or an envelope with an error page appended;
-    - a non-empty body that starts no JSON value at all, which is whitespace alone and which a zero-byte body already answered this way;
-    - a body that does not start as a JSON object and is no other JSON value either, such as the web page of a proxy. The decoder's `*json.SyntaxError` stays below it for `errors.As`. A body that starts as an object and breaks later stays a plain decode error, because a damaged answer of Plex itself looks the same;
-    - on a GUID search (`ShowForEpisodeGUID`), a match naming its show by a key that is not a canonical rating key.
-  - A write (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`, `RefreshMetadata`) adds one: a 200 with content and without a nonempty `X-Plex-Protocol` header, as [Track changes](#track-changes) says.
-  - A wrong base URL or a proxy writes each of them where a Plex server writes exactly one JSON value. A read that answers rows would otherwise decode it as a row list holding no rows, and `Identity`, `Providers` and `UpdateStatus` as their value's zero.
-  - The named object is an item, a section or, on a stream write (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`), a media part, so a failed write arrives here rather than on a degradation arm. A call the library could not classify, a `RawPath`, lands here too: that is how the call kind's zero value fails closed.
-  - It carries `Method`, `Path` and `Code`, 404 or 200; `Path` is the route the request took, with no query string. `IsUnknownAnswer(err)` matches both.
-  - `IsTransient()` follows the cause and whether the method is a write, so every method RFC 9110 calls safe is a read and anything else, an unset method included, is a write. It is true for a read's 404, because a remounted section, a finished scan or a corrected base URL can make the same request answer differently. The transport never retries a 404, so your own attempt budget bounds those retries.
-  - It is false for a write's 404, because this server does not hold what the write named, so the same write finds the same. Read the item anew instead.
-  - It is false for the 200, because the answer was complete and the identical request decodes the identical rows. It is false for every other 200 of this error too, because the same origin answers each of them the same way. For a write's 200 the outcome is unknown.
-  - A false there is not absence either: another Plex server behind a wrong base URL answers a by-key read the same way. So re-ask only after checking which server answered, with `Identity`'s `machineIdentifier`, and read absence only from a complete listing walk against that pinned server.
-  - The message for the 404 says what that answer does mean: on a call whose path named an object, that this server does not hold the item, section or media part the request named; on a call no builder classified, that this server does not hold or does not serve what the request named and that whether that is an object or a route is unknown too.
-  - Both name a base URL pointing at another Plex server, or a path a proxy rewrote, as answering the same way; the message for a read's 200 says what was missing from the answer and names the same base-URL cause.
-- `ErrRouteNotServed` is returned when Plex answers 404, with a nonempty `X-Plex-Protocol` header, for a call the library classified as a route, whose path names no object: this server does not serve that route, such as a Plex Pass statistics endpoint on a server without Plex Pass. It is no evidence that anything is gone: the answer names no server, so another Plex server behind a wrong base URL, or a path a proxy rewrote, answers exactly this way. A missing or wrong token is a 401, so code that degrades on this error does not swallow a credential fault. Nor does it swallow a hand-built by-key read, which is unclassified and arrives as `*UnknownAnswerError`. The one read it still swallows is a by-key path handed to `Get` or `GetInto`, which send a route call from whatever string you give them: read one object by key through `Metadata` or `FetchMetadataByKey` instead. It comes back wrapped with the method and path, so `errors.Is(err, plexapi.ErrRouteNotServed)` matches it. `Get`, `GetInto` and every builder whose endpoint names no object send route calls; `FetchMetadata`, `FetchMetadataList` and `FetchDirectory` send one only when the path you pass them came from such a builder.
-- `*StatusError` carries `Method`, `Path` and `Code` for every other non-200 answer, after retries run out, and for the 401 a missing or wrong token gets.
-  - A 404 that carries no `X-Plex-Protocol` header, or an empty one, is a `*StatusError` too. Something that is not your Plex server answered it, or an intermediary stripped or blanked the header on a genuine Plex 404, which reads identically. So a degradation arm that stops firing behind a proxy is a header check before it is a wrong base URL, as [v3.0.0 to v3.1.0](migrating.md#v300-to-v310) spells out.
-  - `IsTransient()` reports the statuses httpclient's `Do` retries by default, which are the GET retry rule's above less 429, since httpclient retries a 429 only through its rate-limit option. For a track change `httpclient.IsTransient` is always false. For any other call it gives the same verdict for an error that wraps it. `errors.Is(err, target)` matches it to httpclient's status-class sentinels as it matches httpclient's own `*StatusError`: `httpclient.ErrUnauthorized` for a 401, `ErrForbidden` for a 403, `ErrRateLimited` for a 429 and `ErrServerError` for any status of 500 or above. The plex.tv client returns a `*StatusError` for a 404 too.
-- `*ResponseTooLargeError` carries `Method`, `Path` and `Limit` for a body over its cap. `IsTransient()` is false, because a retry reads the same body under the same cap. Raise the cap with `WithMaxBodyBytes` or `WithMaxListBodyBytes` before you ask again. `TV.SharedServers` reads under the fixed `DefaultMaxBodyBytes`, so its over-cap answer has no cap to raise.
-- `ErrAmbiguousGUID` is returned by `ShowForEpisodeGUID` when one episode GUID matches items under more than one show, so no single show key answers the lookup. Every match Plex listed exists, so it says nothing about a show being gone. It comes back wrapped with the method and path, so `errors.Is(err, plexapi.ErrAmbiguousGUID)` matches it.
-- `*InputError` is returned when a call refuses your own argument before sending anything: a base URL or CA pin `New` cannot use, a request path that is empty, absolute or resolves to the server root, a malformed rating key, an empty GUID, a stream selection that cannot exist, or a metadata type, time or page a builder refuses. `IsInputError(err)` matches it, so you can tell an argument you passed from an answer the server gave. Its message names the rule that failed. It renders no address, key, GUID or token you passed: a refused path names the route with its query stripped, and a refused type, time or page names its numbers. `IsTransient()` is false, because a retry sends the same argument. A refused CA pin wraps `httpclient.ErrNoCertsInPEM`. When `New` or `NewTV` refused it, `errors.Is(err, plexapi.ErrConfig)` is true too. A show key that a GUID search answered with is the server's value, so its refusal is not an `*InputError`.
-- `KindOf(err)` sorts all of these into one list, see [Kinds of errors](#kinds-of-errors).
-- `IsConfigError(err)` reports a non-nil `*StatusError` with a 4xx code other than 408 and 429. The 401 of a missing or wrong token is one, and so is a 404 without a nonempty `X-Plex-Protocol` header. Most are a configuration or authorization problem, though an answer such as a 409 can clear on its own. A false result does not mean the error is transient. `ErrRouteNotServed`, `*ResponseTooLargeError` and `*InputError` also fail again on a retry.
+A wrong address or a proxy can answer 200 with something else than Plex's JSON. Read as a list it would look empty, so each of these is an `*UnknownAnswerError` with code 200, whose text says what was missing:
+
+- an empty body or white space, `null`, `{}`, a list, or JSON without a `MediaContainer`
+- a web page. The decoder's `*json.SyntaxError` stays below it for `errors.As`
+- anything behind the JSON value
+- an item answer without the rating key you asked for
+- a GUID search that names a show by something that is no rating key
+- a file search that does not say how many matches there are, or a count that names no number and lists no row
+- an `Identity` without a `machineIdentifier`
+- content without the header `X-Plex-Protocol` after a track change or a refresh. Plex may have made the change, so read the item before you change it again, see [Track changes](#track-changes)
+
+A body that begins as Plex's JSON and breaks off later stays a plain decode error, because a damaged answer of Plex looks the same. `Get` decodes into your own type. It takes an empty body, and checks of any other only that it is one JSON value.
 
 ## Kinds of errors
 
