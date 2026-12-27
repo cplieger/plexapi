@@ -310,6 +310,11 @@ func (c *Client) BaseTransport() *http.Transport {
 	return t
 }
 
+// bodyStallTimeout gives up an answer whose body stops coming in the middle: the longest
+// one read of it may wait. net/http unpacks gzip 32 KB at a time, so it accepts about
+// 1 KB a second. A variable so a test can shorten it.
+var bodyStallTimeout = 30 * time.Second
+
 // newHTTPClient puts the pacer under the retry round-tripper, so each retry
 // waits as the first attempt does.
 func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
@@ -332,7 +337,7 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 		attempts = -1
 	}
 
-	return httpclient.NewRetry(pacedTransport{next: base}, httpclient.RefuseAllRedirects, httpclient.TransportConfig{
+	return httpclient.NewRetry(pacedTransport{next: httpclient.StallTimeout(base, bodyStallTimeout)}, httpclient.RefuseAllRedirects, httpclient.TransportConfig{
 		MaxAttempts: attempts,
 		BaseDelay:   o.baseDelay,
 		Observer:    o.observer,
