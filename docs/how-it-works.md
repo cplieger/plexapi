@@ -50,11 +50,11 @@ Redirect refusal, the CA pin, the retries and the per-attempt timeout belong to 
 
 On the built-in transport, GET requests go through a retry layer from httpclient. It retries 408, 429 and 5xx answers other than 501, 505, 506, 508, 510 and 511, whose answer repeats, and transient network errors. That is httpclient's one status rule, `IsRetryableStatus`. Between attempts it waits a jittered exponential backoff, or the delay an answer's `Retry-After` names, capped at 60 seconds.
 
-`StatusError.IsTransient` follows that rule less 429, because httpclient's `Do` retries a 429 only through its rate-limit option.
+For a read, `StatusError.IsTransient` follows that rule less 429, because httpclient's `Do` retries a 429 only through its rate-limit option.
 
 The retry layer never resends a PUT, and the built-in transport refuses every redirect, so neither sends a track change or a metadata refresh again. Under `WithHTTPClient`, your client's redirect policy runs unchanged, so a 307 or 308 it follows sends the PUT again.
 
-Each attempt on the built-in transport times out after 15 seconds without response headers, counted from when the request has been written, so a `Paced` wait never runs into it. That turns a stalled attempt into a retryable error instead of one that hangs the whole sequence. Your context's deadline bounds the whole call, and `WithTimeout` sets that bound only when your context has none. Both count the waits. Under `WithHTTPClient`, your client's own `Timeout` applies as well and can end a request first.
+Each attempt on the built-in transport times out after 15 seconds without response headers, counted from when the request has been written, so a `Paced` wait never runs into it. That turns a stalled attempt into a retryable error instead of one that hangs the whole sequence. Your context's deadline bounds the whole call, and `WithTimeout` sets that bound only when your context has none. `httpclient.IsTransient` is true for a read that `WithTimeout` ended and false for one your own deadline or cancel ended. It is false for every failed write, because Plex may have made the change. Both bounds count the waits. Under `WithHTTPClient`, your client's own `Timeout` applies as well and can end a request first.
 
 ## Pacing requests
 
@@ -150,7 +150,7 @@ The four are generic methods, which Go 1.27 added, and Go does not allow a gener
 
 `GetInto[T](ctx, path, &mc)` reaches an endpoint no typed call covers, with the same path check, read cap and transport as the typed calls. Its target is `*MC[T]`, so it takes the same envelope check they take: an answer carrying no `MediaContainer` at all is `*UnknownAnswerError` with code 200.
 
-`Get(ctx, path, &result)` is the same read into a result of your own. It decodes what the server sent and judges no answer's shape, so verifying a payload arrived at all is yours: Plex answers 200 with no payload on real endpoints, and an empty body decodes nothing and returns a nil error, leaving your result at the zero value it already held. Use `GetInto` when the answer is enveloped, which is every Plex JSON answer that carries one.
+`Get(ctx, path, &result)` is the same read into a result of your own. A body that is not one JSON value is an error: `*UnknownAnswerError` for a web page, and a decode error for a body that starts as an object and breaks later. It judges nothing else, so verifying a payload arrived at all is yours: Plex answers 200 with no payload on real endpoints, and an empty body decodes nothing and returns a nil error, leaving your result at the zero value it already held. Use `GetInto` when the answer is enveloped, which is every Plex JSON answer that carries one.
 
 ## Types
 
@@ -190,10 +190,11 @@ A read reports `StopEndUnconfirmed` where no answer of it carried a `totalSize`.
 Pin the server with `Identity`'s `machineIdentifier`, and read a section that walks empty, or far shorter than before, as a fault to investigate rather than as items that went away.
 
 - `*UnknownAnswerError` is returned when a call whose path names an object gets an answer that says nothing about it: a 404 carrying a nonempty `X-Plex-Protocol` header, or a 200 whose envelope does not hold the rating key you asked for.
-  - Every read with a typed decode target adds three more 200s:
-    - an answer carrying no `MediaContainer` envelope at all, which carries no payload and so is not an envelope carrying nothing;
+  - Every read with a typed decode target adds these 200s:
+    - an answer carrying no `MediaContainer` envelope at all (an empty body, `null`, `{}` or a list), which carries no payload and so is not an envelope carrying nothing;
     - a body carrying data after its JSON value, which is two concatenated answers, a stream of JSON values or an envelope with an error page appended;
     - a non-empty body that starts no JSON value at all, which is whitespace alone and which a zero-byte body already answered this way;
+    - a body that does not start as a JSON object and is no other JSON value either, such as the web page of a proxy. The decoder's `*json.SyntaxError` stays below it for `errors.As`. A body that starts as an object and breaks later stays a plain decode error, because a damaged answer of Plex itself looks the same;
     - on a GUID search (`ShowForEpisodeGUID`), a match naming its show by a key that is not a canonical rating key.
   - A write (`SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles`, `RefreshMetadata`) adds one: a 200 with content and without a nonempty `X-Plex-Protocol` header, as [Track changes](#track-changes) says.
   - A wrong base URL or a proxy writes each of them where a Plex server writes exactly one JSON value. A read that answers rows would otherwise decode it as a row list holding no rows, and `Identity`, `Providers` and `UpdateStatus` as their value's zero.
@@ -201,7 +202,7 @@ Pin the server with `Identity`'s `machineIdentifier`, and read a section that wa
   - It carries `Method`, `Path` and `Code`, 404 or 200; `Path` is the route the request took, with no query string. `IsUnknownAnswer(err)` matches both.
   - `IsTransient()` follows the cause and whether the method is a write, so every method RFC 9110 calls safe is a read and anything else, an unset method included, is a write. It is true for a read's 404, because a remounted section, a finished scan or a corrected base URL can make the same request answer differently. The transport never retries a 404, so your own attempt budget bounds those retries.
   - It is false for a write's 404, because the write's outcome is unknown and this flag is what a generic retry wrapper acts on. Nothing may re-send a mutation whose effect may already have landed, and re-reading what the part or key holds is what the budget is for.
-  - It is false for the 200, because the answer was complete and the identical request decodes the identical rows. It is false for the envelope-less, trailing-data, no-JSON-value and invalid-show-key 200s too, because the same origin answers each of them the same way. For a write's 200 the outcome is unknown, as for its 404.
+  - It is false for the 200, because the answer was complete and the identical request decodes the identical rows. It is false for every other 200 of this error too, because the same origin answers each of them the same way. For a write's 200 the outcome is unknown, as for its 404.
   - A false there is not absence either: another Plex server behind a wrong base URL answers a by-key read the same way. So re-ask only after checking which server answered, with `Identity`'s `machineIdentifier`, and read absence only from a complete listing walk against that pinned server.
   - The message for the 404 says what that answer does mean: on a call whose path named an object, that this server does not hold the item, section or media part the request named; on a call no builder classified, that this server does not hold or does not serve what the request named and that whether that is an object or a route is unknown too.
   - Both name a base URL pointing at another Plex server, or a path a proxy rewrote, as answering the same way; the message for a read's 200 says what was missing from the answer and names the same base-URL cause.

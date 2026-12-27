@@ -127,7 +127,9 @@ func WithBaseDelay(d time.Duration) Option {
 }
 
 // WithTimeout sets the per-request ceiling applied ONLY when the caller's
-// context has no deadline (default 2m). It counts every [Paced] wait.
+// context has no deadline (default 2m). It counts every [Paced] wait. A read it
+// ends is worth trying again, as httpclient.IsTransient says of its error; a failed
+// write never is, since Plex may have carried it out.
 func WithTimeout(d time.Duration) Option {
 	return func(o *options) { o.timeout = d }
 }
@@ -496,13 +498,17 @@ func notFoundError(kind callKind, method, route string, h http.Header) error {
 // answer was meant to be enveloped and nothing has to infer it from the result:
 // mcEnvelope holds the envelope behind a pointer, which stays nil for an empty
 // body, null, {} or a null container, and out is written only once one arrived.
+// Another JSON value, such as [], is refused by the decoder and is the same answer.
 func readEnvelope[T any](ctx context.Context, c *Client, method, path string, kind callKind, maxBytes int64, out *MC[T]) error {
 	var answer mcEnvelope[T]
 	if err := c.do(ctx, method, path, kind, maxBytes, &answer); err != nil {
+		if refused, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && answer.MediaContainer == nil {
+			return envelopelessAnswer(method, requestRoute(path), refused)
+		}
 		return err
 	}
 	if answer.MediaContainer == nil {
-		return envelopelessAnswer(method, requestRoute(path))
+		return envelopelessAnswer(method, requestRoute(path), nil)
 	}
 	out.MediaContainer = *answer.MediaContainer
 	return nil
@@ -577,21 +583,35 @@ func transportError(err error) error {
 	return fmt.Errorf("a name did not resolve: %w", reduced)
 }
 
-// do issues one authenticated request and decodes the JSON body into result
+// do is send under WithTimeout's ceiling, and says whether the error is worth another
+// try. A failed write never is, since Plex may have made the change, and nothing is once
+// the caller's time is over. A read that only the ceiling ended is.
+func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
+	within, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)
+	defer cancel()
+	err := c.send(within, method, path, kind, maxBytes, result)
+	switch {
+	case err == nil:
+		return nil
+	case !isSafeMethod(method), !live(ctx):
+		return httpclient.Permanent(err)
+	case !live(within) && errors.Is(err, context.DeadlineExceeded):
+		return httpclient.AttemptTimeout(err)
+	}
+	return err
+}
+
+// send issues one authenticated request and decodes the JSON body into result
 // (skipped when result is nil or the body is empty). A 404 is classified by
 // notFoundError against the call kind, other non-200s map to *StatusError, and
 // an over-cap body to *ResponseTooLargeError. It judges no decoded answer's
 // shape: the envelope refusal lives in readEnvelope, whose target the compiler
 // guarantees is an envelope. An empty path is refused before anything is sent,
 // and refuseRowlessRoot owns the wider refusal.
-func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
+func (c *Client) send(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	if path == "" {
 		return errEmptyPath(method)
 	}
-
-	ctx, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)
-	defer cancel()
-
 	target, err := c.resolvePath(path)
 	if err != nil {
 		return fmt.Errorf("plex %s: %w", method, err)
@@ -625,6 +645,15 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 		return err
 	}
 	return c.decodeBody(method, route, resp.Body, maxBytes, result)
+}
+
+// live is false once ctx has ended, and for a deadline already past before its
+// timer fires.
+func live(ctx context.Context) bool {
+	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+		return false
+	}
+	return ctx.Err() == nil
 }
 
 // refuseForeign refuses a write's 200 that Plex did not mark, unless its body is
@@ -709,13 +738,23 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// No whole value was read, so a syntax error here is the body's own and
 	// not one a field's type returned.
 	default:
-		err := decodeFailure(method, route, decErr, result)
-		if cause, ok := errors.AsType[*json.SyntaxError](err); ok {
-			return fmt.Errorf("plex %s %s: decoding response: %w, so the answer is not JSON: "+
-				"check the base URL and any proxy in front of Plex", method, route, cause)
-		}
-		return err
+		return notJSON(method, route, cr.first, decodeFailure(method, route, decErr, result))
 	}
+}
+
+// notJSON is err for a body whose JSON breaks, first its first byte: an unknown answer
+// when it does not start as a JSON object, as every answer of Plex does. One that does
+// and breaks later can be a damaged answer of Plex.
+func notJSON(method, route string, first byte, err error) error {
+	cause, ok := errors.AsType[*json.SyntaxError](err)
+	switch {
+	case !ok:
+		return err
+	case first == '{':
+		return fmt.Errorf("plex %s %s: decoding response: %w, so the answer is not JSON: "+
+			"check the base URL and any proxy in front of Plex", method, route, cause)
+	}
+	return &UnknownAnswerError{Method: method, Path: route, Code: http.StatusOK, flaw: answerNotJSON, cause: cause}
 }
 
 // decodeFailure reports a JSON answer the decoder refused, decoded into
@@ -963,12 +1002,14 @@ func isJSONSpace(b byte) bool {
 
 // countingReader latches the first terminal result, io.EOF or a read error,
 // so the drain after the decode can neither make a failed transfer read as
-// complete nor fail a body that ended.
+// complete nor fail a body that ended. first is the first byte that is not
+// whitespace, 0 before one came.
 type countingReader struct {
-	r   io.Reader
-	err error
-	n   int64
-	eof bool
+	r     io.Reader
+	err   error
+	n     int64
+	eof   bool
+	first byte
 }
 
 func (cr *countingReader) Read(p []byte) (int, error) {
@@ -980,6 +1021,11 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 	}
 	n, err := cr.r.Read(p)
 	cr.n += int64(n)
+	if cr.first == 0 {
+		if i := slices.IndexFunc(p[:n], func(b byte) bool { return !isJSONSpace(b) }); i >= 0 {
+			cr.first = p[i]
+		}
+	}
 	switch {
 	case err == io.EOF: //nolint:errorlint // io.Reader returns io.EOF itself; anything else is a failed read
 		cr.eof = true
@@ -991,8 +1037,11 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 
 // Get decodes a server-relative path's JSON answer into your result, for an
 // endpoint with no typed method, under the same path guard and body cap and,
-// on the built-in transport, the same redirect refusal and retries. It judges
-// no answer's shape; [Client.GetInto] is that read with the envelope check.
+// on the built-in transport, the same redirect refusal and retries. A body that is
+// not one JSON value is an error, *UnknownAnswerError unless it starts as an object,
+// which can be a damaged answer of Plex. It judges no more: an empty body leaves
+// result as it was, and null, {} or a list is for result's type to take or refuse.
+// [Client.GetInto] is that read with the envelope check.
 // Its 404 is [ErrRouteNotServed] when the answer carries a nonempty
 // X-Plex-Protocol header and a [StatusError] when it does not.
 func (c *Client) Get(ctx context.Context, path string, result any) error {
@@ -1002,7 +1051,7 @@ func (c *Client) Get(ctx context.Context, path string, result any) error {
 // GetInto is [Client.Get] into the [MC] envelope, for an endpoint without a
 // typed method whose answer Plex wraps as it wraps every other: it decodes
 // {"MediaContainer":...} into the caller-owned type T and refuses an answer
-// that carried no envelope at all, an empty body, null or {}, with
+// that carried no envelope at all, an empty body, null, {} or a list, with
 // *UnknownAnswerError. Its out parameter is typed, so the check is the
 // compiler's and holds whatever T is. A 404 classifies as on Get.
 //
@@ -1035,17 +1084,19 @@ func (c *Client) FetchMetadata[T any](ctx context.Context, path Path) ([]T, erro
 }
 
 // envelopelessAnswer reports a 200 that carried no MediaContainer envelope at
-// all: an empty body, null or {}. Decoding such an answer into the envelope's
+// all: an empty body, null, {} or another JSON value, which the decoder refused
+// with cause. Decoding such an answer into the envelope's
 // value yields that value's zero and a nil error, the same answer a server
 // holding nothing gives, and a caller rebuilding an index from a listing, or
 // pinning the server from its identity, cannot then tell a wrong base URL or
 // a non-Plex JSON origin from content that went away.
-func envelopelessAnswer(method, route string) *UnknownAnswerError {
+func envelopelessAnswer(method, route string, cause error) *UnknownAnswerError {
 	return &UnknownAnswerError{
 		Method: method,
 		Path:   route,
 		Code:   http.StatusOK,
 		flaw:   answerEnvelopeless,
+		cause:  cause,
 	}
 }
 

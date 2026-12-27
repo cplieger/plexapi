@@ -2,13 +2,16 @@ package plexapi
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
@@ -529,11 +532,126 @@ func TestWriteAnswerBreaksOff(t *testing.T) {
 			t.Run(name+" on "+call, func(t *testing.T) {
 				t.Parallel()
 				err := write(t.Context(), newTestClient(t, srv, WithTimeout(2*time.Second)))
-				if err == nil || !strings.Contains(err.Error(), "reading body") {
-					t.Errorf("err = %v, want the failed read", err)
+				if err == nil || !strings.Contains(err.Error(), "reading body") || httpclient.IsTransient(err) {
+					t.Errorf("err = %v, want the failed read, not worth sending again", err)
 				}
 			})
 		}
+	}
+}
+
+// Plex may have made a change whose answer was lost, so no failed write is worth sending
+// again by itself.
+func TestAFailedWriteIsNeverTransient(t *testing.T) {
+	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(silent.Close)
+	broken := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	t.Cleanup(broken.Close)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusGatewayTimeout) }))
+	t.Cleanup(proxy.Close)
+	for name, srv := range map[string]*httptest.Server{
+		"no answer before WithTimeout": silent,
+		"a connection closed":          broken,
+		"a proxy's 504":                proxy,
+	} {
+		for call, write := range writes {
+			t.Run(name+" on "+call, func(t *testing.T) {
+				err := write(t.Context(), newTestClient(t, srv, WithTimeout(100*time.Millisecond)))
+				if err == nil || httpclient.IsTransient(err) {
+					t.Errorf("err = %v, want one that is not transient", err)
+				}
+			})
+		}
+	}
+}
+
+// stalledBody is a transport whose answer sends the start of an envelope and then
+// nothing until the request's context ends.
+type stalledBody struct{ stalled func() }
+
+func (s stalledBody) RoundTrip(r *http.Request) (*http.Response, error) {
+	body := io.MultiReader(strings.NewReader(`{"MediaContainer":`), readerFunc(func([]byte) (int, error) {
+		s.stalled()
+		<-r.Context().Done()
+		return 0, r.Context().Err()
+	}))
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body), Request: r}, nil
+}
+
+// Once the caller's time is over, no answer is worth another try, not even the 404 that
+// otherwise is.
+func TestNothingIsTransientOnceTheCallerIsGone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		cancel()
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{plexProtocolHeader: {"1.0"}}, Body: http.NoBody, Request: r}, nil
+	})
+	c, err := New("https://plex.example", masked.NewSecret("t"), WithHTTPClient(&http.Client{Transport: rt}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Metadata(ctx, "7"); !IsUnknownAnswer(err) || httpclient.IsTransient(err) {
+		t.Errorf("err = %v, want an unknown answer that is not transient", err)
+	}
+}
+
+// A failure of another cause that comes back after WithTimeout's ceiling is no timeout.
+func TestALateFailureIsNoTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, x509.UnknownAuthorityError{}
+		})
+		c, err := New("https://plex.example", masked.NewSecret("t"), WithHTTPClient(&http.Client{Transport: rt}), WithTimeout(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(t.Context(), "/x", new(any)); err == nil || httpclient.IsTransient(err) {
+			t.Errorf("err = %v, want the certificate failure, not transient", err)
+		}
+	})
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// A read whose body stops coming is worth another try when WithTimeout ended it, and
+// final when the caller did.
+func TestAReadStalledInItsBody(t *testing.T) {
+	for name, tc := range map[string]struct {
+		caller    time.Duration // the caller's deadline, 0 for none
+		cancel    bool
+		transient bool
+	}{
+		"WithTimeout":           {transient: true},
+		"the caller's deadline": {caller: time.Second},
+		"the caller's cancel":   {cancel: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.caller > 0 {
+					ctx, cancel = context.WithTimeout(ctx, tc.caller)
+					defer cancel()
+				}
+				rt := stalledBody{stalled: func() {
+					if tc.cancel {
+						cancel()
+					}
+				}}
+				c, err := New("https://plex.example", masked.NewSecret("t"), WithHTTPClient(&http.Client{Transport: rt}), WithTimeout(time.Minute))
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = c.Get(ctx, "/x", new(any))
+				if err == nil || !strings.Contains(err.Error(), "reading body") || httpclient.IsTransient(err) != tc.transient {
+					t.Errorf("err = %v, want a failed read that is transient: %v", err, tc.transient)
+				}
+			})
+		})
 	}
 }
 
@@ -602,6 +720,14 @@ func TestWithTimeoutDefaultOnlyWithoutCallerDeadline(t *testing.T) {
 	// exceeds it.
 	if err := c.Get(t.Context(), "/", nil); err == nil {
 		t.Error("expected the WithTimeout default to bound the request")
+	} else if !httpclient.IsTransient(err) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want a deadline worth another try: the caller set none", err)
+	}
+	// The caller's own deadline: final.
+	short, stop := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer stop()
+	if err := c.Get(short, "/", nil); err == nil || httpclient.IsTransient(err) {
+		t.Errorf("err = %v, want the caller's own deadline to be final", err)
 	}
 	// Generous caller deadline: never undercut by the 30ms default.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
