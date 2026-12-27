@@ -439,6 +439,7 @@ func TestNoJSONErrorNamesTheCause(t *testing.T) {
 	for name, body := range map[string]string{
 		"a sign-in page": "<html><body>Sign in as s3cr3t</body></html>",
 		"plain text":     "s3cr3t is up",
+		"a bracket":      "[error] s3cr3t is down",
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -449,11 +450,24 @@ func TestNoJSONErrorNamesTheCause(t *testing.T) {
 			if cause, ok := errors.AsType[*json.SyntaxError](err); !ok || cause.Offset != 0 {
 				t.Fatalf("err = %v, want it to wrap a *json.SyntaxError with no offset", err)
 			}
+			if ua, ok := errors.AsType[*UnknownAnswerError](err); !ok || ua.Code != http.StatusOK || ua.IsTransient() || httpclient.IsTransient(err) {
+				t.Errorf("err = %#v, want an *UnknownAnswerError with code 200 that is not transient", err)
+			}
 			if msg := err.Error(); !strings.Contains(msg, "base URL") || !strings.Contains(msg, "proxy") || strings.Contains(msg, "s3cr3t") {
 				t.Errorf("err = %q, want it to name the base URL, the proxy and none of the answer's text", msg)
 			}
 		})
 	}
+	t.Run("a JSON answer that breaks later", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("\n{\"MediaContainer\":{\"size\":1,}}"))
+		}))
+		defer srv.Close()
+		_, err := newTestClient(t, srv).Identity(t.Context())
+		if _, ok := errors.AsType[*json.SyntaxError](err); !ok || IsUnknownAnswer(err) {
+			t.Errorf("err = %v, want a *json.SyntaxError that is no unknown answer: Plex itself can have sent it", err)
+		}
+	})
 	t.Run("a field's own syntax error in a JSON answer", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"MediaContainer":{"field":"x"}}`))
@@ -466,10 +480,61 @@ func TestNoJSONErrorNamesTheCause(t *testing.T) {
 		if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
 			t.Fatalf("err = %v, want a *json.SyntaxError", err)
 		}
-		if strings.Contains(err.Error(), "base URL") {
-			t.Errorf("err = %q, want no word on the base URL: the answer is JSON", err)
+		if strings.Contains(err.Error(), "base URL") || IsUnknownAnswer(err) {
+			t.Errorf("err = %q, want no word on the base URL and no unknown answer: the answer is JSON", err)
 		}
 	})
+}
+
+// TestAnotherJSONValueIsNoAnswerOfPlex: a JSON value that is no object carries no
+// envelope, as {} carries none, and a wrong value inside one is a decode error.
+func TestAnotherJSONValueIsNoAnswerOfPlex(t *testing.T) {
+	for body, unknown := range map[string]bool{
+		`[]`: true, `"ok"`: true, `200`: true, `true`: true, `{}`: true,
+		`{"MediaContainer":[]}`: false, `{"MediaContainer":{"Directory":{}}}`: false,
+	} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			_, err := newTestClient(t, srv).Sections(t.Context())
+			if err == nil || IsUnknownAnswer(err) != unknown {
+				t.Fatalf("Sections = %v, want an error that is an unknown answer: %v", err, unknown)
+			}
+			if _, refused := errors.AsType[*json.UnmarshalTypeError](err); refused != (body != `{}`) {
+				t.Errorf("err = %v, want the decoder's *json.UnmarshalTypeError below it: %v", err, body != `{}`)
+			}
+		})
+	}
+}
+
+// secondsField is a caller-owned field type that hands on the decoder's error.
+type secondsField int64
+
+func (s *secondsField) UnmarshalJSON(b []byte) error {
+	var v int64
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*s = secondsField(v)
+	return nil
+}
+
+// TestAFieldsOwnRefusalInsideTheEnvelopeIsNoUnknownAnswer: Plex sent its envelope, so a
+// value that the caller's type refuses is a decode error.
+func TestAFieldsOwnRefusalInsideTheEnvelopeIsNoUnknownAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"MediaContainer":{"size":1,"Metadata":[{"title":"a","addedAt":"x"}]}}`))
+	}))
+	defer srv.Close()
+	type row struct {
+		AddedAt secondsField `json:"addedAt"`
+	}
+	var out MC[struct{ Metadata []row }]
+	if err := newTestClient(t, srv).GetInto(t.Context(), "/x", &out); err == nil || IsUnknownAnswer(err) {
+		t.Errorf("GetInto = %v, want a decode error that is no unknown answer", err)
+	}
 }
 
 // syntaxErrorField is a caller-owned field type that returns the syntax error

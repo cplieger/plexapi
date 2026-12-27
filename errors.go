@@ -41,7 +41,15 @@ type UnknownAnswerError struct {
 	// reports the case its exported fields describe rather than one only this
 	// package detects.
 	flaw answerFlaw
+
+	// cause is what encoding/json said of a body that is no enveloped JSON.
+	cause error
 }
+
+// Unwrap returns the decoder's *json.SyntaxError for a body that is not JSON, a web
+// page for one, its *json.UnmarshalTypeError for a JSON value that is no object, and
+// nil otherwise. Neither quotes more of the answer than its first bad character.
+func (e *UnknownAnswerError) Unwrap() error { return e.cause }
 
 // answerFlaw says what made a 200 unusable: one rule, "a 200 that is not a
 // usable Plex answer is an unknown answer", holds for every body shape, so a
@@ -57,6 +65,8 @@ const (
 	answerTrailingData
 	// answerValueless is a non-empty body that starts no JSON value at all.
 	answerValueless
+	// answerNotJSON is a body that is not JSON, such as a web page.
+	answerNotJSON
 	// answerCountless is a count read's envelope carrying no totalSize.
 	answerCountless
 	// answerInvalidKey is a row naming a key that breaks the rating key rule.
@@ -80,70 +90,7 @@ const (
 // Error implements the error interface.
 func (e *UnknownAnswerError) Error() string {
 	if e.Code == http.StatusOK {
-		switch e.flaw {
-		case answerEnvelopeless:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with no MediaContainer envelope, so "+
-				"the answer carries no payload at all, which is not an envelope carrying nothing: "+
-				"an empty body, null or {} is what a wrong base URL or a non-Plex origin answers, "+
-				"while a Plex server answers an envelope whatever it holds, one with zero rows "+
-				"when it holds nothing", e.Method, e.Path)
-		case answerTrailingData:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with data after the JSON value, so "+
-				"the body is not one Plex answer: two concatenated answers, a stream of JSON "+
-				"values or an error page appended to an envelope is what a wrong base URL or a "+
-				"proxy answers, while a Plex server answers exactly one JSON value", e.Method, e.Path)
-		case answerValueless:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with a body that starts no JSON "+
-				"value, so the answer carries no payload at all: whitespace alone is what a wrong "+
-				"base URL, a non-Plex origin or a proxy answers, and the same origin answers it "+
-				"the same way, while a Plex server answers exactly one JSON value", e.Method, e.Path)
-		case answerCountless:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
-				"totalSize, so the answer counts nothing: a count read as 0 there would say the "+
-				"section holds no item, which is what an intermediary stripping the field answers "+
-				"too, while a Plex server counts the rows a listing holds", e.Method, e.Path)
-		case answerInvalidKey:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with a grandparentRatingKey that breaks "+
-				"the rating key rule (%s), so the answer names no show a read can use: a Plex server "+
-				"writes every rating key that way, while a wrong base URL, a non-Plex origin or a "+
-				"proxy answers whatever it holds", e.Method, e.Path, invalidKeyRule)
-		case answerIdentityless:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
-				"machineIdentifier or an empty one, so the answer names no server: pinned as \"\", "+
-				"it would match the next answer naming none and refuse the real server, while a "+
-				"Plex server names itself in every identity answer", e.Method, e.Path)
-		case answerForeign:
-			return fmt.Sprintf("plex %s %s: a 200 with content and without Plex's X-Plex-Protocol "+
-				"header answered, so nothing says that Plex made the change: a proxy's sign-in page "+
-				"or a wrong base URL answers that way, while Plex answers a change that worked with "+
-				"an empty body", e.Method, e.Path)
-		case answerSearchUncounted:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search with an envelope carrying no "+
-				"totalSize, so nothing says its rows are every match: the search asks for a page, which "+
-				"Plex counts, and an empty answer read without the count would say no item holds the "+
-				"file", e.Method, e.Path)
-		case answerSearchMissized:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search with a size that is missing or "+
-				"differs from the rows it lists, so the answer does not say it holds what it carries: a "+
-				"cut or rewritten body answers that way, while a Plex server sizes every answer by its "+
-				"rows", e.Method, e.Path)
-		case answerSearchOverflow:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search counting more matches than the "+
-				"rows it lists, so the matches did not all arrive in the one page the search asks for "+
-				"and the file's holders cannot be told from the rows that came", e.Method, e.Path)
-		case answerSearchUndercounted:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search counting fewer matches than the "+
-				"rows it lists, so its count and its rows contradict each other and neither places "+
-				"the rows", e.Method, e.Path)
-		case answerSearchPartless:
-			return fmt.Sprintf("plex %s %s: Plex answered a file search with a row carrying no media "+
-				"part that names a file, so the row cannot be matched against the file asked for: Plex "+
-				"sends every part of a row its section search matched", e.Method, e.Path)
-		default:
-			return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
-				"asked for, so whether this server holds that key is unknown: another Plex server "+
-				"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
-		}
+		return e.unusable()
 	}
 	meaning := "does not hold or does not serve what the request named, which no builder " +
 		"classified, so whether that is an object or a route is unknown too"
@@ -155,6 +102,77 @@ func (e *UnknownAnswerError) Error() string {
 		"the answer names no server, so a base URL pointing at another Plex server, or a path a "+
 		"proxy rewrote, answers the same request the same way",
 		e.Method, e.Path, e.Code, meaning)
+}
+
+// unusable is Error for a 200, by its flaw.
+func (e *UnknownAnswerError) unusable() string {
+	switch e.flaw {
+	case answerEnvelopeless:
+		return fmt.Sprintf("plex %s %s: Plex answered 200 with no MediaContainer envelope: "+
+			"an empty body, null, {} or a list is what a wrong base URL or a non-Plex origin answers, "+
+			"while a Plex server answers an envelope whatever it holds, one with zero rows "+
+			"when it holds nothing", e.Method, e.Path)
+	case answerTrailingData:
+		return fmt.Sprintf("plex %s %s: Plex answered 200 with data after the JSON value, so "+
+			"the body is not one Plex answer: two concatenated answers, a stream of JSON "+
+			"values or an error page appended to an envelope is what a wrong base URL or a "+
+			"proxy answers, while a Plex server answers exactly one JSON value", e.Method, e.Path)
+	case answerValueless:
+		return fmt.Sprintf("plex %s %s: Plex answered 200 with a body that starts no JSON "+
+			"value, so the answer carries no payload at all: whitespace alone is what a wrong "+
+			"base URL, a non-Plex origin or a proxy answers, and the same origin answers it "+
+			"the same way, while a Plex server answers exactly one JSON value", e.Method, e.Path)
+	case answerNotJSON:
+		return fmt.Sprintf("plex %s %s: a 200 answered with a body that is not JSON (%v), such as "+
+			"a web page, so no read can use it: check the base URL and any proxy in front of "+
+			"Plex", e.Method, e.Path, e.cause)
+	case answerCountless:
+		return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
+			"totalSize, so the answer counts nothing: a count read as 0 there would say the "+
+			"section holds no item, which is what an intermediary stripping the field answers "+
+			"too, while a Plex server counts the rows a listing holds", e.Method, e.Path)
+	case answerInvalidKey:
+		return fmt.Sprintf("plex %s %s: Plex answered 200 with a grandparentRatingKey that breaks "+
+			"the rating key rule (%s), so the answer names no show a read can use: a Plex server "+
+			"writes every rating key that way, while a wrong base URL, a non-Plex origin or a "+
+			"proxy answers whatever it holds", e.Method, e.Path, invalidKeyRule)
+	case answerIdentityless:
+		return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
+			"machineIdentifier or an empty one, so the answer names no server: pinned as \"\", "+
+			"it would match the next answer naming none and refuse the real server, while a "+
+			"Plex server names itself in every identity answer", e.Method, e.Path)
+	case answerForeign:
+		return fmt.Sprintf("plex %s %s: a 200 with content and without Plex's X-Plex-Protocol "+
+			"header answered, so nothing says that Plex made the change: a proxy's sign-in page "+
+			"or a wrong base URL answers that way, while Plex answers a change that worked with "+
+			"an empty body", e.Method, e.Path)
+	case answerSearchUncounted:
+		return fmt.Sprintf("plex %s %s: Plex answered a file search with an envelope carrying no "+
+			"totalSize, so nothing says its rows are every match: the search asks for a page, which "+
+			"Plex counts, and an empty answer read without the count would say no item holds the "+
+			"file", e.Method, e.Path)
+	case answerSearchMissized:
+		return fmt.Sprintf("plex %s %s: Plex answered a file search with a size that is missing or "+
+			"differs from the rows it lists, so the answer does not say it holds what it carries: a "+
+			"cut or rewritten body answers that way, while a Plex server sizes every answer by its "+
+			"rows", e.Method, e.Path)
+	case answerSearchOverflow:
+		return fmt.Sprintf("plex %s %s: Plex answered a file search counting more matches than the "+
+			"rows it lists, so the matches did not all arrive in the one page the search asks for "+
+			"and the file's holders cannot be told from the rows that came", e.Method, e.Path)
+	case answerSearchUndercounted:
+		return fmt.Sprintf("plex %s %s: Plex answered a file search counting fewer matches than the "+
+			"rows it lists, so its count and its rows contradict each other and neither places "+
+			"the rows", e.Method, e.Path)
+	case answerSearchPartless:
+		return fmt.Sprintf("plex %s %s: Plex answered a file search with a row carrying no media "+
+			"part that names a file, so the row cannot be matched against the file asked for: Plex "+
+			"sends every part of a row its section search matched", e.Method, e.Path)
+	default:
+		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
+			"asked for, so whether this server holds that key is unknown: another Plex server "+
+			"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
+	}
 }
 
 var _ httpclient.Transient = (*UnknownAnswerError)(nil)
@@ -241,10 +259,11 @@ func (e *StatusError) Is(target error) bool {
 	return se.Is(target)
 }
 
-// IsTransient reports [httpclient.StatusError.IsTransient] for Code.
+// IsTransient reports [httpclient.StatusError.IsTransient] for a read's Code. It is
+// false for a write, which Plex may have carried out behind a proxy's 502 or 504.
 func (e *StatusError) IsTransient() bool {
 	se := httpclient.StatusError{Code: e.Code}
-	return se.IsTransient()
+	return isSafeMethod(e.Method) && se.IsTransient()
 }
 
 // IsConfigError reports whether err holds a non-nil *StatusError with a 4xx
