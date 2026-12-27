@@ -20,6 +20,18 @@ This page covers the contract of each plexapi call group, for developers who nee
 | `WithObserver(o)` | none | An `httpclient.Observer` the built-in retry loop reports each request to: one `Attempt` per try, a try that ended in its `Paced` wait included, then one `Outcome`. An attempt's `Wait` is the delay it starts before the next try, the backoff or the server's `Retry-After` capped at 60 seconds, and an ended context can cut that backoff short. Count retries as attempts whose `Number` is above 1. The records hold no request or URL, see [Protecting the token](#protecting-the-token) |
 | `WithHTTPClient(hc)` | the built-in transport | Your own `*http.Client` in place of the retries, the CA pin, the proxy and the redirect policy, so `WithCACertPEM` and a non-nil `WithProxy` beside it are refused. The client copies its fields, shares its jar and transport, and never changes `hc` ([Pacing requests](#pacing-requests)). Your transport must stop a request when its context ends, since the `Paced` wait and `hc.Timeout` both end requests that way. `hc.Timeout` still applies, but its expiry can read as a bare `context.DeadlineExceeded` rather than net/http's timeout error, so bound a request with your context or `WithTimeout` instead. Meant for tests |
 
+To honor `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, read them once at start and pass the result to each client:
+
+```go
+// github.com/cplieger/go/envx/v3 and github.com/cplieger/go/httpclient/v2
+proxy, err := envx.Proxy(httpclient.ProxyFunc)
+if err != nil {
+	return err // names the malformed variable, never its value
+}
+client, err := plexapi.New(serverURL, masked.NewSecret(token), plexapi.WithProxy(proxy))
+tv, err := plexapi.NewTV(client.Token(), plexapi.WithTVProxy(proxy))
+```
+
 `ForToken(token)` returns a client for the same server and connection pool with a different token. Use it for track changes, which Plex records against the user whose token sent the request.
 
 `BaseURL()` returns a copy of the server URL, so changing it never retargets the client. To build your own URL from it, such as a WebSocket address, add the route with `JoinPath`. Resolving an absolute path against it with `ResolveReference` drops the path prefix. `Token()` returns the token as a `masked.Secret`, for comparing tokens with `Equal`, building the plex.tv client or authenticating your own WebSocket dial with `Token().Reveal()` in its `X-Plex-Token` header. Never put the revealed text in a URL.
@@ -30,19 +42,19 @@ This page covers the contract of each plexapi call group, for developers who nee
 
 ## Protecting the token
 
-The token grants full access to the server. On every request the client applies four protections itself, whatever transport carries the request:
+The token grants full access to the server. On every request the client applies five protections itself, whatever transport carries the request:
 
 - It sends the token only in the `X-Plex-Token` header, never in a query string.
 - It rejects an absolute or scheme-relative request path before it builds the request, because resolving one would point the request at another host.
 - It checks that a rating key is a plain decimal number before it goes into a URL.
-- It reduces a transport error to its cause, so error text never holds a full request URL.
+- It reduces a transport error to its cause, so error text never holds a full request URL. The text of the standard library under it is reduced too: a malformed status code, version, header line, `Content-Length` or trailer key reads as its class, and a certificate that fails verification names the rule it broke. When a name does not resolve, the error says `a name did not resolve`, or `the proxy name did not resolve` for the proxy's own, so log the host you configured beside it (`Client.BaseURL().Hostname()`).
 - It names the rule a refused address or path broke and renders no part of it, and the path an error does name is the route alone, with the query string stripped. The query is all that is stripped: a path a caller builds is rendered as written, so a credential pasted into one of its route segments still reaches the error, while the one route the library builds from an argument, `TV.SharedServers`, names a placeholder for that segment. Plex accepts the token as a query parameter too, so a base URL, a hand-built path or a key you pass can carry the credential, and this text reaches your logs.
 
 The built-in transport also refuses every redirect, because Go forwards custom headers on a cross-origin redirect. It hands the `WithProxy` and `WithTVProxy` functions a copy of the request without the `X-Plex-Token` header, the URL's user and password, the `Authorization` header built from them or its query string. The path is kept as written, so a credential pasted into a route segment still reaches them. The request sent keeps every credential. A `WithObserver` observer gets no request at all: its records carry the attempt's number, timing, status and error, the error as httpclient's `LogSafeError` renders it.
 
 With a pinned CA, TLS verification stays on, trusts only the CA you supply and requires TLS 1.2 or later. The built-in transport has no option that turns verification off.
 
-Redirect refusal, the CA pin, the retries and the per-attempt timeout belong to the built-in transport. A client you pass with `WithHTTPClient` replaces all four, so that client must refuse redirects and verify TLS itself. The four protections in the list above and the plain-HTTP warning still apply, because the client applies them itself, outside any transport.
+Redirect refusal, the CA pin, the retries and the per-attempt timeout belong to the built-in transport. A client you pass with `WithHTTPClient` replaces all four, so that client must refuse redirects and verify TLS itself. The five protections in the list above and the plain-HTTP warning still apply, because the client applies them itself, outside any transport.
 
 `New` logs one warning when the base URL is plain `http://` to a host that is not local, because the token would travel unencrypted. `localhost`, a loopback IP address and a hostname without a dot, such as a Docker container name, count as local. For a server reached from outside your network, put a TLS proxy in front of Plex and use `https://`.
 
