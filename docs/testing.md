@@ -76,7 +76,7 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 ### Listings
 
 - `type=<n>` lists the section's items whose `Type` is that word: 1 `movie`, 2 `show`, 3 `season`, 4 `episode`. With no `type`, a movie section lists its movies and a show section its shows. A home-video section lists as a movie section.
-- A filter is `addedAt>=N` or `updatedAt>=N`, as Plex reads it in the raw query, with a literal `>=` and N in decimal digits, an optional `-` first, within an `int64`. Plex ignores a term whose comparator is encoded or doubled, such as `addedAt%3E=200`, `addedAt%3E%3D200` or `addedAt>>=200`, whatever its operand. So does the fake, on a field the route filters and an operand that decodes. On any other field such a term is unmodelled. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
+- A filter is `addedAt>=N` or `updatedAt>=N`, with the `>` plain or as `%3E` and N in decimal digits, an optional `-` first, within an `int64`. Any other comparison is unmodelled, such as Plex's `>>=`, which means later than N. Under `updatedAt>=`, an item whose `UpdatedAt` is 0 or less is left out, whatever the bound.
 - `sort` takes one key, `addedAt` or `updatedAt`, with `:asc` or `:desc`. Items that tie keep the order you set them in. An item's `AddedAt` or `UpdatedAt` at 0 or less is stored as 0, the value your code reads when the answer leaves the field out, so a filter and a sort see 0 too.
 - `file=<path>` lists the items whose parts hold the path as a substring, compared case-insensitively, each item once. A show section answers 500 to a file search with no `type`, as Plex does.
 - A parameter's value is percent-decoded, so `+` and `%20` both read as a space and `%2B` as a plus. A filter's bound is read raw. plexapi sends a space as `%20`, because how Plex reads a bare `+` is not measured.
@@ -86,7 +86,7 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 
 ### History
 
-- A filter is `viewedAt>=N`. `sort` takes one key, `viewedAt:asc` or `viewedAt:desc`, and rows that tie keep the order you set them in. The window, the page cap and the envelope work as for listings, and `totalSize` counts the filtered rows.
+- A filter is `viewedAt>=N`, its sign and N read as on a listing. `sort` takes one key, `viewedAt:asc` or `viewedAt:desc`, and rows that tie keep the order you set them in. The window, the page cap and the envelope work as for listings, and `totalSize` counts the filtered rows.
 - A row carries `viewedAt` and `accountID`, plus `ratingKey` and `historyKey` when they are set. The fake does not join a play with the items you set, so a test that needs a play's title scripts its answer.
 - One measured history read, whose answer is not stored here, carried no `ratingKey` on any of its 24,545 rows. Another server's plays each carried one. Test both where your code reads it.
 

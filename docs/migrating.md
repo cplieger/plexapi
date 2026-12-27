@@ -5,6 +5,13 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## `plextest` reads an encoded comparison sign as Plex does
+
+`plextest` ignored a filter whose `>` was written as `%3E`, or doubled, and sent every row. A Plex Media Server 1.43.6 does not: `%3E` is the same as `>`, and `>>=` means later than.
+
+- If a test sends `addedAt%3E=200`, it now gets the rows at or after 200.
+- If a test sends another comparison, such as `addedAt>>=200` or `addedAt%3E%3D200`, an encoded sign with a bound that is not in decimal digits, or a second filter on one field, with the fake's token and without a script for it, the test fails with the sentence that names what to script. The calls of plexapi send neither.
+
 ## A complete play history ends with no error
 
 - `WalkHistory` used to end on `StopEndUnconfirmed` even when it had read every play, because nobody had measured what Plex counts there. It now ends with no error when it has read as many different plays as Plex counted. When the history holds plays, it sends one request less, since it no longer asks for an empty page.
@@ -68,7 +75,6 @@ between the version you pin and the one you are moving to, run
   - Any query term on the identity, sections, sessions, item-by-key and refresh routes, such as `includePreferences=1` on an item, which these routes ignored.
   - An unmodelled query term on a listing of a key no section has, which got the 404.
 - The error names the first term plextest does not read, by its position, and a window header by its name. A `type` the section does not list is now named by its position too.
-- A term whose comparator is encoded or doubled, such as `addedAt%3E=200`, is ignored whatever its operand, as Plex ignores it, when its field is one the route filters and its operand decodes. Before, only an operand of decimal digits, with an optional leading minus, was ignored, on any field.
 - In a scripted `Answer`, the header names are sorted before they are canonicalised, so names that differ only in case merge in that order, each keeping its own order of values. Blank `X-Plex-Protocol` values are dropped, so a blank one no longer hides another.
 
 ## A fake Plex server for tests

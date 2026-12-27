@@ -11,10 +11,9 @@ import (
 // Path builders own every modelled endpoint's wire grammar: its path, Plex's
 // literal filter operators, rating-key validation before any interpolation,
 // through Path or ListPath the read cap it decodes under, and what the path
-// addresses, which decides what its 404 means. A filter's `>=`
-// is one literal `>`, unencoded: Plex ignores a doubled (`>>=`) or encoded
-// operator and returns the UNFILTERED listing, which on a large server blows
-// the read cap; Go's url.Parse keeps the literal form.
+// addresses, which decides what its 404 means. A filter is written `>=`, at or
+// after: on a listing Plex reads `>>=` as after, and it answers 400 to an
+// encoded `=` (testdata/README.md). Go's url.Parse keeps the literal form.
 
 // Path is a server-relative endpoint path whose response decodes under the
 // general read cap (WithMaxBodyBytes). What it names classifies a Plex-marked
@@ -80,8 +79,7 @@ func SectionsPath() Path { return Path{path: "/library/sections", kind: callRout
 // this route answered 400 to `viewedAt:asc,id:asc`, so history cannot
 // order or page inside a tied viewedAt second (testdata/README.md). It is
 // deliberately a general-cap Path, not a ListPath: an over-cap error here
-// is the tripwire for the malformed-operator failure mode (Plex answering
-// with the FULL unfiltered history).
+// is the tripwire for a server answering with the full unfiltered history.
 func HistoryPath(sinceUnix int64) Path {
 	return Path{
 		path: fmt.Sprintf("/status/sessions/history/all?sort=viewedAt:desc&viewedAt>=%d", sinceUnix),

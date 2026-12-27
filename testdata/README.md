@@ -36,6 +36,20 @@ Recorded on 2026-12-27 against Plex Media Server 1.43.6.11212, a fresh unclaimed
 | `listing-empty-section.json` | `GET /library/sections/2/all?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=10` | The same for a section holding nothing |
 | `listing-no-match.json` | `GET /library/sections/1/all?type=1&updatedAt>=1798456580&X-Plex-Container-Start=0&X-Plex-Container-Size=10` | The same for a filter no item passes |
 
+## Filter signs
+
+Measured on 2026-12-27 on a second server like the one above, on its film section of 24 films, 15 of them updated at or after the second asked for and 10 after it. The raw answers are not in this repository. Each was asked with `updatedAt<sign>N` beside a window, and `totalSize` read.
+
+| Sign as sent | What came back | Meaning |
+| --- | --- | --- |
+| `>=`, `%3E=`, `%3e=` | 15 | at or after |
+| `>>=`, `%3E%3E=`, `%3E>=` | 10 | after |
+| `<=` | 14 | at or before |
+| `<<=` | 9 | before |
+| `>%3D`, `%3E%3D` | 400 | the `=` is not taken encoded |
+
+On the same section, `>=` and `%3E=` take the same N: `-5`, `%32%30%30` and `%2B200` are accepted with 200, and `abc`, nothing at all and `99999999999999999999` are answered with 500. The history was empty on that server, so it shows only which forms the history route accepts: every form of `>` with 200, the two encoded `=` with 400. That it filters under `%3E=` is `history-filtered.json` above.
+
 ## File search bodies
 
 Recorded on 2026-12-05 against Plex Media Server 1.43.6.11212, a fresh server with one movie section (key 1) holding `/data/plexmedia/movies/Probe Movie (2020)/Probe Movie (2020).mkv` as rating key 1. Each was asked with `Accept: application/json`, under the route `GET /library/sections/1/all?type=1&file=<that path, query-escaped with a space as %20>`, and its `librarySectionUUID` scrubbed.

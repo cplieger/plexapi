@@ -491,6 +491,13 @@ func TestUnmodelled(t *testing.T) {
 		{"GET /library/sections/1/all?type=1&addedAt>=99999999999999999999", nil, "query term 2 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?type=1&addedAt>=+5", nil, "query term 2 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?type=1&addedAt%3E=%ZZ", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt%3E=abc", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt>>=200", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt%3E%3E=200", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt>%3D200", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt%3E%3D200", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?type=1&addedAt<=200", nil, "query term 2 of GET /library/sections/<key>/all"},
+		{"GET /library/sections/1/all?addedAt>=1&addedAt%3E=2", nil, "query term 2 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?addedAt>=1&addedAt>=2", nil, "query term 2 of GET /library/sections/<key>/all"},
 		{"GET /status/sessions/history/all?X-Plex-Container-Size=x", nil, "query term 1 of GET /status/sessions/history/all"},
 		{"GET /status/sessions/history/all", []string{"X-Plex-Container-Size", "x"}, "the X-Plex-Container-Size header of GET /status/sessions/history/all"},
@@ -551,16 +558,10 @@ func TestListingRules(t *testing.T) {
 	}{
 		{"GET /library/sections/1/all?type=1", []string{"11", "12", "13"}},
 		{"GET /library/sections/1/all?type=1&addedAt>=200", []string{"12"}},
-		{"GET /library/sections/1/all?type=1&addedAt%3E=200", []string{"11", "12", "13"}},
-		{"GET /library/sections/1/all?type=1&addedAt>>=200", []string{"11", "12", "13"}},
-		{"GET /library/sections/1/all?type=1&addedAt%3E%3D200", []string{"11", "12", "13"}},
-		{"GET /library/sections/1/all?type=1&addedAt>%3D200", []string{"11", "12", "13"}},
-		{"GET /library/sections/1/all?type=1&addedAt%3E=%32%30%30", []string{"11", "12", "13"}},
-		{"GET /library/sections/1/all?type=1&addedAt%3E=%2B200", []string{"11", "12", "13"}},
-		{"GET /library/sections/1/all?type=1&addedAt%3E=abc", []string{"11", "12", "13"}},
-		{"GET /library/sections/1/all?type=1&addedAt%3E=999&addedAt>=200", []string{"12"}},
-		{"GET /library/sections/1/all?type=1&addedAt>=200&addedAt%3E=999", []string{"12"}},
-		{"GET /library/sections/1/all?type=1&addedAt>=200&updatedAt%3E=999", []string{"12"}},
+		{"GET /library/sections/1/all?type=1&addedAt%3E=200", []string{"12"}},
+		{"GET /library/sections/1/all?type=1&addedAt%3e=200", []string{"12"}},
+		{"GET /library/sections/1/all?type=1&updatedAt>=200", []string{"11", "13"}},
+		{"GET /library/sections/1/all?type=1&updatedAt%3E=200", []string{"11", "13"}},
 		{"GET /library/sections/1/all?type=1&updatedAt>=0", []string{"11", "13"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:asc", []string{"11", "13", "12"}},
 		{"GET /library/sections/1/all?type=1&sort=addedAt:desc", []string{"12", "11", "13"}},
@@ -686,16 +687,8 @@ func TestHistory(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("history page = %v, want %v", got, want)
 	}
-	for _, line := range []string{
-		"GET /status/sessions/history/all?viewedAt%3E=15",
-		"GET /status/sessions/history/all?viewedAt>>=15",
-		"GET /status/sessions/history/all?viewedAt%3E=%31%35",
-	} {
-		t.Run(strings.ReplaceAll(line, "/", "_"), func(t *testing.T) {
-			if n := len(rows(t, do(t, s, line, true))); n != 4 {
-				t.Errorf("%s = %d rows, want 4: Plex ignores an encoded or doubled comparator", line, n)
-			}
-		})
+	if n := len(rows(t, do(t, s, "GET /status/sessions/history/all?viewedAt%3E=20", true))); n != 3 {
+		t.Errorf("an encoded > gives %d rows, want the 3 at or after 20", n)
 	}
 	for _, tc := range []struct {
 		sort string
