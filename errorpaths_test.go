@@ -165,7 +165,7 @@ func TestResolvePathRejectsGarbage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.resolvePath("http://[::1]:namedport"); err == nil {
+	if _, err := c.resolvePath(http.MethodGet, "http://[::1]:namedport"); err == nil {
 		t.Error("unparseable path accepted")
 	}
 	if err := c.Get(t.Context(), "http://[::1]:namedport", nil); err == nil {
@@ -199,7 +199,7 @@ func TestSharedServersTransportError(t *testing.T) {
 }
 
 func TestSharedServersMalformedXML(t *testing.T) {
-	const route = "plex.tv GET " + sharedServersRoute + ": parsing XML: "
+	const route = "plexapi: plex.tv GET " + sharedServersRoute + ": parsing XML: "
 	tests := []struct {
 		name, body, want string
 		cause            error
@@ -625,20 +625,20 @@ func inputRefusals(t *testing.T) []inputRefusal {
 			_, err := NewTV(masked.NewSecret("tok"), WithTVProxy(http.ProxyFromEnvironment), WithTVHTTPClient(&http.Client{}))
 			return err
 		}},
-		{"Get unparsable path", "plex GET: plex request path does not parse as a URL reference", func() error { return c.Get(ctx, "/%zz", nil) }},
-		{"Get absolute path", "plex GET: plex request path must be relative to the configured server", func() error { return c.Get(ctx, "//evil/x", nil) }},
-		{"Get empty path", "plex GET: empty request path; a zero Path or ListPath addresses nothing, so nothing was sent: build the path with a path builder or RawPath", func() error { return c.Get(ctx, "", nil) }},
-		{"FetchMetadata root", "plex GET /: request path addresses nothing; it resolves to the server root, whose answer holds no rows, so nothing was sent: build the path with a path builder or RawPath, and read the root through Client.Identity", func() error { _, err := c.FetchMetadata[Item](ctx, RawPath("/")); return err }},
+		{"Get unparsable path", "GET: the request path does not parse as a URL reference", func() error { return c.Get(ctx, "/%zz", nil) }},
+		{"Get absolute path", "GET: the request path must be relative to the configured server", func() error { return c.Get(ctx, "//evil/x", nil) }},
+		{"Get empty path", "GET: empty request path; a zero Path or ListPath addresses nothing, so nothing was sent: build the path with a path builder or RawPath", func() error { return c.Get(ctx, "", nil) }},
+		{"FetchMetadata root", "GET /: request path addresses nothing; it resolves to the server root, whose answer holds no rows, so nothing was sent: build the path with a path builder or RawPath, and read the root through Client.Identity", func() error { _, err := c.FetchMetadata[Item](ctx, RawPath("/")); return err }},
 		{"Validate", key, func() error { return RatingKey("007").Validate() }},
 		{"Metadata", key, func() error { _, err := c.Metadata(ctx, "abc"); return err }},
-		{"ItemsByGUID empty", "plex GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ItemsByGUID(ctx, ""); return err }},
-		{"ShowForEpisodeGUID empty", "plex GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ShowForEpisodeGUID(ctx, ""); return err }},
+		{"ItemsByGUID empty", "GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ItemsByGUID(ctx, ""); return err }},
+		{"ShowForEpisodeGUID empty", "GET /library/all: invalid GUID for a library search: an empty GUID names nothing to match", func() error { _, err := c.ShowForEpisodeGUID(ctx, ""); return err }},
 		{"UpdatedSincePath type", "invalid metadata type 2 for an updated-since listing", func() error { _, err := UpdatedSincePath("1", 2, 0); return err }},
 		{"UpdatedSincePath bound", "invalid updated-since bound -1", func() error { _, err := UpdatedSincePath("1", MetadataTypeMovie, -1); return err }},
-		{"UpdatedSince size", "plexapi: invalid page size 0 for /library/sections/1/all", func() error { return firstErr(c.UpdatedSince(ctx, "1", MetadataTypeMovie, 0, 0)) }},
+		{"UpdatedSince size", "invalid page size 0 for /library/sections/1/all", func() error { return firstErr(c.UpdatedSince(ctx, "1", MetadataTypeMovie, 0, 0)) }},
 		{"SectionItemsPagePath page", "invalid page: start -1, size 10", func() error { _, err := SectionItemsPagePath("1", 0, Page{Start: -1, Size: 10}); return err }},
 		{"HistoryPagePath page", "invalid page: start 0, size 0", func() error { _, err := HistoryPagePath(0, Page{}); return err }},
-		{"WalkSectionItems page", "plexapi: invalid page: start 0, size 0 for /library/sections/1/all", func() error { return firstErr(c.WalkSectionItems(ctx, "1", 0, Page{})) }},
+		{"WalkSectionItems page", "invalid page: start 0, size 0 for /library/sections/1/all", func() error { return firstErr(c.WalkSectionItems(ctx, "1", 0, Page{})) }},
 	}
 }
 
@@ -655,8 +655,8 @@ func TestInputRefusalsAreInputErrors(t *testing.T) {
 			if _, ok := errors.AsType[*InputError](err); !ok || !IsInputError(err) {
 				t.Errorf("err = %T %v, want an *InputError", err, err)
 			}
-			if got := err.Error(); got != tc.want {
-				t.Errorf("message = %q, want %q", got, tc.want)
+			if got := err.Error(); got != "plexapi: "+tc.want {
+				t.Errorf("message = %q, want plexapi: %s", got, tc.want)
 			}
 			if httpclient.IsTransient(err) || IsConfigError(err) || IsUnknownAnswer(err) {
 				t.Errorf("err = %v reports transient, a config fault or an unknown answer", err)

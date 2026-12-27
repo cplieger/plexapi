@@ -82,7 +82,7 @@ func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		if err := w.page.validate(); err != nil {
 			var zero T
-			yield(zero, fmt.Errorf("plexapi: %w for %s", err, w.route))
+			yield(zero, fmt.Errorf("%w for %s", err, w.route))
 			return
 		}
 		p := pager{next: w.page, start: int64(w.page.Start), rowCap: w.rowCap}
@@ -211,7 +211,7 @@ func (p *pager) checkAnswer(ids []rowID, total *int64) error {
 		if i <= math.MaxInt-p.next.Start {
 			at = p.next.Start + i
 		}
-		return fmt.Errorf("plexapi: server sent a row with no identity at offset %d", at)
+		return badAnswer("server sent a row with no identity at offset %d", at)
 	}
 	n := len(ids)
 	if total == nil {
@@ -227,14 +227,14 @@ func (p *pager) checkAnswer(ids []rowID, total *int64) error {
 // count its envelope carries, which every negative count is: the two numbers
 // contradict each other, so neither can place the rows.
 func rowsPastTotal(n int, total int64) error {
-	return fmt.Errorf("plexapi: server sent %d rows of a listing of %d (totalSize wrong)", n, total)
+	return badAnswer("server sent %d rows of a listing of %d (totalSize wrong)", n, total)
 }
 
 // oversizePage is the wire fault of an answer holding more rows than the
 // request asked for, which is not the window asked for: neither stepping by
 // the asked size nor stepping past its rows places its rows.
 func oversizePage(n, asked int) error {
-	return fmt.Errorf("plexapi: server ignored the page size and sent %d rows for %d", n, asked)
+	return badAnswer("server ignored the page size and sent %d rows for %d", n, asked)
 }
 
 // offsetIgnored reports a page from a nonzero offset whose rows end past
@@ -247,7 +247,7 @@ func offsetIgnored(n int, start, total int64) error {
 		return nil
 	}
 	if int64(n) > total-start {
-		return fmt.Errorf("plexapi: server ignored the page offset and sent %d rows from %d of %d", n, start, total)
+		return badAnswer("server ignored the page offset and sent %d rows from %d of %d", n, start, total)
 	}
 	return nil
 }
@@ -260,7 +260,7 @@ func offsetIgnored(n int, start, total int64) error {
 func (p *pager) advance(total *int64, ids []rowID) (bool, error) {
 	n := len(ids)
 	if n > math.MaxInt-p.next.Start {
-		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
+		return true, badAnswer("page offset overflows past %d", p.next.Start)
 	}
 	// A page after the first holding more rows than asked places none of
 	// them (oversizePage), which the first page's own arms refuse below for
@@ -363,7 +363,7 @@ func (p *pager) advanceCounted(n int) (bool, error) {
 	end := p.next.Start + n
 	if p.pages == 0 && n > p.next.Size {
 		if int64(end) < p.lastTotal {
-			return true, fmt.Errorf("plexapi: server ignored paging and sent rows %d to %d of %d", p.next.Start, end, p.lastTotal)
+			return true, badAnswer("server ignored paging and sent rows %d to %d of %d", p.next.Start, end, p.lastTotal)
 		}
 		p.step(n)
 		return true, p.complete()
@@ -378,7 +378,7 @@ func (p *pager) advanceCounted(n int) (bool, error) {
 	case n == 0:
 		return true, p.incomplete(StopBelowTotal, p.read)
 	case p.read >= p.maxRows:
-		return true, fmt.Errorf("plexapi: listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, p.lastTotal)
+		return true, badAnswer("listing still growing after %d rows in %d pages (offset %d of %d)", p.read, p.pages, end, p.lastTotal)
 	}
 	return p.capped()
 }
@@ -459,7 +459,7 @@ type updatedRead struct {
 func walkUpdated(ctx context.Context, r updatedRead) iter.Seq2[Item, error] {
 	return func(yield func(Item, error) bool) {
 		if r.size <= 0 {
-			yield(Item{}, refuse("plexapi: invalid page size %d for %s", r.size, r.route))
+			yield(Item{}, refuse("invalid page size %d for %s", r.size, r.route))
 			return
 		}
 		w := updatedWalk{req: r, bound: r.bound, seen: map[string]struct{}{}}
@@ -551,14 +551,14 @@ func (w *updatedWalk) checkCounts(n, want int, total *int64) error {
 	case n > want:
 		return oversizePage(n, want)
 	case total == nil && (w.started || n > 0):
-		return fmt.Errorf("plexapi: server answered %d rows updated at or after %d under no totalSize, so "+
+		return badAnswer("server answered %d rows updated at or after %d under no totalSize, so "+
 			"nothing bounds this read and its end cannot be told from a short answer", n, w.bound)
 	case total == nil:
 		return &IncompleteReadError{Method: http.MethodGet, Path: w.req.route, Stop: StopEndUnconfirmed}
 	case int64(n) > *total:
 		return rowsPastTotal(n, *total)
 	case n == 0 && *total > 0:
-		return fmt.Errorf("plexapi: server sent an empty page of a listing of %d updated at or after %d", *total, w.bound)
+		return badAnswer("server sent an empty page of a listing of %d updated at or after %d", *total, w.bound)
 	}
 	return nil
 }
@@ -575,17 +575,17 @@ func (w *updatedWalk) check(rows []Item, want int, total *int64) error {
 	for i := range rows {
 		it := &rows[i]
 		if it.RatingKey == "" {
-			return fmt.Errorf("plexapi: server sent an item updated at %d with no ratingKey", it.UpdatedAt)
+			return badAnswer("server sent an item updated at %d with no ratingKey", it.UpdatedAt)
 		}
 		if _, dup := keys[it.RatingKey]; dup {
-			return errors.New("plexapi: server sent one ratingKey twice in one answer")
+			return badAnswer("server sent one ratingKey twice in one answer")
 		}
 		keys[it.RatingKey] = struct{}{}
 		switch u := it.UpdatedAt; {
 		case i == 0 && u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt filter: an item updated at %d is below %d", u, prev)
+			return badAnswer("server ignored the updatedAt filter: an item updated at %d is below %d", u, prev)
 		case u < prev:
-			return fmt.Errorf("plexapi: server ignored the updatedAt sort: an item updated at %d follows %d, out of order", u, prev)
+			return badAnswer("server ignored the updatedAt sort: an item updated at %d follows %d, out of order", u, prev)
 		default:
 			prev = u
 		}
@@ -615,9 +615,9 @@ func (w *updatedWalk) advance(consumed, fresh []Item, total int64) error {
 	w.read += int64(len(fresh))
 	switch {
 	case len(fresh) == 0:
-		return fmt.Errorf("plexapi: server sent no unread row updated at or after %d (%d rows of %d, all read)", w.bound, len(consumed), total)
+		return badAnswer("server sent no unread row updated at or after %d (%d rows of %d, all read)", w.bound, len(consumed), total)
 	case w.read >= w.maxRows:
-		return fmt.Errorf("plexapi: updated-since listing still growing after %d rows (%d at or after %d)", w.read, total, w.bound)
+		return badAnswer("updated-since listing still growing after %d rows (%d at or after %d)", w.read, total, w.bound)
 	case w.read > w.req.rowCap, total > w.req.rowCap:
 		return w.capped()
 	}

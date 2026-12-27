@@ -98,7 +98,7 @@ func (e *UnknownAnswerError) Error() string {
 		meaning = "does not hold the item, section or media part the request named, which is not " +
 			"the same as that object being gone"
 	}
-	return fmt.Sprintf("plex %s %s: Plex answered %d, so this server %s: "+
+	return fmt.Sprintf("plexapi: %s %s: Plex answered %d, so this server %s: "+
 		"the answer names no server, so a base URL pointing at another Plex server, or a path a "+
 		"proxy rewrote, answers the same request the same way",
 		e.Method, e.Path, e.Code, meaning)
@@ -108,68 +108,68 @@ func (e *UnknownAnswerError) Error() string {
 func (e *UnknownAnswerError) unusable() string {
 	switch e.flaw {
 	case answerEnvelopeless:
-		return fmt.Sprintf("plex %s %s: Plex answered 200 with no MediaContainer envelope: "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered 200 with no MediaContainer envelope: "+
 			"an empty body, null, {} or a list is what a wrong base URL or a non-Plex origin answers, "+
 			"while a Plex server answers an envelope whatever it holds, one with zero rows "+
 			"when it holds nothing", e.Method, e.Path)
 	case answerTrailingData:
-		return fmt.Sprintf("plex %s %s: Plex answered 200 with data after the JSON value, so "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered 200 with data after the JSON value, so "+
 			"the body is not one Plex answer: two concatenated answers, a stream of JSON "+
 			"values or an error page appended to an envelope is what a wrong base URL or a "+
 			"proxy answers, while a Plex server answers exactly one JSON value", e.Method, e.Path)
 	case answerValueless:
-		return fmt.Sprintf("plex %s %s: Plex answered 200 with a body that starts no JSON "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered 200 with a body that starts no JSON "+
 			"value, so the answer carries no payload at all: whitespace alone is what a wrong "+
 			"base URL, a non-Plex origin or a proxy answers, and the same origin answers it "+
 			"the same way, while a Plex server answers exactly one JSON value", e.Method, e.Path)
 	case answerNotJSON:
-		return fmt.Sprintf("plex %s %s: a 200 answered with a body that is not JSON (%v), such as "+
+		return fmt.Sprintf("plexapi: %s %s: a 200 answered with a body that is not JSON (%v), such as "+
 			"a web page, so no read can use it: check the base URL and any proxy in front of "+
 			"Plex", e.Method, e.Path, e.cause)
 	case answerCountless:
-		return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered 200 with an envelope carrying no "+
 			"totalSize, so the answer counts nothing: a count read as 0 there would say the "+
 			"section holds no item, which is what an intermediary stripping the field answers "+
 			"too, while a Plex server counts the rows a listing holds", e.Method, e.Path)
 	case answerInvalidKey:
-		return fmt.Sprintf("plex %s %s: Plex answered 200 with a grandparentRatingKey that breaks "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered 200 with a grandparentRatingKey that breaks "+
 			"the rating key rule (%s), so the answer names no show a read can use: a Plex server "+
 			"writes every rating key that way, while a wrong base URL, a non-Plex origin or a "+
 			"proxy answers whatever it holds", e.Method, e.Path, invalidKeyRule)
 	case answerIdentityless:
-		return fmt.Sprintf("plex %s %s: Plex answered 200 with an envelope carrying no "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered 200 with an envelope carrying no "+
 			"machineIdentifier or an empty one, so the answer names no server: pinned as \"\", "+
 			"it would match the next answer naming none and refuse the real server, while a "+
 			"Plex server names itself in every identity answer", e.Method, e.Path)
 	case answerForeign:
-		return fmt.Sprintf("plex %s %s: a 200 with content and without Plex's X-Plex-Protocol "+
+		return fmt.Sprintf("plexapi: %s %s: a 200 with content and without Plex's X-Plex-Protocol "+
 			"header answered, so nothing says that Plex made the change: a proxy's sign-in page "+
 			"or a wrong base URL answers that way, while Plex answers a change that worked with "+
 			"an empty body", e.Method, e.Path)
 	case answerSearchUncounted:
-		return fmt.Sprintf("plex %s %s: Plex answered a file search with an envelope carrying no "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered a file search with an envelope carrying no "+
 			"totalSize, so nothing says its rows are every match: the search asks for a page, which "+
 			"Plex counts, and an empty answer read without the count would say no item holds the "+
 			"file", e.Method, e.Path)
 	case answerSearchMissized:
-		return fmt.Sprintf("plex %s %s: Plex answered a file search with a size that is missing or "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered a file search with a size that is missing or "+
 			"differs from the rows it lists, so the answer does not say it holds what it carries: a "+
 			"cut or rewritten body answers that way, while a Plex server sizes every answer by its "+
 			"rows", e.Method, e.Path)
 	case answerSearchOverflow:
-		return fmt.Sprintf("plex %s %s: Plex answered a file search counting more matches than the "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered a file search counting more matches than the "+
 			"rows it lists, so the matches did not all arrive in the one page the search asks for "+
 			"and the file's holders cannot be told from the rows that came", e.Method, e.Path)
 	case answerSearchUndercounted:
-		return fmt.Sprintf("plex %s %s: Plex answered a file search counting fewer matches than the "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered a file search counting fewer matches than the "+
 			"rows it lists, so its count and its rows contradict each other and neither places "+
 			"the rows", e.Method, e.Path)
 	case answerSearchPartless:
-		return fmt.Sprintf("plex %s %s: Plex answered a file search with a row carrying no media "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered a file search with a row carrying no media "+
 			"part that names a file, so the row cannot be matched against the file asked for: Plex "+
 			"sends every part of a row its section search matched", e.Method, e.Path)
 	default:
-		return fmt.Sprintf("plex %s %s: Plex answered 200 without the rating key the request "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered 200 without the rating key the request "+
 			"asked for, so whether this server holds that key is unknown: another Plex server "+
 			"behind a wrong base URL answers a read naming a key the same way", e.Method, e.Path)
 	}
@@ -180,7 +180,7 @@ var _ httpclient.Transient = (*UnknownAnswerError)(nil)
 // IsTransient keys on whether the method is a write. A read's 404 is
 // transient, since a remounted section, a finished scan or a corrected base
 // URL answers differently and the transport never retries a 404; a write's is
-// not, since its outcome is unknown and a retry wrapper acts on this verdict.
+// not, since the same write finds the same.
 // A method RFC 9110 calls safe is a read, any other, an unset one included, a
 // write. A 200 is never transient: the same origin decodes the same answer. No
 // false here is absence: check which server answered ([Client.Identity]), then
@@ -246,9 +246,9 @@ type StatusError struct {
 // credential echoed into it would reach every log that prints this error.
 func (e *StatusError) Error() string {
 	if text := http.StatusText(e.Code); text != "" {
-		return fmt.Sprintf("plex API %s %s: %d %s", e.Method, e.Path, e.Code, text)
+		return fmt.Sprintf("plexapi: %s %s: %d %s", e.Method, e.Path, e.Code, text)
 	}
-	return fmt.Sprintf("plex API %s %s: %d", e.Method, e.Path, e.Code)
+	return fmt.Sprintf("plexapi: %s %s: %d", e.Method, e.Path, e.Code)
 }
 
 var _ httpclient.Transient = (*StatusError)(nil)
@@ -287,7 +287,7 @@ type ResponseTooLargeError struct {
 
 // Error implements the error interface.
 func (e *ResponseTooLargeError) Error() string {
-	return fmt.Sprintf("plex API %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
+	return fmt.Sprintf("plexapi: %s %s: response exceeds %d-byte limit", e.Method, e.Path, e.Limit)
 }
 
 var _ httpclient.Transient = (*ResponseTooLargeError)(nil)
@@ -310,13 +310,26 @@ func (*ResponseTooLargeError) IsTransient() bool {
 // bound or page renders its numbers. It wraps the cause a refusal delegated:
 // [httpclient.ErrNoCertsInPEM] for a CA pin holding no certificate.
 type InputError struct {
-	err error
+	err   error
+	setup bool // refused by New or NewTV
 }
 
-// refuse forwards format and args to fmt.Errorf, so a %w verb names the cause
+// ErrConfig is what every refusal of [New] and [NewTV] matches: the program or its
+// settings gave it something no client can be built from.
+var ErrConfig = errors.New("plexapi: invalid configuration")
+
+// Is matches [ErrConfig] when New or NewTV refused the argument.
+func (e *InputError) Is(target error) bool { return e.setup && target == ErrConfig }
+
+// refuse gives format and args to fmt.Errorf, so a %w verb names the cause
 // the *InputError unwraps to.
 func refuse(format string, args ...any) error {
-	return &InputError{err: fmt.Errorf(format, args...)}
+	return &InputError{err: fmt.Errorf("plexapi: "+format, args...)}
+}
+
+// refuseSetup is refuse for New and NewTV.
+func refuseSetup(format string, args ...any) error {
+	return &InputError{err: fmt.Errorf("plexapi: "+format, args...), setup: true}
 }
 
 // Error implements the error interface.
@@ -448,20 +461,20 @@ func (e *IncompleteReadError) Error() string {
 	case StopNoTotal:
 		if e.Total == 0 {
 			if e.Read == 0 {
-				return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so the count this read "+
+				return fmt.Sprintf("plexapi: %s %s: Plex's answer carried no totalSize, so the count this read "+
 					"hands back cannot be given and a 0 there would say the section holds no item: that "+
 					"reports this read, never that the listing holds nothing more", e.Method, e.Path)
 			}
-			return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so its rows cannot be "+
+			return fmt.Sprintf("plexapi: %s %s: Plex's answer carried no totalSize, so its rows cannot be "+
 				"placed in a listing and the read stopped after %d rows: that reports this read, never "+
 				"that the listing holds nothing more", e.Method, e.Path, e.Read)
 		}
-		return fmt.Sprintf("plex %s %s: Plex's answer carried no totalSize, so neither its own rows nor "+
+		return fmt.Sprintf("plexapi: %s %s: Plex's answer carried no totalSize, so neither its own rows nor "+
 			"the %d rows an earlier answer counted can be placed and the read stopped after %d rows: "+
 			"that reports this read, never that the listing holds nothing more",
 			e.Method, e.Path, e.Total, e.Read)
 	case StopBelowTotal:
-		return fmt.Sprintf("plex %s %s: Plex answered no row while an answer of this read advertised %d, "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered no row while an answer of this read advertised %d, "+
 			"so the read stopped after %d rows instead of reading the listing out: that reports this read, "+
 			"never that the rows it did not reach are gone", e.Method, e.Path, e.Total, e.Read)
 	case StopRowLimit:
@@ -471,48 +484,48 @@ func (e *IncompleteReadError) Error() string {
 		if e.Read > e.Limit {
 			carried = "held"
 		}
-		return fmt.Sprintf("plex %s %s: Plex's answers %s more rows than the %d-row read cap "+
+		return fmt.Sprintf("plexapi: %s %s: Plex's answers %s more rows than the %d-row read cap "+
 			"(WithMaxListRows), so the read stopped after %d rows: raise the cap for a library larger "+
 			"than it, which every paged listing read is held to",
 			e.Method, e.Path, carried, e.Limit, e.Read)
 	case StopNoProgress:
-		return fmt.Sprintf("plex %s %s: Plex answered the next page with the rows of the page before "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered the next page with the rows of the page before "+
 			"it, so paging cannot reach the rest of this listing and the read stopped after %d rows: "+
 			"that reports this read, never that the rows it did not reach are gone", e.Method, e.Path, e.Read)
 	case StopUnidentified:
 		if e.Total == 0 {
-			return fmt.Sprintf("plex %s %s: Plex handed one of this read's %d rows over twice, so the read "+
+			return fmt.Sprintf("plexapi: %s %s: Plex handed one of this read's %d rows over twice, so the read "+
 				"cannot say every row of the listing came over: that reports this read, never that a row "+
 				"is gone", e.Method, e.Path, e.Read)
 		}
-		return fmt.Sprintf("plex %s %s: Plex's pages reached the %d rows they advertised with %d rows "+
+		return fmt.Sprintf("plexapi: %s %s: Plex's pages reached the %d rows they advertised with %d rows "+
 			"handed over, one of them sent twice, so the read cannot say every advertised row came over: "+
 			"that reports this read, never that a row is gone", e.Method, e.Path, e.Total, e.Read)
 	case StopEndUnconfirmed:
 		if e.Read == 0 {
 			// Read 0 is the first answer: a later rowless one needs rows before it.
-			return fmt.Sprintf("plex %s %s: Plex answered no row and no totalSize came with it, so "+
+			return fmt.Sprintf("plexapi: %s %s: Plex answered no row and no totalSize came with it, so "+
 				"nothing measured whether that listing holds nothing: that reports this read, never "+
 				"that the listing is empty",
 				e.Method, e.Path)
 		}
-		return fmt.Sprintf("plex %s %s: Plex answered no row where this read had already handed rows over, "+
+		return fmt.Sprintf("plexapi: %s %s: Plex answered no row where this read had already handed rows over, "+
 			"and no count this read weighed placed those rows in a listing, so the read stopped after %d "+
 			"rows: that reports this read, never that the rows it did not reach are gone",
 			e.Method, e.Path, e.Read)
 	case StopWindowUnconfirmed:
 		if e.Read == 0 {
 			// Read 0 leaves no row to place, so the fact is that nothing came over.
-			return fmt.Sprintf("plex %s %s: Plex did not name the offset this read asked for "+
+			return fmt.Sprintf("plexapi: %s %s: Plex did not name the offset this read asked for "+
 				"and listed no row, so no row came over and no answer agreed which window the "+
 				"read was given: that reports this read, never that the listing holds nothing more",
 				e.Method, e.Path)
 		}
-		return fmt.Sprintf("plex %s %s: Plex did not name the offset this read asked for, so "+
+		return fmt.Sprintf("plexapi: %s %s: Plex did not name the offset this read asked for, so "+
 			"the %d rows this read handed over cannot be placed in the window asked for: that "+
 			"reports this read, never that the listing holds nothing more", e.Method, e.Path, e.Read)
 	}
-	return fmt.Sprintf("plex %s %s: the read stopped after %d rows of %d",
+	return fmt.Sprintf("plexapi: %s %s: the read stopped after %d rows of %d",
 		e.Method, e.Path, e.Read, e.Total)
 }
 

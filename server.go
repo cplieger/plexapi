@@ -3,7 +3,6 @@ package plexapi
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strconv"
 )
@@ -52,14 +51,14 @@ const ownerAccountID = 1
 func (c *Client) AdminAccount(ctx context.Context) (*Account, error) {
 	accounts, err := c.Accounts(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("fetching system accounts: %w", err)
+		return nil, err
 	}
 	for _, a := range accounts {
 		if a.ID == ownerAccountID {
 			return &a, nil
 		}
 	}
-	return nil, fmt.Errorf("owner account (id %d) not found in system accounts", ownerAccountID)
+	return nil, badAnswer("owner account (id %d) not found in system accounts", ownerAccountID)
 }
 
 // Providers returns the media-provider tree (GET /media/providers with

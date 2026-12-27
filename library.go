@@ -185,9 +185,8 @@ func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 // RefreshMetadata asks Plex to refresh one item's metadata (PUT
 // /library/metadata/{key}/refresh). The key is checked as Metadata checks it,
 // and the built-in retry loop never resends the PUT. A 404 with a nonempty
-// X-Plex-Protocol header is *UnknownAnswerError, not transient because this
-// write's outcome is unknown: re-read the key ([Client.Metadata]) rather than
-// re-sending. A 200 with content and without that header is one too. Any other failure
+// X-Plex-Protocol header is *UnknownAnswerError, not transient, since the
+// same refresh finds the same. A 200 with content and without that header is one too. Any other failure
 // is transient as a read's is: a second refresh does no harm.
 func (c *Client) RefreshMetadata(ctx context.Context, key RatingKey) error {
 	path, err := metadataPath(key)
@@ -226,7 +225,7 @@ func (c *Client) AllLeaves(ctx context.Context, key RatingKey) ([]Item, error) {
 // the absence an unset field must not buy.
 func (c *Client) ItemsByGUID(ctx context.Context, guid string) ([]Item, error) {
 	if guid == "" {
-		return nil, refuse("plex %s %s: invalid GUID for a library search: an empty GUID names "+
+		return nil, refuse("%s %s: invalid GUID for a library search: an empty GUID names "+
 			"nothing to match", http.MethodGet, itemsByGUIDRoute)
 	}
 	return c.FetchMetadata[Item](ctx, Path{path: itemsByGUIDPath(guid), kind: callRoute})
@@ -349,7 +348,7 @@ func (c *Client) ShowForEpisodeGUID(ctx context.Context, episodeGUID string) (st
 		case show == "":
 			show = gp
 		case show != gp:
-			return "", fmt.Errorf("plex %s %s: %w", http.MethodGet, itemsByGUIDRoute, ErrAmbiguousGUID)
+			return "", fmt.Errorf("plexapi: %s %s: %w", http.MethodGet, itemsByGUIDRoute, ErrAmbiguousGUID)
 		}
 	}
 	return show, nil

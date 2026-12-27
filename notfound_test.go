@@ -1627,7 +1627,7 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 		refused = `{"MediaContainer":{"size":"one"}}`
 		cut     = `{"MediaContainer":{"size":1,"x":1}}`
 		planted = "reader-planted-text"
-		failed  = "plex GET /x: reading body: "
+		failed  = "plexapi: GET /x: reading body: "
 	)
 	errRead := errors.New("checksum mismatch at " + planted)
 	tests := []struct {
@@ -1670,20 +1670,20 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 		{
 			name:  "a value a field refuses, io.EOF, then a failed read",
 			reads: []bodyRead{{refused, nil}, {"", io.EOF}, {"", errRead}},
-			says:  "plex GET /x: decoding response: json: ",
+			says:  "plexapi: GET /x: decoding response: json: ",
 		},
 		{
 			name:           "a field's own io.ErrUnexpectedEOF, then io.ErrUnexpectedEOF itself",
 			reads:          []bodyRead{{cut, nil}, {"", io.ErrUnexpectedEOF}},
 			cutFieldTarget: true,
-			says:           "plex GET /x: decoding response: unexpected EOF",
+			says:           "plexapi: GET /x: decoding response: unexpected EOF",
 			transient:      true,
 			is:             []error{io.ErrUnexpectedEOF},
 		},
 		{
 			name:      "a value a field refuses, then io.ErrUnexpectedEOF itself",
 			reads:     []bodyRead{{refused, nil}, {"", io.ErrUnexpectedEOF}},
-			says:      "plex GET /x: decoding response: unexpected EOF",
+			says:      "plexapi: GET /x: decoding response: unexpected EOF",
 			transient: true,
 			is:        []error{io.ErrUnexpectedEOF},
 		},
@@ -1697,7 +1697,7 @@ func TestFailedReadIsAFailedTransfer(t *testing.T) {
 		{
 			name:      "io.ErrUnexpectedEOF itself after the value",
 			reads:     []bodyRead{{value, nil}, {"", io.ErrUnexpectedEOF}},
-			says:      "plex GET /x: decoding response: unexpected EOF",
+			says:      "plexapi: GET /x: decoding response: unexpected EOF",
 			transient: true,
 			is:        []error{io.ErrUnexpectedEOF},
 		},
@@ -1968,7 +1968,7 @@ func TestFieldTypeSentinelIsTheFieldsRefusal(t *testing.T) {
 		}{}, io.ErrUnexpectedEOF},
 	} {
 		err := c.Get(t.Context(), "/x", tc.target)
-		if err == nil || !strings.Contains(err.Error(), "plex GET /x: decoding response: ") {
+		if err == nil || !strings.Contains(err.Error(), "plexapi: GET /x: decoding response: ") {
 			t.Errorf("a field returning %s: Get = %v, want a decode failure", tc.name, err)
 			continue
 		}
