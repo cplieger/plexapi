@@ -13,8 +13,7 @@ import (
 
 // rowID identifies one row of a walk, as a digest, so a row costs the same to
 // identify whatever the length of the field naming it. The zero value is a row
-// no identity was built for, which is an answer checkAnswer refuses: only a
-// route whose rows name themselves builds identities at all.
+// carrying no such field, which is an answer checkAnswer refuses.
 type rowID [sha256.Size]byte
 
 // rowDigest is the identity of a row named by s, and the zero rowID for a row
@@ -28,8 +27,8 @@ func rowDigest(s string) rowID {
 
 // listedRow is one row of an answered page beside the identity that names it,
 // so a page's rows and its identities cannot fall out of step and the two
-// counts a page is judged by are one. The fetch pairs them, being the only
-// side that knows whether its route names a row at all.
+// counts a page is judged by are one. The fetch pairs them, being the side that
+// knows which field names a row of its route.
 type listedRow[T any] struct {
 	row T
 	id  rowID
@@ -57,8 +56,6 @@ type listedPage[T any] struct {
 
 // identities names a page's rows in the page's own order, which is what the
 // pager compares and folds: it keeps no row of a page it has handed over.
-// Only a route whose rows name themselves calls it, every reader of the
-// names being a reader that route alone reaches.
 func identities[T any](rows []listedRow[T]) []rowID {
 	ids := make([]rowID, len(rows))
 	for i := range rows {
@@ -75,14 +72,6 @@ type listWalk[T any] struct {
 	route  string
 	page   Page
 	rowCap int64
-	// idsNameRows is a route every row of which carries a field naming one
-	// row and no other, which makes a row left unnamed a wire fault and an
-	// identity handed over twice evidence of a repeat.
-	idsNameRows bool
-	// countedEnds is a route whose envelope count is measured to count the
-	// rows this walk's own filter selects. Elsewhere an end judged against
-	// that number would be judged against a number nobody measured.
-	countedEnds bool
 }
 
 // walkPages yields every row of an offset-paged listing from page.Start,
@@ -96,7 +85,7 @@ func walkPages[T any](ctx context.Context, w listWalk[T]) iter.Seq2[T, error] {
 			yield(zero, fmt.Errorf("plexapi: %w for %s", err, w.route))
 			return
 		}
-		p := pager{next: w.page, start: int64(w.page.Start), rowCap: w.rowCap, idsNameRows: w.idsNameRows}
+		p := pager{next: w.page, start: int64(w.page.Start), rowCap: w.rowCap}
 		for walkPage(ctx, &p, w, yield) {
 		}
 	}
@@ -107,20 +96,9 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 	got, err := w.fetch(ctx, p.next)
 	p.route = got.route
 	p.noteWindow(got.env.offset)
-	// Read off the envelope itself, not through countedRows: a route that
-	// weighs no count still tells a counted answer from an uncounted one.
-	p.noteCount(got.env.total)
-	n := len(got.rows)
-	var ids []rowID
-	if w.idsNameRows {
-		ids = identities(got.rows)
-	}
-	// One count reaches both the refusal and the end: an answer refused
-	// against a number this walk may not weigh would be refused against a
-	// number nobody measured.
-	counted := w.countedRows(got.env)
+	ids := identities(got.rows)
 	if err == nil {
-		err = p.checkAnswer(ids, n, counted)
+		err = p.checkAnswer(ids, got.env.total)
 	}
 	if err != nil {
 		yield(zero, err)
@@ -131,21 +109,11 @@ func walkPage[T any](ctx context.Context, p *pager, w listWalk[T], yield func(T,
 			return false
 		}
 	}
-	done, err := p.advance(counted, n, ids)
+	done, err := p.advance(got.env.total, ids)
 	if err != nil {
 		yield(zero, err)
 	}
 	return !done
-}
-
-// countedRows is the count an end may be judged against, nil on a route whose
-// envelope count is not measured against this walk's filter: the walk then
-// ends on what the server does rather than on a number nobody measured.
-func (w listWalk[T]) countedRows(env envelope) *int64 {
-	if !w.countedEnds {
-		return nil
-	}
-	return env.total
 }
 
 // distinct reports whether a page can stand as evidence that the server
@@ -168,8 +136,7 @@ func distinct(ids []rowID) bool {
 
 type pager struct {
 	// seen holds the identities handed over, which a counted end is weighed
-	// against. Only a route whose rows name themselves folds into it
-	// (idsNameRows).
+	// against.
 	seen                 map[rowID]struct{}
 	route                string
 	prevIDs              []rowID
@@ -182,93 +149,71 @@ type pager struct {
 	lastTotal int64
 	// start is the origin page's offset, the rows before the read's own
 	// window, which capped subtracts from a count covering the whole listing.
-	start       int64
-	rowCap      int64
-	idsNameRows bool
+	start  int64
+	rowCap int64
 	// windowNamed is set where the read's first answer named the offset that
 	// request asked for. A read resumed at a nonzero start cannot claim
 	// completeness without it: every row of its first answer is new, so no
 	// identity contradicts a server that answered the listing's head instead.
 	windowNamed bool
-	// counted is set by any answer carrying a totalSize counting zero rows or
-	// more, whether or not this route weighs the number. Only rowless reads
-	// it, and only where pages is 0, so the deciding value is the one the
-	// read's first answer left. Neither lastTotal nor countedEnds stands in
-	// for it: those hold a weighed count's number and what the route allows.
-	counted bool
+	// windowMissed is set by an answer naming another offset than the one asked
+	// for, whose rows no end can place.
+	windowMissed bool
 }
 
-// noteWindow records whether the read's first answer named the offset that
-// request asked for, from the envelope's own offset field. A later answer
-// cannot establish it: by then the rows of the unconfirmed window are already
-// handed over.
+// noteWindow records what an answer's own offset field says about the window
+// asked for. Only the read's first answer can confirm where the read began: by a
+// later one the rows of an unconfirmed window are already handed over.
 func (p *pager) noteWindow(offset *int64) {
-	if p.pages == 0 && offset != nil && *offset == int64(p.next.Start) {
+	switch {
+	case offset == nil:
+	case *offset != int64(p.next.Start):
+		p.windowMissed = true
+	case p.pages == 0:
 		p.windowNamed = true
-	}
-}
-
-// noteCount records that an answer carried a totalSize counting zero rows or
-// more, a different fact from the number it held and from whether this route
-// weighs it (countedRows): rowless reads the field's arrival, nothing else
-// does, and it reads it on the first answer alone. A count below zero places
-// no row, so it measures no emptiness either.
-func (p *pager) noteCount(total *int64) {
-	if total != nil && *total >= 0 {
-		p.counted = true
 	}
 }
 
 // ended is the verdict on a read that reached the end of what its answers
 // offered. A read from offset 0 asked for the whole listing, so that end is
 // complete. A read resumed at a nonzero start is complete only where its
-// first answer named that offset: an answer naming another window, or naming
-// none, leaves the window unagreed rather than contradicted, so the rows are
-// handed over and the read stops on StopWindowUnconfirmed. Only complete and
+// first answer named that offset. An answer naming another offset than the one
+// asked for, on any page, leaves its rows unplaced, so the rows are handed over
+// and the read stops on StopWindowUnconfirmed. Only complete and
 // rowless call this, so a read stopping for a reason of its own keeps it.
 func (p *pager) ended() error {
-	if p.start == 0 || p.windowNamed {
+	if !p.windowMissed && (p.start == 0 || p.windowNamed) {
 		return nil
 	}
 	return p.incomplete(StopWindowUnconfirmed, p.read)
 }
 
-// rowless is the verdict on an answer listing no row that no count of the
-// walk places. The window is judged first and for the read, not for this
-// answer: a resumed read's doubt about rows skipped is the one its caller
-// acts on, first answer or later. A first answer of that shape read a listing
-// holding nothing only where its envelope carried a totalSize, the field that
-// says the server counted the window it answered. A later answer reaches here
-// only on a read no answer of which was weighed, one carrying a weighed count
-// ending the read in advanceCounted.
+// rowless is the verdict on an answer listing no row in a read no answer of
+// which carried a count, so nothing says the listing ended there. The window is
+// judged first: a resumed read's doubt about rows skipped is the one its caller
+// acts on.
 func (p *pager) rowless() error {
 	if err := p.ended(); err != nil {
 		return err
 	}
-	if p.pages > 0 || !p.counted {
-		return p.incomplete(StopEndUnconfirmed, p.read)
-	}
-	return nil
+	return p.incomplete(StopEndUnconfirmed, p.read)
 }
 
 // checkAnswer refuses an answer whose own numbers contradict the listing it
-// says it is part of, before any of its rows is yielded, and on a route where
-// every row carries an identifying field, one that left a row unnamed. n is
-// the rows the answer listed and ids names them, empty off such a route.
-// total is the count an end may be judged against, nil where the envelope
-// carried none or the route's count is not weighed (countedRows).
-func (p *pager) checkAnswer(ids []rowID, n int, total *int64) error {
-	if p.idsNameRows {
-		if i := slices.Index(ids, rowID{}); i >= 0 {
-			// The offset saturates rather than wraps: a wrapped number would
-			// point the reader at another row.
-			at := math.MaxInt
-			if i <= math.MaxInt-p.next.Start {
-				at = p.next.Start + i
-			}
-			return fmt.Errorf("plexapi: server sent a row with no identity at offset %d", at)
+// says it is part of, before any of its rows is yielded, and one that left a row
+// unnamed. ids names the rows the answer listed, and total is its envelope's
+// count, nil where it carried none.
+func (p *pager) checkAnswer(ids []rowID, total *int64) error {
+	if i := slices.Index(ids, rowID{}); i >= 0 {
+		// The offset saturates rather than wraps: a wrapped number would
+		// point the reader at another row.
+		at := math.MaxInt
+		if i <= math.MaxInt-p.next.Start {
+			at = p.next.Start + i
 		}
+		return fmt.Errorf("plexapi: server sent a row with no identity at offset %d", at)
 	}
+	n := len(ids)
 	if total == nil {
 		return nil
 	}
@@ -307,14 +252,13 @@ func offsetIgnored(n int, start, total int64) error {
 	return nil
 }
 
-// advance reports whether the walk has ended after a page of n rows, named by
-// ids in the page's own order where the route names them at all, under an
-// envelope advertising total rows: nil where the envelope carried no
-// totalSize or the route's count is not weighed (countedRows). A page
-// repeating the page before it is a server whose rest cannot be paged to,
-// whatever its envelope counted. The error says why an ended walk is
-// incomplete.
-func (p *pager) advance(total *int64, n int, ids []rowID) (bool, error) {
+// advance reports whether the walk has ended after a page of the rows ids
+// names, in the page's own order, under an envelope advertising total rows, nil
+// where it carried no totalSize. A page repeating the page before it is a server
+// whose rest cannot be paged to, whatever its envelope counted. The error says
+// why an ended walk is incomplete.
+func (p *pager) advance(total *int64, ids []rowID) (bool, error) {
+	n := len(ids)
 	if n > math.MaxInt-p.next.Start {
 		return true, fmt.Errorf("plexapi: page offset overflows past %d", p.next.Start)
 	}
@@ -330,21 +274,16 @@ func (p *pager) advance(total *int64, n int, ids []rowID) (bool, error) {
 		p.lastTotal = max(p.lastTotal, *total)
 	}
 	// A whole page repeated is a server stuck at one window, which is its own
-	// stop whatever its envelope counted. Only a route whose rows name
-	// themselves can tell one window from the next: elsewhere a page carries
-	// no identity at all, so no page of it repeats another (docs/walks.md).
-	// Comparing first keeps distinct's map off every page but a repeat.
-	if p.idsNameRows && slices.Equal(ids, p.prevIDs) && distinct(ids) {
+	// stop whatever its envelope counted. Comparing first keeps distinct's map
+	// off every page but a repeat.
+	if slices.Equal(ids, p.prevIDs) && distinct(ids) {
 		return true, p.incomplete(StopNoProgress, p.read+int64(n))
 	}
 	p.prevIDs = ids
-	var twice bool
-	if p.idsNameRows {
-		// Only advanceUncounted reads twice, and no counted answer reaches
-		// it: computing it there would build a map per page for nobody.
-		twice = total == nil && p.handedOverTwice(ids)
-		p.fold(ids)
-	}
+	// Only advanceUncounted reads twice, and no counted answer reaches it:
+	// computing it there would build a map per page for nobody.
+	twice := total == nil && p.handedOverTwice(ids)
+	p.fold(ids)
 	if total == nil {
 		return p.advanceUncounted(n, twice)
 	}
@@ -353,9 +292,7 @@ func (p *pager) advance(total *int64, n int, ids []rowID) (bool, error) {
 
 // handedOverTwice reports whether a page hands over an identity this read
 // already handed over, in the page itself or on an earlier one, which a
-// listing holding still cannot do. It reads seen before fold absorbs the
-// page, and only a route whose identities name one row apiece can stand on
-// it: elsewhere a page's rows carry no identity at all.
+// listing holding still cannot do. It reads seen before fold absorbs the page.
 func (p *pager) handedOverTwice(ids []rowID) bool {
 	page := make(map[rowID]struct{}, len(ids))
 	for _, id := range ids {
@@ -382,10 +319,8 @@ func (p *pager) fold(ids []rowID) {
 	}
 }
 
-// advanceUncounted ends the walk after an answer this read has no count for:
-// its envelope carried none, or the route's count is not weighed
-// (countedRows), which is every answer of such a route whatever it counted.
-// The end has to come from the server's own stopping behaviour: a rowless
+// advanceUncounted ends the walk after an answer whose envelope carried no
+// count. The end has to come from the server's own stopping behaviour: a rowless
 // answer ends it, completely or not as rowless judges, and a short answer is
 // the server capping the window and not its end. A row handed over twice
 // (twice) ends it as it ends a counted read, the evidence being the same.
@@ -393,7 +328,7 @@ func (p *pager) advanceUncounted(n int, twice bool) (bool, error) {
 	// An answer carrying no count whose rows reach a count this read weighed
 	// is the counted end it is, complete weighing the identities it handed
 	// over: nothing is left for the missing count to place.
-	if p.lastTotal > 0 && int64(p.next.Start+n) >= p.lastTotal {
+	if p.lastTotal > 0 && int64(p.next.Start+n) == p.lastTotal {
 		p.step(n)
 		return true, p.complete()
 	}
@@ -421,8 +356,7 @@ func (p *pager) advanceUncounted(n int, twice bool) (bool, error) {
 // advanceCounted ends the walk after an answer whose count this read weighs,
 // which advance has folded into lastTotal, against the highest count the walk
 // has weighed and the growth bound the first counted answer set over the read's
-// own window, the advertised count less start. A route whose count is not
-// weighed never reaches it. An answer that reached that count has nothing
+// own window, the advertised count less start. An answer that reached that count has nothing
 // left to accumulate, so the row cap does not judge it; capped holds every
 // arm from which a further request goes out.
 func (p *pager) advanceCounted(n int) (bool, error) {
@@ -450,13 +384,12 @@ func (p *pager) advanceCounted(n int) (bool, error) {
 }
 
 // complete judges a read whose offset reached the count its answers
-// advertised: where its rows name themselves it is complete only having
-// handed over that many rows it can tell apart, so one identity twice ends it
-// incomplete instead. These pages compose their windows over an order no
-// capture measures, where a listing that reshuffles between two requests hands
-// one row over twice and leaves another unread while the offsets still add up.
+// advertised: it is complete only having handed over that many rows, each once,
+// so one identity twice ends it incomplete instead: a listing that reshuffles
+// between two requests hands one row over twice and leaves another unread while
+// the offsets still add up.
 func (p *pager) complete() error {
-	if !p.idsNameRows || int64(len(p.seen)) >= p.lastTotal-p.start {
+	if n := int64(len(p.seen)); n == p.read && n >= p.lastTotal-p.start {
 		return p.ended()
 	}
 	return p.incomplete(StopUnidentified, p.read)

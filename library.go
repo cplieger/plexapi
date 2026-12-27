@@ -118,13 +118,6 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 		route:  listing.path,
 		page:   page,
 		rowCap: c.maxListRows,
-		// A listing row with no ratingKey names no library item, and a
-		// ratingKey names one item, so this route's rows name themselves and
-		// an answer leaving one unnamed is a wire fault.
-		idsNameRows: true,
-		// The filtered count is measured on this route (testdata/README.md),
-		// so an end may be judged against it.
-		countedEnds: true,
 		fetch: func(ctx context.Context, p Page) (listedPage[Item], error) {
 			path := sectionItemsPagePath(section, metadataType, p) // the key is validated above, the origin page by walkPages; later starts only rise, bounded in advance
 			items, env, err := c.listPage(ctx, path)
@@ -143,9 +136,7 @@ func (c *Client) WalkSectionItems(ctx context.Context, section RatingKey, metada
 // RecentlyAdded returns a section's items of the given metadata type added at
 // or after sinceUnix, newest first, filtered server-side (see
 // RecentlyAddedPath). It reads the window in one capped answer and reports no
-// completeness: paging needs a fixed order and no capture measures one for
-// this route's addedAt sort, so a short answer cannot be told from a whole
-// one. Read the section out with [Client.WalkSectionItems] where that matters.
+// completeness, so a short answer cannot be told from a whole one. Read the section out with [Client.WalkSectionItems] where that matters.
 func (c *Client) RecentlyAdded(ctx context.Context, sectionKey RatingKey, metadataType int, sinceUnix int64) ([]Item, error) {
 	path, err := RecentlyAddedPath(sectionKey, metadataType, sinceUnix)
 	if err != nil {

@@ -77,7 +77,7 @@ func SectionsPath() Path { return Path{path: "/library/sections", kind: callRout
 
 // HistoryPath returns the watch-history endpoint path filtered server-side
 // to entries viewed at or after sinceUnix, newest first. One sort key, because
-// this route answers 400 to a comma-bearing sort, measured, so history cannot
+// this route answered 400 to `viewedAt:asc,id:asc`, so history cannot
 // order or page inside a tied viewedAt second (testdata/README.md). It is
 // deliberately a general-cap Path, not a ListPath: an over-cap error here
 // is the tripwire for the malformed-operator failure mode (Plex answering
@@ -106,10 +106,8 @@ func sectionItemsPath(section RatingKey) ListPath {
 // to items of metadataType added at or after sinceUnix, newest first, asking
 // for each row's external GUIDs. A recently-added window is a section listing
 // (ListPath): a generous window on a large section outgrows the general cap.
-// One sort key, the one the capture was taken with: nothing measures whether
-// this route takes a second or whether its offsets compose, and it answers 500
-// to a sort field it does not know, so [Client.RecentlyAdded] reads one answer
-// rather than paging an unmeasured order (testdata/README.md).
+// One sort key, the one the capture was taken with: the route answers 500 to a
+// sort field it does not know (testdata/README.md).
 func RecentlyAddedPath(section RatingKey, metadataType int, sinceUnix int64) (ListPath, error) {
 	if err := section.Validate(); err != nil {
 		return ListPath{}, err

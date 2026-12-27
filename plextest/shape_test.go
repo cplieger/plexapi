@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cplieger/go/masked"
 	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/plexapi/v4/plextest"
 )
@@ -314,5 +315,58 @@ func TestListingGUIDsOnlyWhenAsked(t *testing.T) {
 	}
 	if got := do(t, s, "GET /library/sections/1/all?type=1&includeGuids=1", true).body; !strings.Contains(got, `"Guid":[{"id":"imdb://tt1"}]`) {
 		t.Errorf("a listing with includeGuids=1 = %s, want the Guid array", got)
+	}
+}
+
+// TestWindowsAsRecorded holds the fake to what a Plex server with ten plays answered
+// (testdata/README.md): the count follows the filter, a page names its start, and a
+// page of no row counts all the same.
+func TestWindowsAsRecorded(t *testing.T) {
+	type container struct {
+		Offset, TotalSize, Size *int64
+		Metadata                []plexapi.HistoryEntry
+	}
+	decode := func(b []byte) container {
+		var a struct{ MediaContainer container }
+		if err := json.Unmarshal(b, &a); err != nil {
+			t.Fatalf("Setup: %v", err)
+		}
+		return a.MediaContainer
+	}
+	s := plextest.New(t)
+	s.SetHistory(decode(readFixture(t, "history-all.json")).Metadata...)
+	s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie}, plexapi.Section{Key: "2", Type: plexapi.SectionTypeMovie})
+	s.SetItems("1", plexapi.Item{RatingKey: "1", Type: "movie", UpdatedAt: 1798366524})
+	const history = "GET /status/sessions/history/all?"
+	for name, line := range map[string]string{
+		"history-filtered.json":        history + "viewedAt>=1798366818",
+		"history-filtered-window.json": history + "viewedAt>=1798366818&sort=viewedAt:asc&X-Plex-Container-Start=0&X-Plex-Container-Size=2",
+		"history-resumed-window.json":  history + "sort=viewedAt:asc&X-Plex-Container-Start=3&X-Plex-Container-Size=2",
+		"history-past-end.json":        history + "sort=viewedAt:asc&X-Plex-Container-Start=50&X-Plex-Container-Size=10",
+		"history-no-match.json":        history + "viewedAt>=1798466829&X-Plex-Container-Start=0&X-Plex-Container-Size=10",
+		"listing-empty-section.json":   "GET /library/sections/2/all?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=10",
+		"listing-no-match.json":        "GET /library/sections/1/all?type=1&updatedAt>=1798456580&X-Plex-Container-Start=0&X-Plex-Container-Size=10",
+	} {
+		answer := do(t, s, line, true)
+		if got, want := decode([]byte(answer.body)), decode(readFixture(t, name)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %+v, want the recorded %+v", line, got, want)
+		}
+		if answer.status != http.StatusOK || answer.header.Get("X-Plex-Protocol") != "1.0" {
+			t.Errorf("%s = %d %v, want a marked 200", line, answer.status, answer.header)
+		}
+	}
+	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plays []plexapi.HistoryEntry
+	for e, err := range c.WalkHistory(t.Context(), 1798366818, plexapi.Page{Size: 2}) {
+		if err != nil {
+			t.Fatalf("WalkHistory: %v", err)
+		}
+		plays = append(plays, e)
+	}
+	if want := decode(readFixture(t, "history-filtered.json")).Metadata; !slices.Equal(plays, want) {
+		t.Errorf("WalkHistory read %+v, want the recorded plays %+v", plays, want)
 	}
 }
