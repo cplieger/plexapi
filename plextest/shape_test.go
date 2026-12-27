@@ -46,7 +46,7 @@ var reads = map[string][]string{
 	"Stream": {
 		"key", "languageCode", "languageTag", "displayTitle", "extendedDisplayTitle", "title", "codec",
 		"audioChannelLayout", "id", "streamType", "channels", "selected", "default", "forced", "hearingImpaired",
-		"visualImpaired",
+		"visualImpaired", "file",
 	},
 	"User":    {"title", "id"},
 	"Player":  {"device", "product", "state", "machineIdentifier", "local"},
@@ -241,13 +241,17 @@ func TestShapeSections(t *testing.T) {
 }
 
 func TestShapeItemByKey(t *testing.T) {
-	rec := readAnswer(t, "answer-item-present.json")
-	var typed envelope
-	decodeNumbers(t, rec.body, &typed)
-	s := plextest.New(t)
-	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
-	s.SetItems("1", typed.MediaContainer.Metadata...)
-	shape(t, "item-present", do(t, s, rec.line, true), rec.body, "Metadata")
+	for _, name := range []string{"answer-item-present.json", "answer-subtitle-codec-sidecars.json"} {
+		t.Run(name, func(t *testing.T) {
+			rec := readAnswer(t, name)
+			var typed envelope
+			decodeNumbers(t, rec.body, &typed)
+			s := plextest.New(t)
+			s.SetSections(plexapi.Section{Key: "1", Type: "movie"})
+			s.SetItems("1", typed.MediaContainer.Metadata...)
+			shape(t, name, do(t, s, rec.line, true), rec.body, "Metadata")
+		})
+	}
 }
 
 // Each recorded file search, seeded with the by-key answers of the items

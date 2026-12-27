@@ -5,6 +5,11 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## `Stream` has the path of a sidecar subtitle file
+
+- `Stream.File` is the path of a subtitle file beside the film, as the server sees it. It is empty for a track inside the film.
+- If your code writes a `Stream` without field names, add the field after `Key`, or better, write the names.
+
 ## `plextest` reads an encoded comparison sign as Plex does
 
 `plextest` ignored a filter whose `>` was written as `%3E`, or doubled, and sent every row. A Plex Media Server 1.43.6 does not: `%3E` is the same as `>`, and `>>=` means later than.

@@ -328,13 +328,15 @@ const (
 
 // Stream is a single video/audio/subtitle stream on a Part. ID is FlexInt for
 // the reason given on Media. Key is "/library/streams/<id>" for a stream
-// read from a sidecar file and empty for a track inside the media file;
-// Stream does not decode the sidecar's path. Selected is the token's user's
-// selection on a library read, and the playing user's (Item.User) on a
-// session item. Plex sends Selected and Default only when true, and one part
+// read from a sidecar file and empty for a track inside the media file.
+// File is that sidecar file's path as the server sees it, the .idx of an .idx
+// and .sub pair, and empty for a track inside the media file and where the
+// server sent none (testdata/README.md). Selected is the token's user's selection on a library read, and the
+// playing user's (Item.User) on a session item. Plex sends Selected and Default only when true, and one part
 // can mark several subtitle streams Default.
 type Stream struct {
 	Key                  string     `json:"key"`
+	File                 string     `json:"file"`
 	LanguageCode         string     `json:"languageCode"`
 	LanguageTag          string     `json:"languageTag"`
 	DisplayTitle         string     `json:"displayTitle"`
