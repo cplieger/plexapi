@@ -1,7 +1,7 @@
-github.com/cplieger/go/filesafe v1.3.0-dev.19 h1:nzd130Pz1Wa8cA4LSupvjCX4pokKzW3s0K57Vyd0vfo=
-github.com/cplieger/go/filesafe v1.3.0-dev.19/go.mod h1:mBUmKnS8ppoHjE3nfEz2GW7AGfbzG0j9dombWfLbaZU=
-github.com/cplieger/go/httpclient/v2 v2.0.0-dev.32 h1:MNB1QcP71KpqpTRY/w9X7DDJ6k6qpreJrbKKunCdAho=
-github.com/cplieger/go/httpclient/v2 v2.0.0-dev.32/go.mod h1:QoMK52LLAzuhoB0I0bleToGF0Phx4AlqDbBKPtlpYdY=
+github.com/cplieger/go/filesafe v1.3.0-dev.20 h1:96cJDqoXESVmwk2xTP+HLYn78tAg+BDI7WSCpn6KFMo=
+github.com/cplieger/go/filesafe v1.3.0-dev.20/go.mod h1:mBUmKnS8ppoHjE3nfEz2GW7AGfbzG0j9dombWfLbaZU=
+github.com/cplieger/go/httpclient/v2 v2.0.0-dev.36 h1:aTGoZfFzRmQnT5ve+CKXd3+iVNS5/Be66eJFD4k63yQ=
+github.com/cplieger/go/httpclient/v2 v2.0.0-dev.36/go.mod h1:G3SwAD/aM0u4IW1HtFdJf9IWXcl3NS0/1cP0J32ChCo=
 github.com/cplieger/go/masked v1.1.0-dev.3 h1:nEwyyv7ZxVqFXgimG9qCwxwHGM3mRWK41TWwDehDd9U=
 github.com/cplieger/go/masked v1.1.0-dev.3/go.mod h1:N0eIef0pWyTxOuLGCA1z0aWB1XDMk7SFRePPF39R/eQ=
 github.com/cplieger/go/proxyrule v1.0.0-dev.1 h1:VsgdcQcKz3y28RJoSp77vD5WgRCnSl1OTl+AcAc3u+Y=

@@ -790,3 +790,23 @@ func TestTheDefaultLoggerIsAskedForWhenLogging(t *testing.T) {
 		t.Errorf("the default logger set after New got %q", log.String())
 	}
 }
+
+// An answer that stops halfway ends long before the caller's deadline, which would be
+// final, and is worth another try.
+func TestAnAnswerThatStopsHalfway(t *testing.T) {
+	saved := bodyStallTimeout
+	bodyStallTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { bodyStallTimeout = saved })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"MediaContainer":`))
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err := newTestClient(t, srv).Identity(ctx)
+	if !httpclient.IsTransient(err) || httpclient.CauseOf(err) != httpclient.CauseTimeout {
+		t.Errorf("err = %v, want a timeout worth another try", err)
+	}
+}
