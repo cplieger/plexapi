@@ -12,8 +12,9 @@ import (
 // server holds what the request named. Its Plex-marked 404 answers a call
 // naming an object (an item, a section, a media part) and one no builder
 // classified ([RawPath], [RawListPath]); its 200 answers a body the read that
-// got it cannot use, which its message names. A 404 names no server, so
-// four different causes answer identically (testdata/README.md).
+// got it cannot use, or a write with content Plex did not mark, which its
+// message names. A 404 names no server, so four different causes answer
+// identically (testdata/README.md).
 type UnknownAnswerError struct {
 	// Method is the request method.
 	Method string
@@ -26,8 +27,7 @@ type UnknownAnswerError struct {
 	// X-Plex-Token as a query parameter, so a query a caller built can carry
 	// the credential, and this field reaches a consumer's logs.
 	Path string
-	// Code is the answer's status: 404, or 200 for an answer Plex wrote that no
-	// read can use.
+	// Code is the answer's status: 404, or 200 for an answer the call cannot use.
 	Code int
 
 	// namedObject records that the request's path addressed an object, which
@@ -63,6 +63,8 @@ const (
 	answerInvalidKey
 	// answerIdentityless is an identity envelope naming no machineIdentifier.
 	answerIdentityless
+	// answerForeign is a write answered with content and no X-Plex-Protocol.
+	answerForeign
 	// answerSearchUncounted is a file search's envelope carrying no totalSize.
 	answerSearchUncounted
 	// answerSearchMissized is a file search's size missing or not its rows'.
@@ -110,6 +112,11 @@ func (e *UnknownAnswerError) Error() string {
 				"machineIdentifier or an empty one, so the answer names no server: pinned as \"\", "+
 				"it would match the next answer naming none and refuse the real server, while a "+
 				"Plex server names itself in every identity answer", e.Method, e.Path)
+		case answerForeign:
+			return fmt.Sprintf("plex %s %s: a 200 with content and without Plex's X-Plex-Protocol "+
+				"header answered, so nothing says that Plex made the change: a proxy's sign-in page "+
+				"or a wrong base URL answers that way, while Plex answers a change that worked with "+
+				"an empty body", e.Method, e.Path)
 		case answerSearchUncounted:
 			return fmt.Sprintf("plex %s %s: Plex answered a file search with an envelope carrying no "+
 				"totalSize, so nothing says its rows are every match: the search asks for a page, which "+

@@ -580,11 +580,10 @@ func transportError(err error) error {
 // do issues one authenticated request and decodes the JSON body into result
 // (skipped when result is nil or the body is empty). A 404 is classified by
 // notFoundError against the call kind, other non-200s map to *StatusError, and
-// bodies are capped at maxBytes with the overflow reported as
-// *ResponseTooLargeError. It decodes whatever it is handed and judges no
-// answer's shape: the envelope refusal lives in readEnvelope, whose target the
-// compiler guarantees is an envelope. An empty path is refused before anything
-// is sent, and refuseRowlessRoot owns the wider refusal.
+// an over-cap body to *ResponseTooLargeError. It judges no decoded answer's
+// shape: the envelope refusal lives in readEnvelope, whose target the compiler
+// guarantees is an envelope. An empty path is refused before anything is sent,
+// and refuseRowlessRoot owns the wider refusal.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	if path == "" {
 		return errEmptyPath(method)
@@ -621,10 +620,28 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 	}
 
 	if result == nil {
+		err := refuseForeign(method, route, resp)
 		httpclient.DrainClose(resp.Body)
-		return nil
+		return err
 	}
 	return c.decodeBody(method, route, resp.Body, maxBytes, result)
+}
+
+// refuseForeign refuses a write's 200 that Plex did not mark, unless its body is
+// empty: Plex answers a write that worked with no content (testdata/README.md). A
+// body that fails before its first byte is not known to be empty.
+func refuseForeign(method, route string, resp *http.Response) error {
+	if isSafeMethod(method) || resp.Header.Get(plexProtocolHeader) != "" {
+		return nil
+	}
+	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 1))
+	switch {
+	case n > 0:
+		return &UnknownAnswerError{Method: method, Path: route, Code: http.StatusOK, flaw: answerForeign}
+	case err != nil:
+		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(err))
+	}
+	return nil
 }
 
 // decodeBody stream-decodes a capped JSON body into result. The cap outranks

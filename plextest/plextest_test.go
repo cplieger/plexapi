@@ -737,8 +737,8 @@ func TestByKeyAndRefresh(t *testing.T) {
 			t.Errorf("%s = %d %v, want a marked %d", tc.line, got.status, got.header, tc.want)
 		}
 	}
-	if got := do(t, s, "PUT /library/metadata/11/refresh", true); got.body != "" {
-		t.Errorf("refresh body = %q, want empty", got.body)
+	if got := do(t, s, "PUT /library/metadata/11/refresh", true); got.body != "" || got.header.Get("Content-Type") != "text/html" {
+		t.Errorf("refresh = %q %v, want an empty text/html answer", got.body, got.header)
 	}
 }
 
