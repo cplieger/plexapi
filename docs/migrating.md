@@ -8,6 +8,7 @@ between the version you pin and the one you are moving to, run
 ## A track choice that cannot exist is refused before it is sent
 
 - **If you call `SetAudioStream` with stream 0**, or any track call with a part below 1 or a stream below 0, you now get an `*InputError` and nothing is sent. Plex got the request before. `SetSubtitleStream` with stream 0 still turns the subtitles off.
+- **If you pin v4.0.0-dev.57 and repeat a failed `RefreshMetadata`**, that works again. Only in dev.57 was every failed write final. A timeout, a broken or refused connection and a 502 or 504 of a refresh are transient now, a failed track change stays final.
 
 ## A web page is no answer of Plex, and a hang is worth another try
 

@@ -31,8 +31,10 @@ type StreamSelection struct {
 // header: with a nonempty one *UnknownAnswerError, never [ErrRouteNotServed]
 // since its path names a part, and not transient, so re-ask the part;
 // without one a [StatusError]. A 200 with content and without that header, such
-// as a proxy's sign-in page, is *UnknownAnswerError too. No error of a track change is
-// transient, a refused connection included: read the item before you change it again.
+// as a proxy's sign-in page, is *UnknownAnswerError too. [httpclient.IsTransient]
+// is false for every error of a track change, a refused connection included: read the
+// item before you change it again. Ask it about the error returned, since a
+// [StatusError] below that one judges its status alone.
 func (c *Client) SetAudioStream(ctx context.Context, sel StreamSelection) error {
 	return c.selectStream(ctx, "audioStreamID", 1, sel)
 }
