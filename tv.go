@@ -60,7 +60,7 @@ var sharedServersLimits = xmlx.Limits{
 // Media Server). Its built-in client verifies TLS against the OS trust store
 // and never follows redirects, so the admin token cannot be forwarded off
 // plex.tv by a compromised redirect or CDN front; [WithTVHTTPClient]
-// replaces that client.
+// replaces that client, and its copy follows none either.
 type TV struct {
 	token      masked.Secret
 	httpClient *http.Client
@@ -85,14 +85,16 @@ func WithTVProxy(fn func(*http.Request) (*url.URL, error)) TVOption {
 	return func(t *TV) { t.proxy = fn }
 }
 
-// WithTVBaseURL replaces the plex.tv origin (tests).
+// WithTVBaseURL replaces the plex.tv origin by one on this machine, such as
+// http://127.0.0.1:8080 (tests). NewTV refuses any other, since the administrator's token
+// goes there.
 func WithTVBaseURL(base string) TVOption {
 	return func(t *TV) { t.base = base }
 }
 
 // NewTV returns a plex.tv client authenticated with the given token. It
-// returns an *InputError, which matches [ErrConfig], for WithTVProxy beside
-// WithTVHTTPClient.
+// returns an *InputError, which matches [ErrConfig], for a token that cannot work, an
+// address WithTVBaseURL does not take and WithTVProxy beside WithTVHTTPClient.
 func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 	t := &TV{token: token, base: plexTVBase}
 	for _, opt := range opts {
@@ -100,10 +102,23 @@ func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 			opt(t)
 		}
 	}
+	if !usable(token) {
+		return nil, refuseSetup(emptyOrSpaced)
+	}
+	base, err := httpclient.ParseBaseURL(t.base, httpclient.AllowPlaintext(true))
+	if err != nil {
+		return nil, refuseSetup("invalid address in place of plex.tv: %w", err)
+	}
+	if t.base = base.String(); t.base != plexTVBase && !isLoopback(base.Hostname()) {
+		return nil, refuseSetup("invalid address in place of plex.tv: it must be this machine's own, such as http://127.0.0.1:8080")
+	}
 	if t.httpClient != nil {
 		if t.proxy != nil {
 			return nil, refuseSetup("WithTVProxy cannot be combined with WithTVHTTPClient, whose client brings its own transport")
 		}
+		hc := *t.httpClient
+		hc.CheckRedirect = httpclient.RefuseAllRedirects
+		t.httpClient = &hc
 		return t, nil
 	}
 	t.httpClient = &http.Client{

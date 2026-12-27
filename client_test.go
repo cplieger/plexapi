@@ -34,12 +34,16 @@ func TestNewValidation(t *testing.T) {
 	tests := []struct {
 		name    string
 		url     string
-		wantErr string
+		wantErr httpclient.BaseURLReason
 	}{
-		{name: "ftp scheme", url: "ftp://plex:32400", wantErr: "http or https"},
-		{name: "no host", url: "http://", wantErr: "host"},
-		{name: "garbage", url: "http://plex:32400\x7f", wantErr: "invalid"},
+		{name: "ftp scheme", url: "ftp://plex:32400", wantErr: httpclient.BaseURLScheme},
+		{name: "no host", url: "http://", wantErr: httpclient.BaseURLMalformed},
+		{name: "a port alone", url: "http://:32400", wantErr: httpclient.BaseURLHost},
+		{name: "garbage", url: "http://plex:32400\x7f", wantErr: httpclient.BaseURLMalformed},
+		{name: "a login", url: "http://user:secret@plex:32400", wantErr: httpclient.BaseURLUserInfo},
+		{name: "a token in the address", url: "http://plex:32400/?X-Plex-Token=secret", wantErr: httpclient.BaseURLQuery},
 		{name: "valid http", url: "http://plex:32400"},
+		{name: "valid container name", url: "http://media_plex_1:32400"},
 		{name: "valid https with path", url: "https://plex.example.com/plex"},
 	}
 	for _, tt := range tests {
@@ -51,10 +55,75 @@ func TestNewValidation(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("New(%q) error = %v, want containing %q", tt.url, err, tt.wantErr)
+			if e, ok := errors.AsType[*httpclient.BaseURLError](err); !ok || e.Reason != tt.wantErr || !errors.Is(err, ErrConfig) || strings.Contains(err.Error(), "secret") {
+				t.Errorf("New(%q) error = %v, want the reason %q, ErrConfig and no part of the address", tt.url, err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestATokenThatCannotWorkIsRefused(t *testing.T) {
+	for _, token := range []string{"", " ", "secret\n", "sec ret", "secr\u00e9t"} {
+		_, err := New("http://plex:32400", masked.NewSecret(token))
+		_, tvErr := NewTV(masked.NewSecret(token))
+		for _, err := range []error{err, tvErr} {
+			if !errors.Is(err, ErrConfig) || strings.Contains(err.Error(), "sec") {
+				t.Errorf("token %q: err = %v, want a refusal that does not hold it", token, err)
+			}
+		}
+	}
+}
+
+// Plex can be set to need no sign-in at home. A call without a token then counts as the
+// owner's, so a user's missing token must not become one.
+func TestAUsersMissingTokenSendsNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("sent %s %s without a token", r.Method, r.URL)
+	}))
+	defer srv.Close()
+	err := newTestClient(t, srv).ForToken(masked.NewSecret("")).DisableSubtitles(t.Context(), 1)
+	if !IsInputError(err) || errors.Is(err, ErrConfig) || KindOf(err) != KindUnknown {
+		t.Errorf("err = %v, want an *InputError", err)
+	}
+}
+
+// Go sends X-Plex-Token on to another server, so an app's own client follows none.
+func TestACallersClientFollowsNoRedirect(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("the redirect was followed, with the token %q", r.Header.Get("X-Plex-Token"))
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
+	defer srv.Close()
+	own := &http.Client{}
+	c := newTestClient(t, srv, WithHTTPClient(own))
+	_, err := c.Identity(t.Context())
+	tv, tvErr := NewTV(masked.NewSecret("test-token"), WithTVHTTPClient(own), WithTVBaseURL(srv.URL))
+	if tvErr != nil {
+		t.Fatal(tvErr)
+	}
+	_, tvErr = tv.SharedServers(t.Context(), "m")
+	for _, err := range []error{err, tvErr} {
+		if KindOf(err) != KindRedirect || strings.Contains(err.Error(), other.URL) {
+			t.Errorf("err = %v, want a refused redirect that does not say where to", err)
+		}
+	}
+	if !strings.Contains(err.Error(), "check the address") || strings.Contains(tvErr.Error(), "check the address") {
+		t.Errorf("err = %v, %v, want advice for the address a person can set, and none for plex.tv", err, tvErr)
+	}
+	if own.CheckRedirect != nil || own.Transport != nil {
+		t.Error("the caller's client was changed")
+	}
+}
+
+func TestTVBaseURLIsThisMachineAlone(t *testing.T) {
+	for base, ok := range map[string]bool{
+		"https://plex.tv": true, "https://PLEX.tv:443/": true, "http://127.0.0.1:8080": true, "http://localhost:8080/": true, "http://[::1]:8080": true,
+		"http://plex.tv": false, "https://plex.example": false, "http://192.168.1.2": false, "plex.tv": false, "": false,
+	} {
+		if _, err := NewTV(masked.NewSecret("test-token"), WithTVBaseURL(base)); (err == nil) != ok || !ok && !errors.Is(err, ErrConfig) {
+			t.Errorf("WithTVBaseURL(%q): err = %v, want accepted %v", base, err, ok)
+		}
 	}
 }
 

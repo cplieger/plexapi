@@ -245,10 +245,14 @@ type StatusError struct {
 // answer's reason phrase: the server or an intermediary writes that text, so a
 // credential echoed into it would reach every log that prints this error.
 func (e *StatusError) Error() string {
+	msg := fmt.Sprintf("plexapi: %s %s: %d", e.Method, e.Path, e.Code)
 	if text := http.StatusText(e.Code); text != "" {
-		return fmt.Sprintf("plexapi: %s %s: %d %s", e.Method, e.Path, e.Code, text)
+		msg += " " + text
 	}
-	return fmt.Sprintf("plexapi: %s %s: %d", e.Method, e.Path, e.Code)
+	if e.kind() == KindRedirect && e.Path != sharedServersRoute {
+		msg += ": the server sends you on to another address, which plexapi does not follow; check the address, its path and any sign-in page in front of it"
+	}
+	return msg
 }
 
 var _ httpclient.Transient = (*StatusError)(nil)
