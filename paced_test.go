@@ -108,7 +108,7 @@ func TestPacedNoTransportIsAnError(t *testing.T) {
 	http.DefaultTransport = nil
 	err := c.Get(t.Context(), "/identity", nil)
 	http.DefaultTransport = saved
-	if want := "plex GET /identity: " + errNoTransport.Error(); err == nil || err.Error() != want || !errors.Is(err, errNoTransport) {
+	if want := "plexapi: GET /identity: " + errNoTransport.Error(); err == nil || err.Error() != want || !errors.Is(err, errNoTransport) {
 		t.Fatalf("Get with no Transport and a nil http.DefaultTransport = %v, want %q", err, want)
 	}
 	if got := s.arrivals(); got != "[]" {

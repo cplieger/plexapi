@@ -1979,7 +1979,7 @@ func TestIncompleteReadErrorWithNoStopRendersBothCounts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := &IncompleteReadError{Method: http.MethodGet, Path: "/library/sections/2/all", Stop: tt.stop, Read: 7, Total: 9}
-			want := "plex GET /library/sections/2/all: the read stopped after 7 rows of 9"
+			want := "plexapi: GET /library/sections/2/all: the read stopped after 7 rows of 9"
 			if got := err.Error(); got != want {
 				t.Errorf("Error() = %q, want %q", got, want)
 			}

@@ -91,7 +91,8 @@ func WithTVBaseURL(base string) TVOption {
 }
 
 // NewTV returns a plex.tv client authenticated with the given token. It
-// returns an *InputError for WithTVProxy beside WithTVHTTPClient.
+// returns an *InputError, which matches [ErrConfig], for WithTVProxy beside
+// WithTVHTTPClient.
 func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 	t := &TV{token: token, base: plexTVBase}
 	for _, opt := range opts {
@@ -101,7 +102,7 @@ func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 	}
 	if t.httpClient != nil {
 		if t.proxy != nil {
-			return nil, refuse("WithTVProxy cannot be combined with WithTVHTTPClient, whose client brings its own transport")
+			return nil, refuseSetup("WithTVProxy cannot be combined with WithTVHTTPClient, whose client brings its own transport")
 		}
 		return t, nil
 	}
@@ -121,14 +122,15 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 	apiPath := "/api/servers/" + url.PathEscape(machineIdentifier) + "/shared_servers"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.base+apiPath, http.NoBody)
 	if err != nil {
-		return nil, fmt.Errorf("plex.tv shared_servers: building request: %w", httpclient.LogSafeError(err))
+		return nil, fmt.Errorf("plexapi: plex.tv shared_servers: building request: %w", httpclient.LogSafeError(err))
 	}
 	req.Header.Set("Accept", "application/xml")
 	req.Header.Set("X-Plex-Token", t.token.Reveal())
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("plex.tv shared_servers: %w", httpclient.LogSafeError(err))
+		err = ownError(ctx, err)
+		return nil, fail(unanswered(http.MethodGet, err), "plex.tv shared_servers: %w", httpclient.LogSafeError(err))
 	}
 	defer resp.Body.Close()
 
@@ -143,13 +145,14 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 				Method: http.MethodGet, Path: sharedServersRoute, Limit: DefaultMaxBodyBytes,
 			}
 		}
-		return nil, fmt.Errorf("plex.tv shared_servers: reading body: %w", httpclient.LogSafeError(err))
+		err = ownError(ctx, err)
+		return nil, fail(unanswered(http.MethodGet, err), "plex.tv shared_servers: reading body: %w", httpclient.LogSafeError(err))
 	}
 	if len(body) == 0 {
 		return nil, nil
 	}
 	if err := xmlx.Preflight(body, sharedServersLimits); err != nil {
-		return nil, fmt.Errorf("plex.tv shared_servers: %w", err)
+		return nil, badAnswer("plex.tv shared_servers: %w", err)
 	}
 	var result sharedServersXML
 	if err := xml.Unmarshal(body, &result); err != nil {
@@ -174,10 +177,10 @@ type sharedServersXMLError struct {
 
 func (e *sharedServersXMLError) Error() string {
 	if se, ok := errors.AsType[*xml.SyntaxError](e.cause); ok {
-		return fmt.Sprintf("plex.tv %s %s: parsing XML: malformed document at line %d",
+		return fmt.Sprintf("plexapi: plex.tv %s %s: parsing XML: malformed document at line %d",
 			http.MethodGet, sharedServersRoute, se.Line)
 	}
-	return fmt.Sprintf("plex.tv %s %s: parsing XML: the document is not a shared_servers answer",
+	return fmt.Sprintf("plexapi: plex.tv %s %s: parsing XML: the document is not a shared_servers answer",
 		http.MethodGet, sharedServersRoute)
 }
 

@@ -1112,25 +1112,25 @@ func TestHostileAnswerNeverRendersTheToken(t *testing.T) {
 	}{
 		{
 			name: "reason phrase 403", call: identity(reason(http.StatusForbidden)),
-			wantStatus: "plex API GET /: 403 Forbidden",
+			wantStatus: "plexapi: GET /: 403 Forbidden",
 		},
 		{name: "reason phrase 404 Plex did not write", call: func(t *testing.T) error {
 			_, err := client(t, rawServer(t, reason(http.StatusNotFound))).Metadata(t.Context(), "1")
 			return err
-		}, wantStatus: "plex API GET /library/metadata/1: 404 Not Found"},
+		}, wantStatus: "plexapi: GET /library/metadata/1: 404 Not Found"},
 		{
 			name: "reason phrase unregistered code", call: identity(reason(499)),
-			wantStatus: "plex API GET /: 499",
+			wantStatus: "plexapi: GET /: 499",
 		},
 		{name: "reason phrase 503 after a retry", call: func(t *testing.T) error {
 			c := client(t, rawServer(t, reason(http.StatusServiceUnavailable)), WithMaxAttempts(2))
 			_, err := c.Identity(t.Context())
 			return err
-		}, wantStatus: "plex API GET /: 503 Service Unavailable"},
+		}, wantStatus: "plexapi: GET /: 503 Service Unavailable"},
 		{name: "reason phrase plex.tv 403", call: func(t *testing.T) error {
 			_, err := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL(rawServer(t, reason(http.StatusForbidden)))).SharedServers(t.Context(), "m")
 			return err
-		}, wantStatus: "plex API GET " + sharedServersRoute + ": 403 Forbidden"},
+		}, wantStatus: "plexapi: GET " + sharedServersRoute + ": 403 Forbidden"},
 
 		// net/http names no byte of the body in a chunk-length parse error, so
 		// this shape has nothing to reduce. The transport shapes that do
@@ -1439,7 +1439,7 @@ func TestRefusedFieldIsFinal(t *testing.T) {
 			if err == nil {
 				t.Fatal("Get = nil error, want the refused field reported")
 			}
-			if !strings.HasPrefix(err.Error(), "plex GET /x: decoding response: ") {
+			if !strings.HasPrefix(err.Error(), "plexapi: GET /x: decoding response: ") {
 				t.Errorf("err = %q, want a decoding-response error", err)
 			}
 			readings := []struct {
@@ -1739,7 +1739,7 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 		return err
 	}
 	t.Run("a real lookup", func(t *testing.T) {
-		want(t, identity(t), "plex GET /: a name did not resolve")
+		want(t, identity(t), "plexapi: GET /: a name did not resolve")
 	})
 	t.Run("through WithProxy", func(t *testing.T) {
 		err := identity(t, WithProxy(http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example.invalid:3128"})))
@@ -1763,7 +1763,7 @@ func TestDNSLookupFailureNamesNoHost(t *testing.T) {
 	exact := func(t *testing.T, fail error, class string) {
 		t.Helper()
 		err := through(t, fail)
-		wantText := "plex GET /: " + class + httpclient.LogSafeError(&url.Error{Op: "Get", URL: "http://" + host + "/", Err: fail}).Error()
+		wantText := "plexapi: GET /: " + class + httpclient.LogSafeError(&url.Error{Op: "Get", URL: "http://" + host + "/", Err: fail}).Error()
 		if err == nil || err.Error() != wantText {
 			t.Fatalf("err = %v, want %q", err, wantText)
 		}

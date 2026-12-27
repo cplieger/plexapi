@@ -117,7 +117,7 @@ Redirect refusal and TLS verification belong to the built-in transport. A client
 - On every typed read of your server, a web page, an empty body or JSON without Plex's envelope is an error, never an empty list, so a wrong address or a proxy cannot empty your index.
 - After a failed track change, read the item before you change it again. Plex may have made the change.
 
-[Errors](docs/how-it-works.md#errors) says what each error means and when another try helps. [Walking a large listing](docs/walks.md) covers paging.
+[Errors](docs/how-it-works.md#errors) says what each error means and when another try helps. `plexapi.KindOf(err)` sorts them into one list with a word for your log, such as `not_api` or `no_answer`. [Walking a large listing](docs/walks.md) covers paging.
 
 ## Unsupported by design
 

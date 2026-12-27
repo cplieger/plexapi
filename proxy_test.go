@@ -100,7 +100,7 @@ func TestWithProxySendsThroughTheProxy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Identity(t.Context()); err == nil || err.Error() != "plex GET /: httpclient: proxy connect failed: proxy_refused" {
+		if _, err := c.Identity(t.Context()); err == nil || err.Error() != "plexapi: GET /: httpclient: proxy connect failed: proxy_refused" {
 			t.Errorf("Identity through a proxy that refuses CONNECT: err = %v, want the refused tunnel and no lookup class", err)
 		}
 		if got := p.requests(); len(got) != 1 || got[0] != "CONNECT plex.invalid:32400" {

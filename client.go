@@ -198,17 +198,18 @@ func WithMaxListRows(n int64) Option {
 // tripper does and refuses every redirect. A path on baseURL, such as a reverse
 // proxy's sub-path, prefixes every request; a trailing slash changes nothing.
 // It warns when baseURL is plain http to a non-local host. token is revealed
-// only into the X-Plex-Token header.
+// only into the X-Plex-Token header. A refused argument is an [InputError] that matches
+// [ErrConfig].
 func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, refuse("invalid Plex server URL: it does not parse as a URL")
+		return nil, refuseSetup("invalid Plex server URL: it does not parse as a URL")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, refuse("invalid Plex server URL: it must use the http or https scheme")
+		return nil, refuseSetup("invalid Plex server URL: it must use the http or https scheme")
 	}
 	if parsed.Hostname() == "" {
-		return nil, refuse("invalid Plex server URL: it must include a host")
+		return nil, refuseSetup("invalid Plex server URL: it must include a host")
 	}
 
 	o := options{
@@ -227,10 +228,10 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 
 	hc := o.httpClient
 	if hc != nil && o.caSet {
-		return nil, refuse("WithCACertPEM cannot be combined with WithHTTPClient, whose client brings its own transport")
+		return nil, refuseSetup("WithCACertPEM cannot be combined with WithHTTPClient, whose client brings its own transport")
 	}
 	if hc != nil && o.proxy != nil {
-		return nil, refuse("WithProxy cannot be combined with WithHTTPClient, whose client brings its own transport")
+		return nil, refuseSetup("WithProxy cannot be combined with WithHTTPClient, whose client brings its own transport")
 	}
 	var base *http.Transport
 	if hc == nil {
@@ -322,7 +323,7 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	if o.caSet {
 		tr, err := httpclient.CATransport(o.caPEM, httpclient.WithProxy(redactedProxy(o.proxy)))
 		if err != nil {
-			return nil, nil, refuse("pinning Plex CA: %w", err)
+			return nil, nil, refuseSetup("pinning Plex CA: %w", err)
 		}
 		base = tr
 	} else {
@@ -422,13 +423,13 @@ func serverRoute(ref *url.URL) *url.URL {
 // replace that path with an absolute route (RFC 3986 section 5.2.2), sending
 // the token to whatever answers at the host's root. An absolute or
 // scheme-relative reference would name another origin and leak the token to it.
-func (c *Client) resolvePath(path string) (string, error) {
+func (c *Client) resolvePath(method, path string) (string, error) {
 	ref, err := url.Parse(path)
 	if err != nil {
-		return "", refuse("plex request path does not parse as a URL reference")
+		return "", refuse("%s: the request path does not parse as a URL reference", method)
 	}
 	if ref.IsAbs() || ref.Host != "" {
-		return "", refuse("plex request path must be relative to the configured server")
+		return "", refuse("%s: the request path must be relative to the configured server", method)
 	}
 	route := serverRoute(ref)
 	target := url.URL{
@@ -490,7 +491,7 @@ func notFoundError(kind callKind, method, route string, h http.Header) error {
 		return &StatusError{Method: method, Path: route, Code: http.StatusNotFound}
 	}
 	if kind == callRoute {
-		return fmt.Errorf("plex %s %s: %w", method, route, ErrRouteNotServed)
+		return fmt.Errorf("plexapi: %s %s: %w", method, route, ErrRouteNotServed)
 	}
 	return &UnknownAnswerError{
 		Method:      method,
@@ -560,13 +561,13 @@ func refuseRowlessRoot(method, path string) error {
 	if serverRoute(ref).EscapedPath() != "/" {
 		return nil
 	}
-	return refuse("plex %s %s: request path addresses nothing; it resolves to the server root, "+
+	return refuse("%s %s: request path addresses nothing; it resolves to the server root, "+
 		"whose answer holds no rows, so nothing was sent: build the path with a path builder or "+
 		"RawPath, and read the root through Client.Identity", method, requestRoute(path))
 }
 
 func errEmptyPath(method string) error {
-	return refuse("plex %s: empty request path; a zero Path or ListPath addresses nothing, "+
+	return refuse("%s: empty request path; a zero Path or ListPath addresses nothing, "+
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
@@ -603,7 +604,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 	case !live(ctx):
 		return httpclient.Permanent(err)
 	case !live(within) && errors.Is(err, context.DeadlineExceeded):
-		return httpclient.AttemptTimeout(err)
+		return &kindError{error: err, cause: httpclient.AttemptTimeout(err), kind: KindOf(err)}
 	}
 	return err
 }
@@ -619,21 +620,22 @@ func (c *Client) send(ctx context.Context, method, path string, kind callKind, m
 	if path == "" {
 		return errEmptyPath(method)
 	}
-	target, err := c.resolvePath(path)
+	target, err := c.resolvePath(method, path)
 	if err != nil {
-		return fmt.Errorf("plex %s: %w", method, err)
+		return err
 	}
 	route := requestRoute(path)
 	req, err := http.NewRequestWithContext(ctx, method, target, http.NoBody)
 	if err != nil {
-		return fmt.Errorf("plex %s %s: building request: %w", method, route, httpclient.LogSafeError(err))
+		return fmt.Errorf("plexapi: %s %s: building request: %w", method, route, httpclient.LogSafeError(err))
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Plex-Token", c.token.Reveal())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("plex %s %s: %w", method, route, transportError(err))
+		err = ownError(ctx, err)
+		return fail(unanswered(method, err), "%s %s: %w", method, route, transportError(err))
 	}
 	defer resp.Body.Close()
 
@@ -651,7 +653,7 @@ func (c *Client) send(ctx context.Context, method, path string, kind callKind, m
 		httpclient.DrainClose(resp.Body)
 		return err
 	}
-	return c.decodeBody(method, route, resp.Body, maxBytes, result)
+	return c.decodeBody(ctx, method, route, resp.Body, maxBytes, result)
 }
 
 // live is false once ctx has ended, and for a deadline already past before its
@@ -675,7 +677,7 @@ func refuseForeign(method, route string, resp *http.Response) error {
 	case n > 0:
 		return &UnknownAnswerError{Method: method, Path: route, Code: http.StatusOK, flaw: answerForeign}
 	case err != nil:
-		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(err))
+		return fail(KindOutcomeUnknown, "%s %s: reading body: %w", method, route, httpclient.LogSafeError(err))
 	}
 	return nil
 }
@@ -686,7 +688,7 @@ func refuseForeign(method, route string, resp *http.Response) error {
 // error is a transfer that failed, whatever the decoder made of the bytes;
 // then the decoder. An empty body decodes to nothing, since some Plex
 // endpoints answer 200 with no payload.
-func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64, result any) error {
+func (c *Client) decodeBody(ctx context.Context, method, route string, body io.Reader, maxBytes int64, result any) error {
 	// The probe reads one byte past the cap to detect an over-cap body. At the
 	// int64 maximum maxBytes+1 would wrap negative, which reads as no bytes.
 	limit := maxBytes
@@ -707,6 +709,9 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// read error is taken after it, so a failure it meets counts too.
 	_, _ = io.Copy(io.Discard, cr)
 	readErr := cr.err
+	if readErr != nil {
+		readErr = ownError(ctx, readErr)
+	}
 	if cr.n > maxBytes {
 		cmp.Or(c.logger, slog.Default()).Warn("plexapi: response exceeded read cap",
 			"method", method, "route", route, "cap_bytes", maxBytes)
@@ -721,11 +726,11 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// the reader as from the decoder below. Identity, not a chain match: an
 	// error wrapping it carries text this package did not write.
 	case readErr == io.ErrUnexpectedEOF:
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, readErr)
+		return fail(unanswered(method, readErr), "%s %s: decoding response: %w", method, route, readErr)
 	// Any other read error is the transfer failing, and reducing its text is
 	// the HTTP client's job.
 	case readErr != nil:
-		return fmt.Errorf("plex %s %s: reading body: %w", method, route, httpclient.LogSafeError(readErr))
+		return fail(unanswered(method, readErr), "%s %s: reading body: %w", method, route, httpclient.LogSafeError(readErr))
 	case decErr == nil:
 		return nil // the value is the whole body
 	// The decoder's offset moves only once it has read a whole value, so an
@@ -741,7 +746,7 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	case decErr == io.EOF:
 		return valuelessAnswer(method, route)
 	case decErr == io.ErrUnexpectedEOF:
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, decErr)
+		return badAnswer("%s %s: decoding response: %w", method, route, decErr)
 	// No whole value was read, so a syntax error here is the body's own and
 	// not one a field's type returned.
 	default:
@@ -758,7 +763,7 @@ func notJSON(method, route string, first byte, err error) error {
 	case !ok:
 		return err
 	case first == '{':
-		return fmt.Errorf("plex %s %s: decoding response: %w, so the answer is not JSON: "+
+		return badAnswer("%s %s: decoding response: %w, so the answer is not JSON: "+
 			"check the base URL and any proxy in front of Plex", method, route, cause)
 	}
 	return &UnknownAnswerError{Method: method, Path: route, Code: http.StatusOK, flaw: answerNotJSON, cause: cause}
@@ -776,12 +781,12 @@ func decodeFailure(method, route string, err error, target any) error {
 	case *json.SyntaxError:
 		safe := *e
 		safe.Offset = 0
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, &safe)
+		return badAnswer("%s %s: decoding response: %w", method, route, &safe)
 	case *json.UnmarshalTypeError:
-		return fmt.Errorf("plex %s %s: decoding response: %w", method, route, answerSafe(e, target))
+		return badAnswer("%s %s: decoding response: %w", method, route, answerSafe(e, target))
 	case *json.InvalidUnmarshalError:
 		if e.Type == reflect.TypeOf(target) {
-			return fmt.Errorf("plex %s %s: decoding response: %w", method, route, e)
+			return fmt.Errorf("plexapi: %s %s: decoding response: %w", method, route, e)
 		}
 	}
 	// Permanent keeps the refusal terminal under a caller's MarkTransient or
@@ -803,7 +808,7 @@ type answerDecodeError struct {
 }
 
 func (e *answerDecodeError) Error() string {
-	return fmt.Sprintf("plex %s %s: decoding response: a field's type refused the answer's value",
+	return fmt.Sprintf("plexapi: %s %s: decoding response: a field's type refused the answer's value",
 		e.method, e.route)
 }
 

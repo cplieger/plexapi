@@ -310,7 +310,7 @@ func TestShowForEpisodeGUID(t *testing.T) {
 			t.Errorf("message %q renders the GUID searched, a caller-supplied value", err)
 		}
 	})
-	const invalidGrandparentMessage = "plex GET /library/all: Plex answered 200 with a grandparentRatingKey " +
+	const invalidGrandparentMessage = "plexapi: GET /library/all: Plex answered 200 with a grandparentRatingKey " +
 		"that breaks the rating key rule (invalid rating key: a rating key must be a canonical decimal integer), " +
 		"so the answer names no show a read can use: a Plex server writes every rating key that way, while a " +
 		"wrong base URL, a non-Plex origin or a proxy answers whatever it holds"
@@ -552,7 +552,7 @@ func TestIdentityRefusesAnEnvelopeNamingNoServer(t *testing.T) {
 			if httpclient.IsTransient(err) {
 				t.Error("the same origin answers the same way, so this is not worth re-asking")
 			}
-			if msg := err.Error(); !strings.Contains(msg, "plex GET /: ") || !strings.Contains(msg, "no machineIdentifier") {
+			if msg := err.Error(); !strings.Contains(msg, "plexapi: GET /: ") || !strings.Contains(msg, "no machineIdentifier") {
 				t.Errorf("message %q does not name the call and the missing identifier", msg)
 			}
 		})

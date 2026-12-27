@@ -5,6 +5,13 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## Error texts begin with plexapi
+
+- **If a log search or a test reads the text of an error**, change its first word. `plex API GET /: 401 Unauthorized` and `plex GET /: ...` are now `plexapi: GET /: ...`, and what `New` refuses begins with `plexapi:` too.
+- `AdminAccount` returns the error of its read without the words `fetching system accounts` in front. The text names `/accounts`.
+
+New beside it: `plexapi.KindOf(err)` sorts every error into one kind ([Kinds of errors](how-it-works.md#kinds-of-errors)), and `plexapi.ErrConfig` matches everything `New` and `NewTV` refuse.
+
 ## A track choice that cannot exist is refused before it is sent
 
 - **If you call `SetAudioStream` with stream 0**, or any track call with a part below 1 or a stream below 0, you now get an `*InputError` and nothing is sent. Plex got the request before. `SetSubtitleStream` with stream 0 still turns the subtitles off.
