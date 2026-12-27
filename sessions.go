@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"context"
+	"fmt"
 	"iter"
 )
 
@@ -22,12 +23,9 @@ func (c *Client) History(ctx context.Context, sinceUnix int64) ([]Item, error) {
 
 // WalkHistory pages through watch history viewed at or after sinceUnix,
 // oldest first (see HistoryPagePath), from page.Start, page.Size rows per
-// request, under the general read cap. It fails as WalkSectionItems does. Two
-// limits are this route's (docs/walks.md): it weighs no count, so it ends
-// with no error only where its first answer listed no row under a totalSize
-// of 0 or more, from offset 0 or an offset that answer named; and it takes no
-// second sort key, so a tied viewedAt second can hand a row over twice
-// unnoticed.
+// request, under the general read cap. It ends and fails as WalkSectionItems
+// does. A row is known by its historyKey, and one without counts as a play of its
+// own.
 func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page) iter.Seq2[HistoryEntry, error] {
 	return walkPages(ctx, listWalk[HistoryEntry]{
 		route:  requestRoute(historyPagePath(sinceUnix, page).path),
@@ -46,7 +44,7 @@ func (c *Client) WalkHistory(ctx context.Context, sinceUnix int64, page Page) it
 			rows := resp.MediaContainer.Metadata
 			entries := make([]listedRow[HistoryEntry], len(rows))
 			for i, r := range rows {
-				entries[i] = listedRow[HistoryEntry]{row: r.entry()}
+				entries[i] = listedRow[HistoryEntry]{row: r.entry(), id: r.id(p.Start + i)}
 			}
 			return listedPage[HistoryEntry]{
 				route: requestRoute(path.path),
@@ -66,6 +64,16 @@ type historyRow struct {
 	HistoryKey string    `json:"historyKey"`
 	ViewedAt   FlexInt64 `json:"viewedAt"`
 	AccountID  FlexInt64 `json:"accountID"`
+}
+
+// id names the row by the key Plex gives each play (testdata/README.md). A row
+// without one is known by its place alone, since two plays can agree in every
+// other field.
+func (r *historyRow) id(at int) rowID {
+	if r.HistoryKey != "" {
+		return rowDigest("key " + r.HistoryKey)
+	}
+	return rowDigest(fmt.Sprintf("row %d", at))
 }
 
 func (r *historyRow) entry() HistoryEntry {

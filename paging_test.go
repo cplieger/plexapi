@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -285,8 +286,7 @@ func TestWalkSectionItemsStartAtOrPastTheTotal(t *testing.T) {
 // TestWalkSectionItemsRowsPastTheTotalIsAWireFault pins the verdict the
 // section listing walk gives one answer: a totalSize below the rows it
 // delivered, a negative one included, is the server contradicting itself, so
-// no row of it is yielded. The history route weighs no count, so it refuses
-// none of these and reads on, its own rowless verdict pinned separately.
+// no row of it is yielded.
 func TestWalkSectionItemsRowsPastTheTotalIsAWireFault(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -349,9 +349,11 @@ func TestPacedWalkHistoryWaitsBeforeEveryRequest(t *testing.T) {
 	if len(rows) != 5 {
 		t.Errorf("WalkHistory over 2-row pages = %d rows, want 5", len(rows))
 	}
-	wantHistoryEnd(t, errs, 5)
-	if got, want := fmt.Sprint(seen), "[0 1 2 3]"; got != want {
-		t.Errorf("requests already sent at each wait = %s, want %s (one wait right before each of 4 requests, the last asking past the rows)", got, want)
+	if len(errs) != 0 {
+		t.Errorf("errors = %v, want none", errs)
+	}
+	if got, want := fmt.Sprint(seen), "[0 1 2]"; got != want {
+		t.Errorf("requests already sent at each wait = %s, want %s (one wait right before each of 3 requests)", got, want)
 	}
 }
 
@@ -602,54 +604,10 @@ func TestWalkSectionItemsRepeatedPageReportsItsOwnTotal(t *testing.T) {
 	}
 }
 
-// A history server answering every offset with the same window is read on
-// past the repeat, its rows naming nothing an end of this route is read
-// from, so the row cap is what ends such a read, whichever identity those
-// rows carry.
-func TestWalkHistoryStuckAtOneWindowStopsAtTheRowCap(t *testing.T) {
-	tests := []struct {
-		name  string
-		reply func(Page) pageReply
-	}{
-		{
-			name: "rows keyed by historyKey",
-			reply: func(p Page) pageReply {
-				return pageReply{keys: window(Page{Size: p.Size}, 3), total: 9, historyKey: true}
-			},
-		},
-		{
-			name: "rows keyed by the view they name",
-			reply: func(p Page) pageReply {
-				return pageReply{keys: window(Page{Size: p.Size}, 3), total: 9}
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c, ps := newPageServer(t, tt.reply, WithMaxListRows(8))
-			entries, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}))
-			if len(entries) != 9 || len(errs) != 1 {
-				t.Fatalf("WalkHistory = %d entries, errors %v, want the cap-crossing page's rows and one error", len(entries), errs)
-			}
-			iw, ok := errors.AsType[*IncompleteReadError](errs[0])
-			if !ok {
-				t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
-			}
-			if iw.Stop != StopRowLimit || iw.Read != 9 || iw.Limit != 8 {
-				t.Errorf("Stop, Read, Limit = %v, %d, %d, want %v, 9 and 8", iw.Stop, iw.Read, iw.Limit, StopRowLimit)
-			}
-			if n := len(ps.recorded()); n != 3 {
-				t.Errorf("requests = %d, want 3 (the cap ends the read, not a repeat)", n)
-			}
-		})
-	}
-}
-
 // A page holding a row that identifies nothing cannot be compared with the
 // page before it. On the section route a row with no ratingKey is a wire
-// fault and the walk refuses the page; on the history route, where whether a
-// row carries a historyKey is unmeasured, the rows are handed over and the
-// read goes on to the answer that lists none.
+// fault and the walk refuses the page; a history row with no historyKey is known
+// by what it says, so the read goes on.
 func TestWalkPageHoldingAnUnidentifiedRow(t *testing.T) {
 	unidentified := func(p Page) pageReply {
 		return pageReply{keys: window(p, 6), total: 6, noKeys: true}
@@ -673,12 +631,11 @@ func TestWalkPageHoldingAnUnidentifiedRow(t *testing.T) {
 	t.Run("history", func(t *testing.T) {
 		c, ps := newPageServer(t, unidentified)
 		entries, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 3}))
-		if len(entries) != 6 {
-			t.Fatalf("WalkHistory = %d entries, want the 6 rows", len(entries))
+		if len(entries) != 6 || len(errs) != 0 {
+			t.Fatalf("WalkHistory = %d entries, errors %v, want the 6 rows and none", len(entries), errs)
 		}
-		wantHistoryEnd(t, errs, 6)
-		if n := len(ps.recorded()); n != 3 {
-			t.Errorf("requests = %d, want 3 (the rows are read, and the rowless answer ends it)", n)
+		if n := len(ps.recorded()); n != 2 {
+			t.Errorf("requests = %d, want 2", n)
 		}
 	})
 }
@@ -879,28 +836,6 @@ func TestWalkSectionItemsTotallessEmptyPageAfterATotal(t *testing.T) {
 	}
 }
 
-// A history answer's count judges no end of that walk, so a rowless answer
-// ends it with no error however many rows an earlier envelope counted: what
-// that route's totalSize counts under a viewedAt filter is unmeasured
-// (testdata/README.md), and a stop read from it would be read from a number
-// nobody measured.
-func TestWalkHistoryRowlessPageAfterATotalEndsTheWalk(t *testing.T) {
-	c, ps := newPageServer(t, func(p Page) pageReply {
-		if p.Start >= 2 {
-			return pageReply{noTotal: true}
-		}
-		return pageReply{keys: window(p, 6), total: 6}
-	})
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
-	if len(keys) != 2 {
-		t.Fatalf("WalkHistory = %d rows, want 2", len(keys))
-	}
-	wantHistoryEnd(t, errs, 2)
-	if n := len(ps.recorded()); n != 2 {
-		t.Errorf("requests = %d, want 2 (the rowless answer ended it)", n)
-	}
-}
-
 func TestWalkSectionItemsYieldsFirstErrorOnce(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply {
 		if p.Start == 6 {
@@ -1026,9 +961,8 @@ func collectHistory(seq func(func(HistoryEntry, error) bool)) (keys []string, er
 	return keys, errs
 }
 
-// wantHistoryEnd asserts the end a history read reports where no count of
-// its own placed the rows: that route's count judges no end of it, so the
-// answer listing no row cannot be told from a server that stopped.
+// wantHistoryEnd asserts the end a history read reports where no answer carried a
+// count: the answer listing no row cannot be told from a server that stopped.
 func wantHistoryEnd(t *testing.T, errs []error, read int64) {
 	t.Helper()
 	if len(errs) != 1 {
@@ -1043,9 +977,150 @@ func wantHistoryEnd(t *testing.T, errs []error, read int64) {
 	}
 }
 
-// The history walk reads through the same pager, so a history dialect that
-// counts nothing is paged out too, and the answer listing no row stops it
-// where that route's count cannot say the listing was read out.
+// The history route counts the rows its filter selects and names each play
+// (testdata/README.md), so its walk ends by the rules a section walk ends by.
+func TestWalkHistoryEnds(t *testing.T) {
+	row := func(key string, at int) string {
+		return fmt.Sprintf(`{"historyKey":"/status/sessions/history/%s","ratingKey":"7","accountID":1,"viewedAt":%d}`, key, at)
+	}
+	unkeyed := func(at int) string { return fmt.Sprintf(`{"ratingKey":"7","accountID":1,"viewedAt":%d}`, at) }
+	const counted, uncounted = `{"MediaContainer":{"totalSize":4,"Metadata":[%s]}}`, `{"MediaContainer":{"Metadata":[%s]}}`
+	for name, c := range map[string]struct {
+		envelope string
+		pages    [][]string
+		rows     int
+		requests int
+		stop     ReadStop // 0 for a complete read
+		total    int64
+	}{
+		"every play once, two in one second":        {counted, [][]string{{row("1", 5), row("2", 5)}, {row("3", 6), row("4", 7)}}, 4, 2, 0, 0},
+		"one play twice, another missed":            {counted, [][]string{{row("1", 5), row("2", 5)}, {row("2", 5), row("4", 7)}}, 4, 2, StopUnidentified, 4},
+		"one play twice under no count":             {uncounted, [][]string{{row("1", 5), row("2", 5)}, {row("2", 5), row("4", 7)}}, 4, 2, StopUnidentified, 0},
+		"the same page again":                       {counted, [][]string{{row("1", 5), row("2", 5)}, {row("1", 5), row("2", 5)}}, 4, 2, StopNoProgress, 4},
+		"the same page of plays with no historyKey": {counted, [][]string{{unkeyed(5), unkeyed(5)}, {unkeyed(5), unkeyed(5)}}, 4, 2, 0, 0},
+		"fewer plays than counted":                  {counted, [][]string{{row("1", 5), row("2", 5)}}, 2, 2, StopBelowTotal, 4},
+		"plays with no historyKey, one twice":       {counted, [][]string{{unkeyed(5), unkeyed(5)}, {unkeyed(5), row("4", 8)}}, 4, 2, 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
+				var rows []string
+				if i := start / 2; i < len(c.pages) {
+					rows = c.pages[i]
+				}
+				fmt.Fprintf(w, c.envelope, strings.Join(rows, ","))
+			}))
+			t.Cleanup(srv.Close)
+			rows, errs := collectHistory(newTestClient(t, srv).WalkHistory(t.Context(), 0, Page{Size: 2}))
+			if len(rows) != c.rows || int(requests.Load()) != c.requests {
+				t.Errorf("read %d rows in %d requests, want %d in %d", len(rows), requests.Load(), c.rows, c.requests)
+			}
+			if c.stop == 0 {
+				if len(errs) != 0 {
+					t.Errorf("errors = %v, want none", errs)
+				}
+				return
+			}
+			end, ok := errors.AsType[*IncompleteReadError](errors.Join(errs...))
+			if !ok || len(errs) != 1 || end.Stop != c.stop || end.Total != c.total {
+				t.Errorf("errors = %v, want one %v of %d", errs, c.stop, c.total)
+			}
+		})
+	}
+	t.Run("a play arrives while the walk reads", func(t *testing.T) {
+		c, ps := newPageServer(t, func(p Page) pageReply {
+			n := 4 + p.Start/2 // one more play before each further page
+			return pageReply{keys: window(p, min(n, 6)), total: int64(min(n, 6)), historyKey: true}
+		})
+		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
+		if len(rows) != 6 || len(errs) != 0 || len(ps.recorded()) != 3 {
+			t.Errorf("WalkHistory = %d rows, errors %v, %d requests; want the newest count, 6 rows in 3", len(rows), errs, len(ps.recorded()))
+		}
+		for i, q := range ps.recorded() {
+			if want := fmt.Sprintf("X-Plex-Container-Start=%d&", 2*i); !strings.Contains(q, want) {
+				t.Errorf("request %d = %q, want %q in it", i, q, want)
+			}
+		}
+	})
+	t.Run("a walk resumed in the middle", func(t *testing.T) {
+		for _, named := range []bool{true, false} {
+			c, _ := newPageServer(t, func(p Page) pageReply {
+				return pageReply{keys: window(p, 10), total: 10, historyKey: true, noOffset: !named}
+			})
+			rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 3, Size: 4}))
+			if len(rows) != 7 {
+				t.Errorf("offset named %t: %d rows, want the 7 from the fourth on", named, len(rows))
+			}
+			end, incomplete := errors.AsType[*IncompleteReadError](errors.Join(errs...))
+			if named && len(errs) != 0 || !named && (!incomplete || end.Stop != StopWindowUnconfirmed) {
+				t.Errorf("offset named %t: errors %v, want none when named, else %v", named, errs, StopWindowUnconfirmed)
+			}
+		}
+	})
+	t.Run("a later page of another window", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			if p.Start == 5 { // plays 1 and 2, before the walk's own start
+				return pageReply{keys: []int{1, 2}, total: 7, offset: 1, namedOffset: true, historyKey: true}
+			}
+			return pageReply{keys: window(p, 7), total: 7, historyKey: true}
+		})
+		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: 3, Size: 2}))
+		end, ok := errors.AsType[*IncompleteReadError](errors.Join(errs...))
+		if len(rows) != 4 || !ok || end.Stop != StopWindowUnconfirmed {
+			t.Errorf("WalkHistory = %d rows, errors %v, want 4 rows and %v", len(rows), errs, StopWindowUnconfirmed)
+		}
+	})
+	t.Run("a last page without a count repeats a play", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			if p.Start == 2 {
+				return pageReply{keys: []int{1, 3}, noTotal: true, historyKey: true}
+			}
+			return pageReply{keys: []int{0, 1}, total: 4, historyKey: true}
+		})
+		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
+		end, ok := errors.AsType[*IncompleteReadError](errors.Join(errs...))
+		if len(rows) != 4 || !ok || end.Stop != StopUnidentified {
+			t.Errorf("WalkHistory = %d rows, errors %v, want 4 rows and %v", len(rows), errs, StopUnidentified)
+		}
+	})
+	t.Run("a last page without a count passes the count before it", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			return pageReply{keys: window(p, 4), total: 3, noTotal: p.Start > 0, historyKey: true}
+		})
+		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
+		end, ok := errors.AsType[*IncompleteReadError](errors.Join(errs...))
+		if len(rows) != 4 || !ok || end.Stop != StopNoTotal {
+			t.Errorf("WalkHistory = %d rows, errors %v, want 4 rows and %v", len(rows), errs, StopNoTotal)
+		}
+	})
+	t.Run("a key that reads like a place", func(t *testing.T) {
+		srv, _ := fixtureServer(t, map[string]string{"/status/sessions/history/all": `{"MediaContainer":{"totalSize":2,"Metadata":[{"viewedAt":5},{"historyKey":"row 0","viewedAt":6}]}}`})
+		rows, errs := collectHistory(newTestClient(t, srv).WalkHistory(t.Context(), 0, Page{Size: 2}))
+		if len(rows) != 2 || len(errs) != 0 {
+			t.Errorf("WalkHistory = %d rows, errors %v, want 2 rows and none", len(rows), errs)
+		}
+	})
+	t.Run("more plays than the row cap", func(t *testing.T) {
+		c, _ := newPageServer(t, listing(9), WithMaxListRows(5))
+		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
+		end, ok := errors.AsType[*IncompleteReadError](errors.Join(errs...))
+		if len(rows) != 2 || !ok || end.Stop != StopRowLimit || end.Limit != 5 || end.Total != 9 {
+			t.Errorf("WalkHistory = %d rows, errors %v, want the first page and %v at 5 of 9", len(rows), errs, StopRowLimit)
+		}
+	})
+	t.Run("more plays than counted", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply { return pageReply{keys: window(p, 4), total: 1} })
+		rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
+		if len(rows) != 0 || len(errs) != 1 || IsIncompleteRead(errs[0]) || !strings.Contains(errs[0].Error(), "totalSize wrong") {
+			t.Errorf("WalkHistory = %d rows, errors %v, want no row and the wire fault", len(rows), errs)
+		}
+	})
+}
+
+// A history dialect that counts nothing is paged out too, and the answer listing
+// no row stops it, no count saying the listing was read out.
 func TestWalkHistoryNoTotalPagesOutAndStopsUnconfirmed(t *testing.T) {
 	c, ps := newPageServer(t, func(p Page) pageReply { return pageReply{keys: window(p, 6), noTotal: true} })
 	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
@@ -1058,31 +1133,8 @@ func TestWalkHistoryNoTotalPagesOutAndStopsUnconfirmed(t *testing.T) {
 	}
 }
 
-// A zero-row answer under a count stops a history walk the same way: that
-// route's count judges none of its ends, so the stop reads no count and
-// Total stays 0.
-func TestWalkHistoryEmptyPageUnderATotalEndsTheWalk(t *testing.T) {
-	c, ps := newPageServer(t, func(p Page) pageReply {
-		if p.Start >= 2 {
-			return pageReply{total: 6}
-		}
-		return pageReply{keys: window(p, 6), total: 6}
-	})
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
-	if len(keys) != 2 {
-		t.Fatalf("WalkHistory = %d rows, want 2", len(keys))
-	}
-	wantHistoryEnd(t, errs, 2)
-	if n := len(ps.recorded()); n != 2 {
-		t.Errorf("requests = %d, want 2 (the zero-row answer ended it)", n)
-	}
-}
-
 // A walk whose first answer lists no row read a listing holding nothing only
-// where that answer carried a totalSize counting zero rows or more: the field
-// is what measures the emptiness, a count no row can be placed against
-// measures none of it, and the history route weighs no count yet still tells
-// a counted answer from one carrying none.
+// where that answer carried a totalSize, the field that measures the emptiness.
 func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 	t.Run("a counted answer reads a window holding nothing out", func(t *testing.T) {
 		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: 0} })
@@ -1106,22 +1158,9 @@ func TestWalkHistoryFirstRowlessAnswerNeedsTheCountField(t *testing.T) {
 			t.Errorf("requests = %d, want 1", n)
 		}
 	})
-
-	t.Run("a count below zero leaves it unmeasured as well", func(t *testing.T) {
-		c, ps := newPageServer(t, func(Page) pageReply { return pageReply{total: -1} })
-		keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
-		if len(keys) != 0 {
-			t.Fatalf("WalkHistory = %d rows, want none", len(keys))
-		}
-		wantHistoryEnd(t, errs, 0)
-		if n := len(ps.recorded()); n != 1 {
-			t.Errorf("requests = %d, want 1", n)
-		}
-	})
 }
 
-// The history route's rows carry no identity the walk reads, so a read
-// resumed at a nonzero start rests on the envelope's offset alone: an answer
+// A read resumed at a nonzero start rests on the envelope's offset: an answer
 // listing no row from an offset it does not name leaves the window unagreed.
 // That doubt belongs to the read and outranks an unmeasured end, being the one
 // a resuming caller acts on, so an answer carrying no count still reports the
@@ -1148,8 +1187,8 @@ func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 		if !ok {
 			t.Fatalf("error = %v (%T), want *IncompleteReadError", errs[0], errs[0])
 		}
-		if inc.Stop != StopWindowUnconfirmed || inc.Total != 0 || inc.Read != 0 {
-			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 0 and 0", inc.Stop, inc.Total, inc.Read, StopWindowUnconfirmed)
+		if inc.Stop != StopWindowUnconfirmed || inc.Total != 6 || inc.Read != 0 {
+			t.Errorf("Stop, Total, Read = %v, %d, %d, want %v, 6 and 0", inc.Stop, inc.Total, inc.Read, StopWindowUnconfirmed)
 		}
 	})
 
@@ -1189,58 +1228,18 @@ func TestWalkHistoryResumedRowlessAnswerNeedsTheOffset(t *testing.T) {
 	})
 }
 
-// The history route's envelope count is unmeasured under its viewedAt filter
-// (testdata/README.md), so a server counting the window it answered rather
-// than the whole history is read rather than refused: every page after the
-// first would otherwise end the walk on a wire fault the count cannot
-// support.
-func TestWalkHistoryAnswerCountingItsOwnWindowIsRead(t *testing.T) {
-	c, ps := newPageServer(t, func(p Page) pageReply {
-		keys := window(p, 4)
-		return pageReply{keys: keys, total: int64(len(keys))}
-	})
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
-	if got, want := strings.Join(keys, ","), "0,1,2,3"; got != want {
-		t.Fatalf("WalkHistory keys = %s, errors %v, want %s", got, errs, want)
-	}
-	wantHistoryEnd(t, errs, 4)
-	if n := len(ps.recorded()); n != 3 {
-		t.Errorf("requests = %d, want 3 (both windows and the empty answer)", n)
-	}
-}
-
 // TestWalkHistoryOffsetOverflowSendsNoNegativeStart pins that a walk whose
 // next offset would pass math.MaxInt ends with one error instead of
-// wrapping into a negative X-Plex-Container-Start. The answer's own count
-// changes nothing on this route, whose count no end is judged against, so
-// the overflow bound ends either walk after the row it delivered.
+// wrapping into a negative X-Plex-Container-Start.
 func TestWalkHistoryOffsetOverflowSendsNoNegativeStart(t *testing.T) {
-	tests := []struct {
-		name  string
-		reply pageReply
-	}{
-		{name: "counted", reply: pageReply{keys: []int{0}, total: math.MaxInt64}},
-		{name: "totalless", reply: pageReply{keys: []int{0}, noTotal: true}},
+	c, ps := newPageServer(t, func(Page) pageReply { return pageReply{keys: []int{0}, noTotal: true} })
+	rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: math.MaxInt, Size: 1}))
+	const want = "page offset overflows"
+	if len(rows) != 1 || len(errs) != 1 || !strings.Contains(errs[0].Error(), want) {
+		t.Errorf("WalkHistory(Start MaxInt) = %d rows, errors %v, want 1 row and one error naming %q", len(rows), errs, want)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c, ps := newPageServer(t, func(p Page) pageReply {
-				if p.Start < 0 {
-					return pageReply{status: http.StatusBadRequest}
-				}
-				return tt.reply
-			})
-			rows, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Start: math.MaxInt, Size: 1}))
-			const want = "page offset overflows"
-			if len(rows) != 1 || len(errs) != 1 || !strings.Contains(errs[0].Error(), want) {
-				t.Errorf("WalkHistory(Start MaxInt) = %d rows, errors %v, want 1 row and one error naming %q",
-					len(rows), errs, want)
-			}
-			got := ps.recorded()
-			if len(got) != 1 || strings.Contains(strings.Join(got, "|"), "X-Plex-Container-Start=-") {
-				t.Errorf("WalkHistory(Start MaxInt) RawQuery per page = %q, want one request and no negative start", got)
-			}
-		})
+	if got := ps.recorded(); len(got) != 1 || strings.Contains(strings.Join(got, "|"), "X-Plex-Container-Start=-") {
+		t.Errorf("WalkHistory(Start MaxInt) RawQuery per page = %q, want one request and no negative start", got)
 	}
 }
 
@@ -1330,27 +1329,6 @@ func TestWalkSectionItemsStartsAtPageStart(t *testing.T) {
 	}
 }
 
-// A history walk filtered by sinceUnix reads its whole window out even where
-// the envelope counts far more rows than the window holds: whether that
-// count counts the filtered rows or the whole history is unmeasured
-// (testdata/README.md), so no end is judged against it.
-func TestWalkHistoryFilteredWindowUnderALargerCount(t *testing.T) {
-	c, ps := newPageServer(t, func(p Page) pageReply {
-		if p.Start > 0 {
-			return pageReply{total: 5000}
-		}
-		return pageReply{keys: window(Page{Size: 2}, 2), total: 5000}
-	})
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 1700000000, Page{Size: 2}))
-	if len(keys) != 2 {
-		t.Fatalf("WalkHistory = %d rows, want the 2 rows of the window", len(keys))
-	}
-	wantHistoryEnd(t, errs, 2)
-	if n := len(ps.recorded()); n != 2 {
-		t.Errorf("requests = %d, want 2", n)
-	}
-}
-
 func TestSectionItemsPageReturnsTotal(t *testing.T) {
 	c, _ := newPageServer(t, listing(7))
 	items, total, err := c.SectionItemsPage(t.Context(), "2", 0, Page{Start: 6, Size: 3})
@@ -1376,12 +1354,13 @@ func TestWalkHistoryPagesOldestFirst(t *testing.T) {
 	if got, want := strings.Join(keys, ","), "0,1,2,3,4"; got != want {
 		t.Errorf("WalkHistory keys = %s, want %s", got, want)
 	}
-	wantHistoryEnd(t, errs, 5)
+	if len(errs) != 0 {
+		t.Errorf("errors = %v, want none", errs)
+	}
 	wantQueries := []string{
 		"sort=viewedAt:asc&viewedAt>=1700000000&X-Plex-Container-Start=0&X-Plex-Container-Size=2",
 		"sort=viewedAt:asc&viewedAt>=1700000000&X-Plex-Container-Start=2&X-Plex-Container-Size=2",
 		"sort=viewedAt:asc&viewedAt>=1700000000&X-Plex-Container-Start=4&X-Plex-Container-Size=2",
-		"sort=viewedAt:asc&viewedAt>=1700000000&X-Plex-Container-Start=5&X-Plex-Container-Size=2",
 	}
 	if got := ps.recorded(); strings.Join(got, "|") != strings.Join(wantQueries, "|") {
 		t.Errorf("RawQuery per page = %q, want %q", got, wantQueries)
@@ -1389,7 +1368,7 @@ func TestWalkHistoryPagesOldestFirst(t *testing.T) {
 }
 
 // TestHistoryWalkSendsNoCompoundSort pins the single sort key the history
-// route takes: a comma-bearing sort answers 400 there. That measurement is the
+// route takes: `id` as a second one answered 400 there. That measurement is the
 // library owner's capture against Plex Media Server 1.43.7.11114 and is not in
 // this repo's testdata, so the refusal is pinned by a server imitating it
 // rather than by a recording.
@@ -1408,10 +1387,9 @@ func TestHistoryWalkSendsNoCompoundSort(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := newTestClient(t, srv, WithMaxAttempts(1))
 	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 1}))
-	if len(keys) != 1 {
-		t.Fatalf("WalkHistory = %d rows, errors %v, want 1 row", len(keys), errs)
+	if len(keys) != 1 || len(errs) != 0 {
+		t.Fatalf("WalkHistory = %d rows, errors %v, want 1 row and none", len(keys), errs)
 	}
-	wantHistoryEnd(t, errs, 1)
 }
 
 func TestWalkHistoryYieldsFirstErrorOnce(t *testing.T) {
@@ -1471,7 +1449,9 @@ func TestWalkHistoryEntryFields(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("WalkHistory yielded %d rows, want %d: %+v", len(got), len(want), got)
 	}
-	wantHistoryEnd(t, errs, int64(len(want)))
+	if len(errs) != 0 {
+		t.Errorf("errors = %v, want none", errs)
+	}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
@@ -1505,7 +1485,9 @@ func TestWalkHistoryDeletedItemRow(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("WalkHistory rows = %+v, want %+v", got, want)
 	}
-	wantHistoryEnd(t, errs, int64(len(want)))
+	if len(errs) != 0 {
+		t.Errorf("errors = %v, want none", errs)
+	}
 }
 
 // SectionItems reads the section out through the same pager, so a page that
@@ -1647,8 +1629,7 @@ func TestWalkSectionItemsTotallessPageReachesTheCount(t *testing.T) {
 	})
 }
 
-// A listing answer carries the offset it was answered from, and whether Plex
-// echoes a nonzero start is unmeasured (testdata/README.md). So a read
+// A listing answer carries the offset it was answered from. A read
 // resumed at a nonzero start claims completeness only where its first answer
 // named that offset: every row of that answer is new, and no identity
 // contradicts a server that answered the listing's head instead.
@@ -1961,7 +1942,7 @@ func TestStopWindowUnconfirmedMessageClaimsNothingAboutTheListing(t *testing.T) 
 	t.Run("rows handed over", func(t *testing.T) {
 		err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopWindowUnconfirmed, Total: 100, Read: 50}
 		msg := err.Error()
-		for _, want := range []string{"first answer", "did not name the offset it asked for", "50 rows this read handed over", "never that the listing holds nothing more"} {
+		for _, want := range []string{"did not name the offset this read asked for", "50 rows this read handed over", "never that the listing holds nothing more"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("Error() = %q, want it to say %q", msg, want)
 			}
@@ -1970,7 +1951,7 @@ func TestStopWindowUnconfirmedMessageClaimsNothingAboutTheListing(t *testing.T) 
 	t.Run("no row handed over", func(t *testing.T) {
 		err := IncompleteReadError{Method: "GET", Path: "/status/sessions/history/all", Stop: StopWindowUnconfirmed}
 		msg := err.Error()
-		for _, want := range []string{"did not name the offset it asked for and listed no row", "no row came over", "no answer agreed which window the read was given", "never that the listing holds nothing more"} {
+		for _, want := range []string{"did not name the offset this read asked for and listed no row", "no row came over", "no answer agreed which window the read was given", "never that the listing holds nothing more"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("Error() = %q, want it to say %q", msg, want)
 			}
@@ -2032,33 +2013,6 @@ func TestReadStopStringNamesEveryStop(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The history route names no row, so a page of it is evidence of no repeat
-// whatever its rows hold: the walk reads past a run of rows no reader could
-// tell apart, to the answer that lists no row, rather than calling it a
-// server stuck at one window and dropping the rest. It claims no count
-// there either, this route's totalSize judging none of its ends.
-func TestHistoryWalkReadsPastRowsCollidingInOnePage(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
-		rows := []string{}
-		for k := start; k < start+2 && k < 5; k++ {
-			if k < 4 { // one item, one account, one second, four plays
-				rows = append(rows, `{"ratingKey":"7","accountID":1,"viewedAt":1700000000}`)
-				continue
-			}
-			rows = append(rows, `{"ratingKey":"8","accountID":1,"viewedAt":1700000009}`)
-		}
-		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":5,"size":%d,"Metadata":[%s]}}`, len(rows), strings.Join(rows, ","))
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
-	if len(keys) != 5 {
-		t.Fatalf("WalkHistory = %d entries, errors %v, want all 5 rows", len(keys), errs)
-	}
-	wantHistoryEnd(t, errs, 5)
 }
 
 // A listing that reshuffles between two requests can hand one row over twice
@@ -2168,59 +2122,6 @@ func TestWalkUncountedPageHoldingOneIdentityTwice(t *testing.T) {
 	}
 }
 
-// One identity arriving on two pages of a history read is evidence of
-// nothing, those two pages differing elsewhere, so that walk reads on.
-func TestWalkHistoryReadsOnWhenTwoPagesShareAnIdentity(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
-		switch start {
-		case 0:
-			fmt.Fprint(w, `{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"7","accountID":1,"viewedAt":1700000000},{"ratingKey":"8","accountID":1,"viewedAt":1700000001}]}}`)
-		case 2:
-			fmt.Fprint(w, `{"MediaContainer":{"size":2,"Metadata":[{"ratingKey":"7","accountID":1,"viewedAt":1700000000},{"ratingKey":"9","accountID":1,"viewedAt":1700000002}]}}`)
-		default:
-			fmt.Fprint(w, `{"MediaContainer":{"size":0,"Metadata":[]}}`)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 2}))
-	if len(keys) != 4 {
-		t.Fatalf("WalkHistory = %d rows, errors %v, want 4 rows", len(keys), errs)
-	}
-	wantHistoryEnd(t, errs, 4)
-}
-
-// No end of the history route is read from an identity, so a one-row window
-// over two adjacent rows sharing one identity is read out in full: those two
-// pages compare equal while the server is making progress through the
-// listing, and a stop there would drop the rest of it.
-func TestWalkHistoryReportsNoRepeatedPageStop(t *testing.T) {
-	rows := []string{
-		`{"ratingKey":"7","accountID":1,"viewedAt":1700000000}`,
-		`{"ratingKey":"7","accountID":1,"viewedAt":1700000000}`,
-		`{"ratingKey":"8","accountID":1,"viewedAt":1700000001}`,
-		`{"ratingKey":"9","accountID":1,"viewedAt":1700000002}`,
-		`{"ratingKey":"10","accountID":1,"viewedAt":1700000003}`,
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Start"))
-		size, _ := strconv.Atoi(r.URL.Query().Get("X-Plex-Container-Size"))
-		var window []string
-		for k := start; k < start+size && k < len(rows); k++ {
-			window = append(window, rows[k])
-		}
-		fmt.Fprintf(w, `{"MediaContainer":{"totalSize":%d,"size":%d,"Metadata":[%s]}}`, len(rows), len(window), strings.Join(window, ","))
-	}))
-	t.Cleanup(srv.Close)
-	c := newTestClient(t, srv, WithMaxAttempts(1))
-	keys, errs := collectHistory(c.WalkHistory(t.Context(), 0, Page{Size: 1}))
-	if len(keys) != len(rows) {
-		t.Fatalf("WalkHistory = %d rows, errors %v, want all %d rows", len(keys), errs, len(rows))
-	}
-	wantHistoryEnd(t, errs, int64(len(rows)))
-}
-
 // The one message that points a reader at a row saturates its offset as the
 // walk's own offset guard does, rather than naming a wrapped one or the
 // page's own start, either of which points at another row.
@@ -2295,7 +2196,7 @@ func TestStopUnidentifiedMessageReportsTheReadNotAnAbsence(t *testing.T) {
 	}
 }
 
-// The stop that ends a read whose route measures no count reports the rows it
+// The stop that ends a read no answer of which carried a count reports the rows it
 // handed over and claims no advertised number, there being none to claim. A
 // first answer reaches the same stop having handed none over, so its message
 // names the absent field instead.
@@ -2317,7 +2218,7 @@ func TestStopEndUnconfirmedMessageClaimsNoCount(t *testing.T) {
 	t.Run("first answer", func(t *testing.T) {
 		err := IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopEndUnconfirmed}
 		msg := err.Error()
-		for _, want := range []string{"answered no row and no totalSize placing a row came with it", "the field absent or counting below zero", "nothing measured whether that listing holds nothing", "never that the listing is empty"} {
+		for _, want := range []string{"answered no row and no totalSize came with it", "nothing measured whether that listing holds nothing", "never that the listing is empty"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("Error() = %q, want it to say %q", msg, want)
 			}

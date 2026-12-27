@@ -88,7 +88,7 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 
 - A filter is `viewedAt>=N`. `sort` takes one key, `viewedAt:asc` or `viewedAt:desc`, and rows that tie keep the order you set them in. The window, the page cap and the envelope work as for listings, and `totalSize` counts the filtered rows.
 - A row carries `viewedAt` and `accountID`, plus `ratingKey` and `historyKey` when they are set. The fake does not join a play with the items you set, so a test that needs a play's title scripts its answer.
-- One measured history read, whose answer is not stored here, carried no `ratingKey` on any of its 24,545 rows. Set one only where the code under test must cope with it.
+- One measured history read, whose answer is not stored here, carried no `ratingKey` on any of its 24,545 rows. Another server's plays each carried one. Test both where your code reads it.
 
 ### Each endpoint's shape
 
@@ -143,15 +143,11 @@ A route the fake does not serve gets Plex's marked 404 when no script answers it
 No recorded Plex answer measures these behaviours. A test that relies on a different behaviour scripts it.
 
 - The token check's 404-before-401 order on by-key paths other than `GET /library/metadata/<key>`.
-- The echo of a nonzero start in `offset` when the start is sent in the query.
-- A `totalSize` on a listing or history window that lists no row. For a file search this is measured, because a counted miss sends `totalSize` 0.
 - The query form of the window winning over the header form.
 - Window headers read only on listing and history reads.
 - Listing rows carrying `Guid` only under `includeGuids=1`, and never `Label`.
-- History's `totalSize` counting the filtered rows.
 - An item with no `addedAt` passing an `addedAt>=` bound of 0 or less, and no other.
 - A file search lower-casing both paths with Go's Unicode mapping (`strings.ToLower`). The recordings measure ASCII case only.
-- History rows carrying `ratingKey` and `historyKey` when you set them.
 - The sessions route writing every field of the items you set except `viewedAt` and `accountID`, under the presence rules above, beyond the fields the one checked session answer shows.
 - File-search rows carrying `lastViewedAt` and `viewCount`, as the recorded listing rows do.
 - The `forced`, `hearingImpaired` and `visualImpaired` stream flags sent only when true.

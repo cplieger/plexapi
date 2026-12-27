@@ -335,8 +335,8 @@ func TestInvalidSectionKeySendsNothing(t *testing.T) {
 	wantLines(t, s)
 }
 
-// The history route's count places no row, so a walk ends on the answer
-// that lists none, and each page starts after the rows read.
+// Each page of a history walk starts after the rows read, and the walk ends with
+// the last play the server counted.
 func TestWalkHistoryRoundTrip(t *testing.T) {
 	const line = "GET /status/sessions/history/all?sort=viewedAt:asc&viewedAt>=1700000000&X-Plex-Container-Start="
 	for _, tc := range []struct {
@@ -345,7 +345,7 @@ func TestWalkHistoryRoundTrip(t *testing.T) {
 		n, cap int
 		size   int
 	}{
-		{name: "two of three", n: 5, cap: 2, size: 3, lines: []string{line + "0&X-Plex-Container-Size=3", line + "2&X-Plex-Container-Size=3", line + "4&X-Plex-Container-Size=3", line + "5&X-Plex-Container-Size=3"}},
+		{name: "two of three", n: 5, cap: 2, size: 3, lines: []string{line + "0&X-Plex-Container-Size=3", line + "2&X-Plex-Container-Size=3", line + "4&X-Plex-Container-Size=3"}},
 		{name: "300 of 500", n: 1500, cap: 300, size: 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -368,15 +368,14 @@ func TestWalkHistoryRoundTrip(t *testing.T) {
 			if !slices.Equal(got, rows) {
 				t.Errorf("WalkHistory read %d rows, want every seeded row in order, account ids whole", len(got))
 			}
-			ir, ok := errors.AsType[*plexapi.IncompleteReadError](errors.Join(errs...))
-			if len(errs) != 1 || !ok || ir.Stop != plexapi.StopEndUnconfirmed || ir.Read != int64(tc.n) {
-				t.Errorf("errors = %v, want one StopEndUnconfirmed after %d rows", errs, tc.n)
+			if len(errs) != 0 {
+				t.Errorf("errors = %v, want none", errs)
 			}
 			if tc.lines != nil {
 				wantLines(t, s, tc.lines...)
 			}
-			if got, want := len(s.Requests()), (tc.n+tc.cap-1)/tc.cap+1; got != want {
-				t.Errorf("requests = %d, want %d: one per capped page and the rowless answer", got, want)
+			if got, want := len(s.Requests()), (tc.n+tc.cap-1)/tc.cap; got != want {
+				t.Errorf("requests = %d, want %d, one per capped page", got, want)
 			}
 		})
 	}
@@ -709,10 +708,7 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			if len(s.Requests()) == 0 {
 				t.Fatal("the call sent nothing")
 			}
-			// A history walk weighs no history count, so its rowless last
-			// page ends it unconfirmed (docs/walks.md).
-			ir, walkEnd := errors.AsType[*plexapi.IncompleteReadError](err)
-			served := err == nil && name != "WalkHistory" || name == "WalkHistory" && walkEnd && ir.Stop == plexapi.StopEndUnconfirmed
+			served := err == nil
 			if want := !slices.Contains(scriptOnlyRows, name); served != want || served == (rec.unmodelled() > 0) {
 				t.Errorf("err = %v with %d unmodelled verdicts, want served from data %t (requests %q)", err, rec.unmodelled(), want, s.Requests())
 			}
