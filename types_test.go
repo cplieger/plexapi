@@ -1,6 +1,7 @@
 package plexapi
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -60,6 +61,9 @@ func TestDecodePartFileAndStreamKey(t *testing.T) {
 		var sidecars []string
 		embedded := 0
 		for _, s := range part.Stream {
+			if s.File != "" {
+				t.Errorf("stream %d names the file %q, and this server sent none", s.ID, s.File)
+			}
 			if s.Key == "" {
 				embedded++
 				continue
@@ -173,5 +177,27 @@ func TestDecodeUpdatedAt(t *testing.T) {
 				t.Errorf("UpdatedAt = %d, want %d", got, tt.updated)
 			}
 		})
+	}
+}
+
+// TestSidecarStreamsNameTheirFile: the server of answer-subtitle-codec-sidecars.json
+// (testdata/README.md) sends the path of a subtitle file beside the film, and none
+// for a track inside it.
+func TestSidecarStreamsNameTheirFile(t *testing.T) {
+	item, err := newTestClient(t, answerServer(t, "answer-subtitle-codec-sidecars")).Metadata(t.Context(), "4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const film = "/data/movies/Probe Sidecars (2020)/Probe Sidecars (2020)"
+	want := map[FlexInt]string{
+		9: "", 10: "", 14: film + ".en.srt", 15: film + ".de.ass", 16: film + ".nl.idx", 17: film + ".it.smi",
+		18: film + ".fr.ssa", 19: film + ".es.vtt",
+	}
+	got := map[FlexInt]string{}
+	for _, s := range item.Media[0].Part[0].Stream {
+		got[s.ID] = s.File
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("files by stream = %v, want %v", got, want)
 	}
 }
