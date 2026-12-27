@@ -1,6 +1,7 @@
 package plexapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,9 +128,9 @@ func WithBaseDelay(d time.Duration) Option {
 }
 
 // WithTimeout sets the per-request ceiling applied ONLY when the caller's
-// context has no deadline (default 2m). It counts every [Paced] wait. A read it
-// ends is worth trying again, as httpclient.IsTransient says of its error; a failed
-// write never is, since Plex may have carried it out.
+// context has no deadline (default 2m). It counts every [Paced] wait. A call it
+// ends is worth trying again, as httpclient.IsTransient says of its error, except a
+// track change.
 func WithTimeout(d time.Duration) Option {
 	return func(o *options) { o.timeout = d }
 }
@@ -211,7 +212,6 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	}
 
 	o := options{
-		logger:      slog.Default(),
 		timeout:     defaultRequestTimeout,
 		attempts:    defaultMaxAttempts,
 		baseDelay:   defaultBaseDelay,
@@ -220,7 +220,9 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 		maxListRows: DefaultMaxListRows,
 	}
 	for _, opt := range opts {
-		opt(&o)
+		if opt != nil {
+			opt(&o)
+		}
 	}
 
 	hc := o.httpClient
@@ -239,7 +241,7 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	} else {
 		hc = pacedCopy(hc)
 	}
-	warnIfPlaintextURL(o.logger, parsed)
+	warnIfPlaintextURL(cmp.Or(o.logger, slog.Default()), parsed)
 	return &Client{
 		baseURL:       parsed,
 		basePath:      basePath(parsed),
@@ -584,8 +586,8 @@ func transportError(err error) error {
 }
 
 // do is send under WithTimeout's ceiling, and says whether the error is worth another
-// try. A failed write never is, since Plex may have made the change, and nothing is once
-// the caller's time is over. A read that only the ceiling ended is.
+// try: nothing is once the caller's time is over, and a call that only the ceiling ended
+// is.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	within, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)
 	defer cancel()
@@ -593,7 +595,7 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 	switch {
 	case err == nil:
 		return nil
-	case !isSafeMethod(method), !live(ctx):
+	case !live(ctx):
 		return httpclient.Permanent(err)
 	case !live(within) && errors.Is(err, context.DeadlineExceeded):
 		return httpclient.AttemptTimeout(err)
@@ -701,7 +703,7 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	_, _ = io.Copy(io.Discard, cr)
 	readErr := cr.err
 	if cr.n > maxBytes {
-		c.logger.Warn("plexapi: response exceeded read cap",
+		cmp.Or(c.logger, slog.Default()).Warn("plexapi: response exceeded read cap",
 			"method", method, "route", route, "cap_bytes", maxBytes)
 		return &ResponseTooLargeError{Method: method, Path: route, Limit: maxBytes}
 	}

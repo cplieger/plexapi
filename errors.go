@@ -259,11 +259,11 @@ func (e *StatusError) Is(target error) bool {
 	return se.Is(target)
 }
 
-// IsTransient reports [httpclient.StatusError.IsTransient] for a read's Code. It is
-// false for a write, which Plex may have carried out behind a proxy's 502 or 504.
+// IsTransient reports [httpclient.StatusError.IsTransient] for Code. A track change's
+// error is marked final around it, which httpclient.IsTransient reads.
 func (e *StatusError) IsTransient() bool {
 	se := httpclient.StatusError{Code: e.Code}
-	return isSafeMethod(e.Method) && se.IsTransient()
+	return se.IsTransient()
 }
 
 // IsConfigError reports whether err holds a non-nil *StatusError with a 4xx
@@ -303,7 +303,8 @@ func (*ResponseTooLargeError) IsTransient() bool {
 // InputError is returned when a call refuses its caller's argument before
 // sending anything: a base URL or CA pin [New] cannot use, a request path that
 // is empty, absolute or resolves to the server root, a malformed rating key, an
-// empty GUID, or a metadata type, bound or page a builder refuses. Its message
+// empty GUID, a stream selection that cannot exist, or a metadata type, bound or
+// page a builder refuses. Its message
 // names the rule the argument broke and renders no address, key, GUID or token:
 // a refused path renders its route with the query stripped, and a refused type,
 // bound or page renders its numbers. It wraps the cause a refusal delegated:
