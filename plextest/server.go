@@ -347,7 +347,7 @@ func (s *Server) claim(line, route string) (Answer, bool) {
 		}
 		if q := s.queues[k]; q != nil {
 			if q.next == len(q.answers) {
-				return status(http.StatusInternalServerError), true
+				return serverError(), true
 			}
 			q.next++
 			return q.answers[q.next-1], true

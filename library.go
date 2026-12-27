@@ -196,7 +196,7 @@ func (c *Client) Metadata(ctx context.Context, key RatingKey) (*Item, error) {
 // and the built-in retry loop never resends the PUT. A 404 with a nonempty
 // X-Plex-Protocol header is *UnknownAnswerError, not transient because this
 // write's outcome is unknown: re-read the key ([Client.Metadata]) rather than
-// re-sending.
+// re-sending. A 200 with content and without that header is one too.
 func (c *Client) RefreshMetadata(ctx context.Context, key RatingKey) error {
 	path, err := metadataPath(key)
 	if err != nil {

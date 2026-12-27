@@ -132,8 +132,8 @@ func own(code int, body string) Answer {
 	}
 }
 
-func status(code int) Answer {
-	return Answer{Status: code, Header: http.Header{protocolHeader: {protocolVersion}}}
+func serverError() Answer {
+	return Answer{Status: http.StatusInternalServerError, Header: http.Header{protocolHeader: {protocolVersion}}}
 }
 
 // refusal is Plex's answer to a bad token: a 404 for a key it does not
@@ -172,7 +172,7 @@ func holdsPart(it *plexapi.Item, id string) bool {
 
 func (s *Server) unmodelled(what string) Answer {
 	s.tb.Errorf("plextest: %s is not modelled; script it with Answer or Queue", what)
-	return status(http.StatusInternalServerError)
+	return serverError()
 }
 
 var queryless = map[routeKind]string{
@@ -208,7 +208,7 @@ func (s *Server) data(rt route, r *http.Request) Answer {
 		if !s.holds(rt) {
 			return own(http.StatusNotFound, notFoundBody)
 		}
-		return status(http.StatusOK)
+		return own(http.StatusOK, "")
 	case sessionsRoute:
 		rows := make([]any, len(s.sessions))
 		for i := range s.sessions {
@@ -494,7 +494,7 @@ func (s *Server) checkListing(r *http.Request, q query, kind string, held bool) 
 	// Measured: a show section answers a file search with no type with a 500
 	// (testdata/README.md, "File search answers").
 	if _, search := q.values["file"]; search && !typed && kind == plexapi.SectionTypeShow {
-		return w, status(http.StatusInternalServerError), false
+		return w, serverError(), false
 	}
 	return w, Answer{}, true
 }

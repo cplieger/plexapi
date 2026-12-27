@@ -423,6 +423,120 @@ func TestPutNeverRetried(t *testing.T) {
 	}
 }
 
+// writes are the calls that change something in Plex and read nothing back, with the
+// arguments testdata/answers was recorded with.
+var writes = map[string]func(context.Context, *Client) error{
+	"SetAudioStream": func(ctx context.Context, c *Client) error {
+		return c.SetAudioStream(ctx, StreamSelection{PartID: 1, StreamID: 3})
+	},
+	"SetSubtitleStream": func(ctx context.Context, c *Client) error {
+		return c.SetSubtitleStream(ctx, StreamSelection{PartID: 1, StreamID: 5})
+	},
+	"DisableSubtitles": func(ctx context.Context, c *Client) error { return c.DisableSubtitles(ctx, 1) },
+	"RefreshMetadata":  func(ctx context.Context, c *Client) error { return c.RefreshMetadata(ctx, "1") },
+}
+
+// TestWriteReadsPlexsOwnAnswer replays what a Plex server answered to each write that
+// worked, and to one naming a stream the part does not hold.
+func TestWriteReadsPlexsOwnAnswer(t *testing.T) {
+	replay := func(answer string) *Client {
+		recorded := loadAnswer(t, answer)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.Method + " " + r.RequestURI; got != recorded.Request {
+				t.Errorf("%s was asked %q, want the recorded %q", answer, got, recorded.Request)
+			}
+			recorded.replay(w)
+		}))
+		t.Cleanup(srv.Close)
+		return newTestClient(t, srv)
+	}
+	for call, answer := range map[string]string{
+		"SetAudioStream": "answer-write-audio", "SetSubtitleStream": "answer-write-subtitle",
+		"DisableSubtitles": "answer-write-subtitle-off", "RefreshMetadata": "answer-write-refresh",
+	} {
+		if err := writes[call](t.Context(), replay(answer)); err != nil {
+			t.Errorf("%s answered as Plex does = %v, want no error", call, err)
+		}
+	}
+	err := replay("answer-write-audio-unknown-stream").SetAudioStream(t.Context(), StreamSelection{PartID: 1, StreamID: 999999})
+	if se, ok := errors.AsType[*StatusError](err); !ok || se.Code != http.StatusBadRequest {
+		t.Errorf("SetAudioStream of a stream the part lacks = %v, want *StatusError 400", err)
+	}
+}
+
+// TestWriteAnsweredByAnotherProgram checks that a write answered 200 with content Plex
+// did not mark is no success, whatever the content is.
+func TestWriteAnsweredByAnotherProgram(t *testing.T) {
+	tests := []struct {
+		name, body, contentType string
+		marked, refused         bool
+	}{
+		{name: "sign-in page", body: "<html><title>s3cr3t</title></html>", contentType: "text/html", refused: true},
+		{name: "page after a line break", body: "\n<!DOCTYPE html><title>s3cr3t</title>", contentType: "text/html", refused: true},
+		{name: "JSON of a sign-in service", body: `{"login":"s3cr3t"}`, contentType: "application/json", refused: true},
+		{name: "content without a type", body: "s3cr3t", refused: true},
+		{name: "content Plex marked", body: "s3cr3t", contentType: "text/html", marked: true},
+		{name: "Plex behind a proxy that drops its header", contentType: "text/html"},
+	}
+	for _, tt := range tests {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if tt.marked {
+				w.Header().Set(plexProtocolHeader, "1.0")
+			}
+			w.Header()["Content-Type"] = nil
+			if tt.contentType != "" {
+				w.Header().Set("Content-Type", tt.contentType)
+			}
+			_, _ = w.Write([]byte(tt.body))
+		}))
+		t.Cleanup(srv.Close)
+		for call, write := range writes {
+			t.Run(tt.name+" to "+call, func(t *testing.T) {
+				err := write(t.Context(), newTestClient(t, srv))
+				if !tt.refused {
+					if err != nil {
+						t.Errorf("err = %v, want none", err)
+					}
+					return
+				}
+				ua, ok := errors.AsType[*UnknownAnswerError](err)
+				if !ok || ua.Code != http.StatusOK || ua.IsTransient() {
+					t.Fatalf("err = %v, want a permanent *UnknownAnswerError with code 200", err)
+				}
+				if msg := err.Error(); !strings.Contains(msg, "nothing says that Plex made the change") || strings.Contains(msg, "s3cr3t") {
+					t.Errorf("err = %q, want it to say so and to hold none of the content", msg)
+				}
+			})
+		}
+	}
+}
+
+// TestWriteAnswerBreaksOff checks that a write is no success when the content its unmarked
+// 200 promised never comes.
+func TestWriteAnswerBreaksOff(t *testing.T) {
+	for name, end := range map[string]func(*http.Request){
+		"connection closed": func(*http.Request) { panic(http.ErrAbortHandler) },
+		"nothing more sent": func(r *http.Request) { <-r.Context().Done() },
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_ = http.NewResponseController(w).Flush()
+			end(r)
+		}))
+		t.Cleanup(srv.Close)
+		for call, write := range writes {
+			t.Run(name+" on "+call, func(t *testing.T) {
+				t.Parallel()
+				err := write(t.Context(), newTestClient(t, srv, WithTimeout(2*time.Second)))
+				if err == nil || !strings.Contains(err.Error(), "reading body") {
+					t.Errorf("err = %v, want the failed read", err)
+				}
+			})
+		}
+	}
+}
+
 func TestObserverCountsRetries(t *testing.T) {
 	var calls atomic.Int32
 	var retries atomic.Int32

@@ -13,7 +13,7 @@ func (s *Server) encode(v any) Answer {
 	b, err := json.Marshal(v)
 	if err != nil {
 		s.tb.Errorf("plextest: encode: %v", err)
-		return status(http.StatusInternalServerError)
+		return serverError()
 	}
 	return Answer{
 		Body:   string(b),

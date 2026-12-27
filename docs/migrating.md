@@ -5,6 +5,12 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A change answered with somebody else's page is no success
+
+- `SetAudioStream`, `SetSubtitleStream`, `DisableSubtitles` and `RefreshMetadata` now return `*UnknownAnswerError` with code 200 when the answer is a 200 with content and without Plex's `X-Plex-Protocol` header, such as the sign-in page of a proxy. Before, they returned no error, although Plex may never have seen the change. If such an answer breaks off before its first byte, they return the read error.
+- `IsUnknownAnswer` matches the error and `IsTransient` is false. If your code sees it, check the base URL and the proxy in front of Plex, and read the item again before you repeat the change.
+- If your tests answer these calls from a server of their own, send an empty body or the `X-Plex-Protocol` header.
+
 ## A failed body read is reported before a field's refusal
 
 - plexapi now judges a server's JSON answer it decodes in a fixed order. A body over the read cap comes first, then data after the first complete value, then a read error the client met anywhere in the body, then the decode.

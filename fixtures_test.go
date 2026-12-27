@@ -56,19 +56,22 @@ func loadAnswer(t *testing.T, name string) recordedAnswer {
 	return a
 }
 
-// answerServer replays one recorded answer, headers and status included, for
-// every request. Header names go in through the map, not Header.Set, so a
-// fixture recorded over HTTP/2 keeps the lowercased name it arrived with.
+// replay writes the recorded answer, headers and status included. Header names go in
+// through the map, not Header.Set, so a fixture recorded over HTTP/2 keeps the
+// lowercased name it arrived with.
+func (a *recordedAnswer) replay(w http.ResponseWriter) {
+	for name, value := range a.Headers {
+		w.Header()[name] = []string{value}
+	}
+	w.WriteHeader(a.Status)
+	_, _ = w.Write([]byte(a.Body))
+}
+
+// answerServer replays one recorded answer for every request.
 func answerServer(t *testing.T, name string) *httptest.Server {
 	t.Helper()
 	a := loadAnswer(t, name)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		for name, value := range a.Headers {
-			w.Header()[name] = []string{value}
-		}
-		w.WriteHeader(a.Status)
-		_, _ = w.Write([]byte(a.Body))
-	}))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { a.replay(w) }))
 	t.Cleanup(srv.Close)
 	return srv
 }

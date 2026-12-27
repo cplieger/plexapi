@@ -1,6 +1,6 @@
 # Recorded answers
 
-Each JSON file here is one recorded HTTP answer. The `PMS` column owns its origin: the Plex Media Server version the answer came from, or the record that the origin was not Plex at all. Most captures are read-only `GET`s against a real Plex server, and the tables say where that does not hold: `answers/` holds two `PUT` captures and two answers no Plex server wrote. Where a capture sent a token at all, it went in the `X-Plex-Token` header, so no URL and no answer carried one.
+Each JSON file here is one recorded HTTP answer. The `PMS` column owns its origin: the Plex Media Server version the answer came from, or the record that the origin was not Plex at all. Most captures are read-only `GET`s against a real Plex server, and the tables say where that does not hold: `answers/` holds seven `PUT` captures and two answers no Plex server wrote. Where a capture sent a token at all, it went in the `X-Plex-Token` header, so no URL and no answer carried one.
 
 A test comment naming a version reads it from these tables only where it cites this file: `TestUpdatedSinceRecordedAnswer` in `endpoints_test.go` and `TestDecodeUpgradedFilePair` in `types_test.go`. The comments on `TestSessionsDecodesSessionGraph` and `TestIdentityAndAdminAccount` name Plex 1.43.3, a version no row here carries, because they record a live wire-shape check against a running server rather than a fixture.
 
@@ -66,6 +66,18 @@ Recorded on 2026-12-20 against Plex Media Server 1.43.6.11212-fa660d0cd, a fresh
 | `answer-subtitle-codec-sidecars.json` | six sidecar streams from seven files beside one MKV: `.srt`, `.ass`, `.ssa`, `.vtt`, `.smi`, and an `.idx` and `.sub` pair read as one stream | `srt`, `ass`, `ssa`, `vtt`, `smi`, `idx` | text, styled, styled, text, text, image |
 
 `pgs` (image) comes from `answer-item-present.json` in the next table. Each sidecar stream also carries the file's path as `file`. No recording here carries a closed-caption track (`eia_608`), `xsub`, `ttml` or a plain `.txt` sidecar, so no constant names them and `Kind` reads them as `SubtitleUnknown`.
+
+## Answers to a change, in `answers/`
+
+Recorded on 2026-12-27 against Plex Media Server 1.43.6.11212, a fresh unclaimed server with no network, reached on its own loopback, so no request carried a token. Its movie section held two-second movies made for the capture, each with two audio and two subtitle tracks. After each of the first three, `GET /library/metadata/1` showed the track the request named as selected, or no subtitle track.
+
+| File | Request | Status | What it pins |
+| --- | --- | --- | --- |
+| `answer-write-audio.json` | `PUT /library/parts/1?audioStreamID=3&allParts=1` | 200 | A change that worked: an empty body, `Content-Type: text/html` and `X-Plex-Protocol: 1.0` |
+| `answer-write-subtitle.json` | `PUT /library/parts/1?subtitleStreamID=5&allParts=1` | 200 | The same for a subtitle track |
+| `answer-write-subtitle-off.json` | `PUT /library/parts/1?subtitleStreamID=0&allParts=1` | 200 | The same for subtitles turned off |
+| `answer-write-refresh.json` | `PUT /library/metadata/1/refresh` | 200 | The same for a metadata refresh |
+| `answer-write-audio-unknown-stream.json` | `PUT /library/parts/1?audioStreamID=999999&allParts=1` | 400 | A stream the part does not hold is refused with an HTML page, and the selection stays |
 
 ## Whole answers, in `answers/`
 
