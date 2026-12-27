@@ -16,9 +16,8 @@ import (
 )
 
 // TestPathBuilders pins the exact wire path each builder produces. The
-// `>=` assertions are the wire contract: one literal `>`, never doubled
-// and never URL-encoded (Plex silently ignores a malformed operator and
-// returns the unfiltered set).
+// `>=` assertions are the wire contract: a doubled `>` would drop the rows of the
+// bound's own second, and an encoded `=` answers 400 (testdata/README.md).
 func TestPathBuilders(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -123,10 +122,10 @@ func TestPathBuilders(t *testing.T) {
 				t.Errorf("path = %q, want %q", got, tt.want)
 			}
 			if strings.Contains(got, ">>") {
-				t.Errorf("path %q contains a doubled > operator; Plex silently ignores it", got)
+				t.Errorf("path %q contains a doubled >, which Plex reads as after and not at or after", got)
 			}
-			if strings.Contains(got, "%3E") {
-				t.Errorf("path %q URL-encodes the > operator; Plex silently ignores encoded operators", got)
+			if strings.Contains(got, "%3D") {
+				t.Errorf("path %q encodes the =, which Plex answers with a 400", got)
 			}
 		})
 	}

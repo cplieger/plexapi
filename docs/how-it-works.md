@@ -108,7 +108,7 @@ Watch history uses the general cap on purpose, in `WalkHistory` too. If Plex ign
 - `Providers()` returns duration and storage totals per library.
 - `StatisticsResources(timespan)` and `StatisticsBandwidth(timespan)` return CPU, memory and bandwidth samples. They need Plex Pass and return `ErrRouteNotServed` without it, so a caller can skip them cleanly.
 
-History, recently-added and updated-since filters write Plex's comparison with one literal, unencoded `>`, as in `viewedAt>=1700000000`. Plex ignores a doubled operator and returns the full unfiltered set, so the tests pin the literal form.
+History, recently-added and updated-since filters write Plex's comparison as `viewedAt>=1700000000`, which means at or after that second. If you build a path yourself, write the `=` as it is, because Plex answers 400 to `%3D`, and mind that `>>=` means after on a section listing (`testdata/README.md`).
 
 ## Track changes
 

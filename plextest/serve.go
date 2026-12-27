@@ -311,14 +311,14 @@ type query struct {
 }
 
 type term struct {
-	name, value          string
-	bound                int64
-	filter, ignored, bad bool
+	name, value string
+	bound       int64
+	filter, bad bool
 }
 
 var (
-	comparatorTerm = regexp.MustCompile(`^([A-Za-z]+)((?:>|%3[Ee])+(?:=|%3[Dd]))(.*)$`)
-	integer        = regexp.MustCompile(`^-?\d+$`)
+	filterTerm = regexp.MustCompile(`^([A-Za-z]+)(?:>|%3[Ee])=(.*)$`)
+	integer    = regexp.MustCompile(`^-?\d+$`)
 )
 
 func parseQuery(raw string) query {
@@ -329,7 +329,6 @@ func parseQuery(raw string) query {
 	for tok := range strings.SplitSeq(raw, "&") {
 		t := readTerm(tok)
 		switch {
-		case t.ignored:
 		case t.filter:
 			_, seen := q.filters[t.name]
 			t.bad = t.bad || seen
@@ -344,17 +343,13 @@ func parseQuery(raw string) query {
 	return q
 }
 
-// readTerm reads a filter in the raw query, where Plex reads its ">=" and
-// ignores an encoded or doubled comparator (docs/how-it-works.md,
-// "Sessions, history and server calls").
+// readTerm reads a filter in the raw query, where Plex takes the ">" of its ">="
+// plain or encoded. Its other comparisons, and the 400 it answers an encoded "=",
+// are not modelled (testdata/README.md, "Filter signs").
 func readTerm(tok string) term {
-	if m := comparatorTerm.FindStringSubmatch(tok); m != nil {
-		if m[2] == ">=" {
-			n, err := strconv.ParseInt(m[3], 10, 64)
-			return term{name: m[1], bound: n, filter: true, bad: err != nil || !integer.MatchString(m[3])}
-		}
-		_, err := url.QueryUnescape(m[3])
-		return term{name: m[1], ignored: true, bad: err != nil}
+	if m := filterTerm.FindStringSubmatch(tok); m != nil {
+		n, err := strconv.ParseInt(m[2], 10, 64)
+		return term{name: m[1], bound: n, filter: true, bad: err != nil || !integer.MatchString(m[2])}
 	}
 	name, value, _ := strings.Cut(tok, "=")
 	name, err1 := url.QueryUnescape(name)
@@ -372,7 +367,7 @@ func (rl rules) models(t term) bool {
 	switch {
 	case t.bad:
 		return false
-	case t.ignored, t.filter:
+	case t.filter:
 		return slices.Contains(rl.filters, t.name)
 	}
 	valid, known := rl.params[t.name]
