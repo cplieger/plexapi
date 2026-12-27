@@ -20,7 +20,6 @@ import (
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
-	"golang.org/x/net/idna"
 )
 
 // DefaultMaxBodyBytes caps metadata, session, history, and server-info
@@ -57,7 +56,6 @@ type Client struct {
 	baseTransport *http.Transport
 	logger        *slog.Logger
 	baseURL       *url.URL
-	basePath      *url.URL
 	token         masked.Secret
 	timeout       time.Duration
 	maxBody       int64
@@ -84,7 +82,8 @@ type options struct {
 }
 
 // WithHTTPClient supplies a caller-owned *http.Client in place of the
-// built-in stack, so no retries, CA pin or redirect policy are installed.
+// built-in stack, so no retries and no CA pin are installed. It follows no redirect,
+// whatever its CheckRedirect says, since Go would send the token on.
 // New copies hc's fields, sharing its Jar and Transport, and wraps that
 // Transport (http.DefaultTransport when nil, read at each call) so each call
 // to it first runs the [Paced] wait its request's context carries. hc is
@@ -97,9 +96,8 @@ func WithHTTPClient(hc *http.Client) Option {
 // WithProxy sets the proxy the built-in transport asks before each request,
 // the CA-pinned one included: a nil URL dials direct. Without it, or with a
 // nil fn, every request dials direct, whatever the process environment holds.
-// fn is asked with a copy of the request without the X-Plex-Token header, the
-// URL userinfo, the Authorization header and the query; the path is kept as
-// written. httpclient.ProxyFunc builds fn from an app's proxy settings. New
+// fn is asked with a copy of the request without the X-Plex-Token header and the
+// query; the path is kept as written. httpclient.ProxyFunc builds fn from an app's proxy settings. New
 // refuses a non-nil fn beside WithHTTPClient, whose client brings its own
 // transport.
 func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
@@ -191,7 +189,7 @@ func WithMaxListRows(n int64) Option {
 	}
 }
 
-// New validates baseURL (an http or https URL with a host) and returns a
+// New reads baseURL with [httpclient.ParseBaseURL], http allowed, and returns a
 // Client. Without WithHTTPClient, the built-in transport trusts the OS store
 // or WithCACertPEM's CA, dials direct unless WithProxy names a proxy, sets a
 // response-header timeout on each attempt, retries as httpclient's retry round
@@ -201,15 +199,12 @@ func WithMaxListRows(n int64) Option {
 // only into the X-Plex-Token header. A refused argument is an [InputError] that matches
 // [ErrConfig].
 func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
-	parsed, err := url.Parse(baseURL)
+	parsed, err := httpclient.ParseBaseURL(baseURL, httpclient.AllowPlaintext(true))
 	if err != nil {
-		return nil, refuseSetup("invalid Plex server URL: it does not parse as a URL")
+		return nil, refuseSetup("invalid Plex server URL: %w", err)
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, refuseSetup("invalid Plex server URL: it must use the http or https scheme")
-	}
-	if parsed.Hostname() == "" {
-		return nil, refuseSetup("invalid Plex server URL: it must include a host")
+	if !usable(token) {
+		return nil, refuseSetup(emptyOrSpaced)
 	}
 
 	o := options{
@@ -245,7 +240,6 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	warnIfPlaintextURL(cmp.Or(o.logger, slog.Default()), parsed)
 	return &Client{
 		baseURL:       parsed,
-		basePath:      basePath(parsed),
 		token:         token,
 		httpClient:    hc,
 		baseTransport: base,
@@ -257,9 +251,9 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	}, nil
 }
 
-// ForToken returns a Client for the same server and transport but a
-// different token — the per-user client for stream selection (see
-// SetAudioStream).
+// ForToken returns a Client for the same server and transport but a different token: the
+// per-user client for stream selection (see SetAudioStream). With a token [New] would
+// refuse, each call of it is an [InputError] and sends nothing.
 func (c *Client) ForToken(token masked.Secret) *Client {
 	clone := *c
 	clone.token = token
@@ -281,10 +275,9 @@ func (c *Client) BaseURL() *url.URL {
 // text in a URL.
 func (c *Client) Token() masked.Secret { return c.token }
 
-// RedirectPolicy returns the client's redirect policy (its CheckRedirect
-// function) so a caller-owned protocol upgrade — a websocket dialer — can
-// enforce the same policy on its own http.Client. Nil when the client was
-// built via WithHTTPClient without a CheckRedirect.
+// RedirectPolicy returns the client's redirect policy, which refuses every redirect, so
+// a caller-owned protocol upgrade, such as a WebSocket dialer, can keep it on its own
+// http.Client.
 func (c *Client) RedirectPolicy() func(req *http.Request, via []*http.Request) error {
 	return c.httpClient.CheckRedirect
 }
@@ -345,21 +338,19 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	}), base, nil
 }
 
+// pacedCopy is hc's copy for a Client: paced, and following no redirect.
 func pacedCopy(hc *http.Client) *http.Client {
 	c := *hc
+	c.CheckRedirect = httpclient.RefuseAllRedirects
 	c.Transport = pacedTransport{next: c.Transport}
 	return &c
 }
 
-// redactedRequest returns a clone of req without the credentials a Plex
-// request can hold: the X-Plex-Token header, the URL's userinfo and the
-// Authorization header http.Client builds from it, and the query, where Plex
-// also accepts the token and a caller-built path can put it.
+// redactedRequest returns a clone of req without the X-Plex-Token header and without the
+// query, where Plex also accepts the token and a caller-built path can put it.
 func redactedRequest(req *http.Request) *http.Request {
 	r := req.Clone(req.Context())
 	r.Header.Del("X-Plex-Token")
-	r.Header.Del("Authorization")
-	r.URL.User = nil
 	r.URL.RawQuery = ""
 	return r
 }
@@ -373,47 +364,34 @@ func redactedProxy(fn func(*http.Request) (*url.URL, error)) func(*http.Request)
 	return func(req *http.Request) (*url.URL, error) { return fn(redactedRequest(req)) }
 }
 
+const emptyOrSpaced = "invalid Plex token: it is empty, or it holds a space, a line break or a character outside ASCII"
+
+// usable is false for a token that net/http would not send or that no Plex server gives.
+func usable(token masked.Secret) bool {
+	t := token.Reveal()
+	return t != "" && !strings.ContainsFunc(t, func(r rune) bool { return r <= ' ' || r > '~' })
+}
+
+func isLoopback(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return host == "localhost" || err == nil && ip.IsLoopback()
+}
+
 // warnIfPlaintextURL emits one construction-time warning when the server
 // URL is http:// to a non-loopback, non-docker-short-name host. A dotless
 // hostname is treated as a docker network name and stays quiet.
 func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
-	if u == nil || u.Scheme != "http" {
-		return
-	}
 	host := u.Hostname()
-	// net/http dials the ASCII form (idnaASCII). Its copy of idna converts a few names this one refuses, so their full stops count below.
-	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
-		host = ascii
-	}
-	if host == "" || host == "localhost" {
-		return
-	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if ip.IsLoopback() {
-			return
-		}
-	} else if !strings.ContainsAny(host, ".\u3002\uFF0E\uFF61") {
+	if u.Scheme != "http" || isLoopback(host) || !strings.ContainsAny(host, ".:") {
 		return
 	}
 	logger.Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. " +
 		"Front Plex with a TLS proxy and use https:// for off-LAN deployments.")
 }
 
-// basePath is base's path with dot segments removed and escapes kept, minus
-// a trailing slash, so each route appends to it verbatim. The slash is cut
-// from the escaped form, where an escaped %2F ending a segment stays.
-func basePath(base *url.URL) *url.URL {
-	cleaned := base.JoinPath()
-	escaped := cleaned.EscapedPath()
-	if trimmed, ok := strings.CutSuffix(escaped, "/"); ok {
-		return &url.URL{Path: strings.TrimSuffix(cleaned.Path, "/"), RawPath: trimmed}
-	}
-	return &url.URL{Path: cleaned.Path, RawPath: escaped}
-}
-
-// serverRoute resolves ref against the server root: dot segments go, escapes
-// stay, and no spelling climbs above the root, so a route appended to the
-// base path stays under it.
+// serverRoute resolves ref against the server root: dot segments go and escapes stay, so
+// a route appended to the base path stays under it. resolvePath refuses the one spelling
+// left, an escaped "..".
 func serverRoute(ref *url.URL) *url.URL {
 	return (&url.URL{Path: "/"}).ResolveReference(ref)
 }
@@ -432,12 +410,14 @@ func (c *Client) resolvePath(method, path string) (string, error) {
 		return "", refuse("%s: the request path must be relative to the configured server", method)
 	}
 	route := serverRoute(ref)
+	if slices.Contains(strings.Split(route.Path, "/"), "..") { // written %2e%2e, which a proxy may decode
+		return "", refuse("%s: the request path climbs out of the server's own", method)
+	}
 	target := url.URL{
 		Scheme:   c.baseURL.Scheme,
-		User:     c.baseURL.User,
 		Host:     c.baseURL.Host,
-		Path:     c.basePath.Path + route.Path,
-		RawPath:  c.basePath.EscapedPath() + route.EscapedPath(),
+		Path:     c.baseURL.Path + route.Path,
+		RawPath:  c.baseURL.EscapedPath() + route.EscapedPath(),
 		RawQuery: ref.RawQuery,
 	}
 	return target.String(), nil
@@ -619,6 +599,9 @@ func (c *Client) do(ctx context.Context, method, path string, kind callKind, max
 func (c *Client) send(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	if path == "" {
 		return errEmptyPath(method)
+	}
+	if !usable(c.token) { // of ForToken: a Plex that needs no sign-in can take it for the owner
+		return refuse(emptyOrSpaced)
 	}
 	target, err := c.resolvePath(method, path)
 	if err != nil {

@@ -229,25 +229,22 @@ func TestPacedNearestWaitDecides(t *testing.T) {
 	}
 }
 
-func TestPacedWithHTTPClientPacesEachHopOfACopy(t *testing.T) {
+func TestPacedWithHTTPClientPacesACopy(t *testing.T) {
 	hc := &http.Client{}
 	for _, tc := range []struct {
 		path string
 		want string
 	}{
 		{"/identity", "[1]"},
-		{"/moved", "[1 2]"},
+		{"/moved", "[1]"},
 	} {
 		s, url := newPacedServer(t)
 		c := newPacedClient(t, url, WithHTTPClient(hc))
-		if err := c.Get(Paced(t.Context(), func(context.Context) { s.waitsDone.Add(1) }), tc.path, nil); err != nil {
-			t.Fatalf("Get %s = %v, want nil", tc.path, err)
+		if err := c.Get(Paced(t.Context(), func(context.Context) { s.waitsDone.Add(1) }), tc.path, nil); err != nil && KindOf(err) != KindRedirect {
+			t.Fatalf("Get %s = %v, want nil or a refused redirect", tc.path, err)
 		}
 		if got := s.arrivals(); got != tc.want {
-			t.Errorf("Get %s: waits returned at each hop's arrival = %s, want %s (each hop after its own wait)", tc.path, got, tc.want)
-		}
-		if c.RedirectPolicy() != nil {
-			t.Error("RedirectPolicy() = a policy, want the supplied client's nil CheckRedirect")
+			t.Errorf("Get %s: waits returned at the arrivals = %s, want %s", tc.path, got, tc.want)
 		}
 	}
 	if hc.Transport != nil || hc.CheckRedirect != nil {

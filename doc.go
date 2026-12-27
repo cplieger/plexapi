@@ -9,8 +9,8 @@
 // package holds one and travels only in the X-Plex-Token header. Every
 // request path must be server-relative. The built-in transports refuse every
 // redirect, and [WithCACertPEM] pins a private CA with verification on. A
-// client passed with [WithHTTPClient] or [WithTVHTTPClient] keeps its own
-// redirect and TLS policy.
+// client passed with [WithHTTPClient] or [WithTVHTTPClient] keeps its own TLS
+// policy and follows no redirect either.
 //
 // # Resilience
 //

@@ -186,8 +186,8 @@ func TestCountSectionItemsRejectsBadSection(t *testing.T) {
 func TestWithTVHTTPClientOption(t *testing.T) {
 	hc := &http.Client{}
 	tv := mustTV(t, masked.NewSecret("tok"), WithTVHTTPClient(hc))
-	if tv.httpClient != hc {
-		t.Error("WithTVHTTPClient did not install the client")
+	if hc.Transport = http.DefaultTransport; tv.httpClient == nil || tv.httpClient == hc || tv.httpClient.Transport != nil {
+		t.Error("WithTVHTTPClient did not install a copy of the client")
 	}
 }
 
@@ -615,9 +615,7 @@ func inputRefusals(t *testing.T) []inputRefusal {
 	}
 	const key = "invalid rating key: a rating key must be a canonical decimal integer"
 	return []inputRefusal{
-		{"New unparsable URL", "invalid Plex server URL: it does not parse as a URL", newErr("http://plex:32400/%zz")},
-		{"New scheme", "invalid Plex server URL: it must use the http or https scheme", newErr("ftp://plex")},
-		{"New host", "invalid Plex server URL: it must include a host", newErr("http://:32400")},
+		{"New address", "invalid Plex server URL: httpclient: not a base address: its host has to be a name or an IP address", newErr("http://:32400")},
 		{"New CA pin", "pinning Plex CA: httpclient: no PEM-encoded certificates found", newErr("https://plex", WithCACertPEM(nil))},
 		{"New CA pin with a caller's client", "WithCACertPEM cannot be combined with WithHTTPClient, whose client brings its own transport", newErr("https://plex", WithCACertPEM([]byte("pem")), WithHTTPClient(&http.Client{}))},
 		{"New proxy with a caller's client", "WithProxy cannot be combined with WithHTTPClient, whose client brings its own transport", newErr("http://plex", WithProxy(http.ProxyFromEnvironment), WithHTTPClient(&http.Client{}))},

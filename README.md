@@ -12,7 +12,7 @@ plexapi is built for Go tools that run beside a Plex Media Server, such as expor
 
 - Typed calls read library items, live sessions, watch history, server statistics and a server's shared users.
 - It sets a user's audio or subtitle track with that user's token, and its retry loop never resends a track change.
-- The token travels only in the `X-Plex-Token` header, and request paths cannot name another host. The built-in transport refuses every redirect.
+- The token travels only in the `X-Plex-Token` header, and request paths cannot name another host. No redirect is followed.
 - It retries reads that failed for a moment, with backoff, and honors `Retry-After`.
 - Response bodies are read under a size cap.
 - A self-signed server works by pinning its CA, and TLS verification stays on.
@@ -100,12 +100,12 @@ The token grants full access to the server, so the client defends it on every re
 
 - The token goes in the `X-Plex-Token` header only, never in a query string.
 - It is a `masked.Secret` everywhere the library holds one, so neither `fmt`, `log/slog` nor `encoding/json` shows it.
-- A request path cannot name another host, and the built-in transport refuses every redirect, which could carry the header to one.
+- A request path cannot name another host, and no redirect is followed, which could carry the header to one.
 - TLS verification has no off switch. `WithCACertPEM` trusts one CA of yours instead.
 - `New` logs a warning when the base URL is plain `http://` to a host that is not local.
 - An error never holds a full request URL. A path you build yourself is named in it without its query, so keep the token out of paths.
 
-Redirect refusal and TLS verification belong to the built-in transport. A client you pass with `WithHTTPClient` must see to both itself. [Protecting the token](docs/how-it-works.md#protecting-the-token) has the details, the proxy and observer functions included.
+TLS verification belongs to the built-in transport. A client you pass with `WithHTTPClient` must see to it itself. [Protecting the token](docs/how-it-works.md#protecting-the-token) has the details, the proxy and observer functions included.
 
 ## How it handles failures
 

@@ -124,7 +124,7 @@ func TestWithProxySendsThroughTheProxy(t *testing.T) {
 	})
 	t.Run("plex.tv client", func(t *testing.T) {
 		p := newRecordingProxy(t, `<MediaContainer><SharedServer userID="7" username="alice" accessToken="tok-a"/></MediaContainer>`)
-		tv := mustTV(t, masked.NewSecret("admin-token"), WithTVBaseURL("http://plextv.invalid"), WithTVProxy(http.ProxyURL(p.url(t))))
+		tv := mustTV(t, masked.NewSecret("admin-token"), WithTVBaseURL("http://127.0.0.1:1"), WithTVProxy(http.ProxyURL(p.url(t))))
 		got, err := tv.SharedServers(t.Context(), "m")
 		if err != nil {
 			t.Fatalf("SharedServers through the proxy: %v", err)
@@ -132,8 +132,8 @@ func TestWithProxySendsThroughTheProxy(t *testing.T) {
 		if len(got) != 1 || got[0].Username != "alice" {
 			t.Errorf("SharedServers = %+v, want the proxy's answer", got)
 		}
-		if seen := p.requests(); len(seen) != 1 || seen[0] != "GET plextv.invalid" {
-			t.Errorf("proxy saw %q, want one GET for plextv.invalid", seen)
+		if seen := p.requests(); len(seen) != 1 || seen[0] != "GET 127.0.0.1:1" {
+			t.Errorf("proxy saw %q, want one GET for the address in place of plex.tv", seen)
 		}
 	})
 }
@@ -174,7 +174,7 @@ func TestNoProxyWithoutOption(t *testing.T) {
 		}
 	})
 	t.Run("plex.tv client", func(t *testing.T) {
-		tv := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL("http://plextv.invalid"))
+		tv := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL("http://127.0.0.1:1"))
 		if _, err := tv.SharedServers(t.Context(), "m"); err == nil {
 			t.Error("SharedServers succeeded against a host that does not resolve")
 		}

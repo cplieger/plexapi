@@ -67,11 +67,6 @@ func TestWarnIfPlaintextURL(t *testing.T) {
 		{name: "http ipv6 with an interface name warns", url: "http://[fe80::1%25eth0]:32400", wantWarn: true},
 		{name: "http loopback ipv6 with an interface name quiet", url: "http://[::1%25eth0.5]:32400"},
 		{name: "http mapped loopback quiet", url: "http://[::ffff:127.0.0.1]:32400"},
-		{name: "http name with an ideographic full stop warns", url: "http://plex\u3002example:32400", wantWarn: true},
-		{name: "http name with a fullwidth full stop warns", url: "http://plex\uFF0Eexample:32400", wantWarn: true},
-		{name: "http ipv4 with halfwidth full stops warns", url: "http://192\uFF610\uFF612\uFF6110:32400", wantWarn: true},
-		{name: "http name with an empty punycode label warns", url: "http://plex\u3002example\u3002xn--:32400", wantWarn: true},
-		{name: "http loopback ipv4 in fullwidth digits and full stops quiet", url: "http://1\uFF127\u30020\uFF0E0\uFF611:32400"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,8 +161,8 @@ func TestAccessors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bare.RedirectPolicy() != nil {
-		t.Error("RedirectPolicy must be nil under WithHTTPClient with no caller policy")
+	if rp := bare.RedirectPolicy(); rp == nil || !errors.Is(rp(nil, nil), http.ErrUseLastResponse) {
+		t.Error("RedirectPolicy under WithHTTPClient does not refuse every redirect")
 	}
 }
 
@@ -213,29 +208,6 @@ func TestBaseURLCloneImmutable(t *testing.T) {
 		}
 		if err := c.Get(t.Context(), "/", nil); err != nil {
 			t.Errorf("request after BaseURL mutation failed (client re-targeted?): %v", err)
-		}
-	})
-
-	// Userinfo is the one url.URL field held behind a pointer, so it is the
-	// one a struct copy shares; ResolveReference carries User into every
-	// resolved request URL, so a shared pointer let a caller strip the
-	// client's own credentials from every subsequent request.
-	t.Run("userinfo behind the pointer", func(t *testing.T) {
-		host := strings.TrimPrefix(srv.URL, "http://")
-		c, err := New("http://user:secret@"+host, masked.NewSecret("test-token"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := c.BaseURL().String()
-
-		stolen := c.BaseURL()
-		*stolen.User = url.Userinfo{}
-
-		if got := c.BaseURL().String(); got != want {
-			t.Errorf("BaseURL after userinfo mutation = %q, want %q", got, want)
-		}
-		if err := c.Get(t.Context(), "/", nil); err != nil {
-			t.Errorf("request after userinfo mutation failed: %v", err)
 		}
 	})
 }
@@ -474,17 +446,17 @@ func TestAddressErrorsNameTheRuleAndRenderNoAddress(t *testing.T) {
 		{
 			name: "unparseable",
 			url:  "http://plex.example.com:32400/\x7f?X-Plex-Token=" + credentialToken,
-			rule: "does not parse as a URL",
+			rule: "write it in full",
 		},
 		{
 			name: "wrong scheme",
 			url:  "ftp://plex.example.com:32400?X-Plex-Token=" + credentialToken,
-			rule: "http or https scheme",
+			rule: "begin with https://",
 		},
 		{
 			name: "no host",
 			url:  "http://?X-Plex-Token=" + credentialToken,
-			rule: "must include a host",
+			rule: "write it in full",
 		},
 		{
 			// A port with no host name: url.Parse fills Host with ":32400",
@@ -493,13 +465,18 @@ func TestAddressErrorsNameTheRuleAndRenderNoAddress(t *testing.T) {
 			// usual source is a template like http://${PLEX_HOST}:32400
 			// with the variable unset.
 			name: "port without host",
-			url:  "http://:32400?X-Plex-Token=" + credentialToken,
-			rule: "must include a host",
+			url:  "http://:32400/" + credentialToken,
+			rule: "its host has to be",
+		},
+		{
+			name: "the token in the query",
+			url:  "http://plex.example.com:32400?X-Plex-Token=" + credentialToken,
+			rule: "must not hold a ?",
 		},
 		{
 			name: "the token pasted in as the address",
 			url:  credentialToken,
-			rule: "http or https scheme",
+			rule: "write it in full",
 		},
 	}
 	for _, tt := range tests {
@@ -519,12 +496,11 @@ func TestAddressErrorsNameTheRuleAndRenderNoAddress(t *testing.T) {
 	}
 }
 
-// TestPlaintextWarningRendersNoAddress covers the one log line New writes
-// itself: a base URL carrying the token in its query reaches it, so the
-// warning names the rule and no part of the address.
+// TestPlaintextWarningRendersNoAddress covers the one log line New writes itself: it
+// names the rule and no part of the address, whose path can hold what a person pasted.
 func TestPlaintextWarningRendersNoAddress(t *testing.T) {
 	rec := capture.Default(t)
-	if _, err := New("http://plex.example.com:32400?X-Plex-Token="+credentialToken, masked.NewSecret("tok")); err != nil {
+	if _, err := New("http://plex.example.com:32400/"+credentialToken, masked.NewSecret("tok")); err != nil {
 		t.Fatal(err)
 	}
 	if !rec.Contains("unencrypted") {
@@ -776,11 +752,6 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 		name string
 		call func(t *testing.T) error
 	}{
-		{name: "unparseable plex.tv target", call: func(t *testing.T) error {
-			tv := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL("http://\x7f"))
-			_, err := tv.SharedServers(t.Context(), credentialToken)
-			return err
-		}},
 		{name: "transport error", call: func(t *testing.T) error {
 			tv := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL("http://127.0.0.1:1"))
 			_, err := tv.SharedServers(t.Context(), credentialToken)
@@ -815,25 +786,20 @@ func TestTVErrorPathsRenderNoCredential(t *testing.T) {
 }
 
 // requestCarriesCredential reports whether req holds credentialToken in a
-// header, a trailer, its URL (userinfo and query included) or a basic-auth
-// Authorization header.
+// header, a trailer or its URL.
 func requestCarriesCredential(req *http.Request) bool {
-	if strings.Contains(fmt.Sprint(req.Header, req.Trailer, req.URL.String()), credentialToken) {
-		return true
-	}
-	_, pass, ok := req.BasicAuth()
-	return ok && pass == credentialToken
+	return strings.Contains(fmt.Sprint(req.Header, req.Trailer, req.URL.String()), credentialToken)
 }
 
 // credentialServer drops the connection on its first drops attempts, answers
 // the next fails attempts with a 502 and the rest with a 200 carrying body. It
-// counts the attempts carrying credentialToken in the X-Plex-Token header, the
-// X-Plex-Token query parameter and the basic-auth password.
+// counts the attempts carrying credentialToken in the X-Plex-Token header and
+// the X-Plex-Token query parameter.
 type credentialServer struct {
-	srv                         *httptest.Server
-	body                        string
-	drops, fails                int32
-	calls, header, query, basic atomic.Int32
+	srv                  *httptest.Server
+	body                 string
+	drops, fails         int32
+	calls, header, query atomic.Int32
 }
 
 func (s *credentialServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -842,9 +808,6 @@ func (s *credentialServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("X-Plex-Token") == credentialToken {
 		s.query.Add(1)
-	}
-	if _, pass, ok := r.BasicAuth(); ok && pass == credentialToken {
-		s.basic.Add(1)
 	}
 	n := s.calls.Add(1)
 	if n <= s.drops {
@@ -875,10 +838,10 @@ func newCredentialServer(t *testing.T, fails int32, body string) *credentialServ
 }
 
 // wantEveryAttemptCarried fails the test unless each of the want attempts s
-// received carried the credential in the header, the query and basic auth.
+// received carried the credential in the header and the query.
 func (s *credentialServer) wantEveryAttemptCarried(t *testing.T, want int32) {
 	t.Helper()
-	for name, n := range map[string]int32{"header": s.header.Load(), "query": s.query.Load(), "basic auth": s.basic.Load()} {
+	for name, n := range map[string]int32{"header": s.header.Load(), "query": s.query.Load()} {
 		if n != want {
 			t.Errorf("%d of %d attempts carried the %s credential, want %d", n, want, name, want)
 		}
@@ -890,14 +853,6 @@ func (s *credentialServer) wantEveryAttemptCarried(t *testing.T, want int32) {
 // still carries it.
 func TestCallerHooksSeeNoCredential(t *testing.T) {
 	const credentialPath = "/x?X-Plex-Token=" + credentialToken
-	withLogin := func(srv *httptest.Server) string {
-		u, err := url.Parse(srv.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		u.User = url.UserPassword("user", credentialToken)
-		return u.String()
-	}
 	proxyChecker := func(t *testing.T) func(*http.Request) (*url.URL, error) {
 		return func(req *http.Request) (*url.URL, error) {
 			if requestCarriesCredential(req) {
@@ -932,7 +887,7 @@ func TestCallerHooksSeeNoCredential(t *testing.T) {
 			s := startCredentialServer(t, tc.server, httptest.NewServer)
 			var records []string
 			var retries int
-			c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken), WithBaseDelay(time.Millisecond),
+			c, err := New(s.srv.URL, masked.NewSecret(credentialToken), WithBaseDelay(time.Millisecond),
 				WithObserver(observed(&records, &retries)))
 			if err != nil {
 				t.Fatal(err)
@@ -957,7 +912,7 @@ func TestCallerHooksSeeNoCredential(t *testing.T) {
 
 	t.Run("server proxy", func(t *testing.T) {
 		s := newCredentialServer(t, 0, `{}`)
-		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken), WithProxy(proxyChecker(t)))
+		c, err := New(s.srv.URL, masked.NewSecret(credentialToken), WithProxy(proxyChecker(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -970,7 +925,7 @@ func TestCallerHooksSeeNoCredential(t *testing.T) {
 	t.Run("server proxy, CA pinned", func(t *testing.T) {
 		s := startCredentialServer(t, &credentialServer{body: `{}`}, httptest.NewTLSServer)
 		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.srv.Certificate().Raw})
-		c, err := New(withLogin(s.srv), masked.NewSecret(credentialToken),
+		c, err := New(s.srv.URL, masked.NewSecret(credentialToken),
 			WithCACertPEM(pemBytes), WithProxy(proxyChecker(t)))
 		if err != nil {
 			t.Fatal(err)

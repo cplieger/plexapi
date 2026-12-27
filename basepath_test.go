@@ -124,9 +124,7 @@ func TestBasePathPrefixesEveryRoute(t *testing.T) {
 		{"root with trailing slash", "", "/"},
 		{"prefix", "/plex", "/plex"},
 		{"prefix with trailing slash", "/plex", "/plex/"},
-		{"prefix with dot segments", "/plex", "/media/../plex/."},
 		{"escaped space in prefix", "/pl%20ex", "/pl%20ex"},
-		{"escaped slash in prefix", "/pl%2Fex", "/pl%2Fex/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, other := driveHost(t, tc.prefix, tc.base)
@@ -161,5 +159,13 @@ func TestBasePathKeepsRefusals(t *testing.T) {
 	}
 	if len(*plex)+len(*other) > 0 {
 		t.Errorf("refused paths sent requests: plex %q, other %q", *plex, *other)
+	}
+	for _, path := range []string{"/%2e%2e/x", "/library/..%2f..%2fx", "/a/.%2E"} {
+		if err := c.Get(t.Context(), path, nil); !IsInputError(err) {
+			t.Errorf("Get(%q) = %v, want an *InputError: a proxy that decodes it would leave /plex", path, err)
+		}
+	}
+	if len(*plex) > 0 || len(*other) > 0 {
+		t.Errorf("sent %q and %q, want nothing", *plex, *other)
 	}
 }
