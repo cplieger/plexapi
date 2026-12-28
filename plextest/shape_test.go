@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cplieger/go/apptest/fixtures"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/plexapi/v4/plextest"
@@ -103,20 +104,10 @@ type recording struct {
 // readAnswer reads a testdata/answers file: its request line and body.
 func readAnswer(t *testing.T, name string) recording {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "testdata", "answers", name))
-	if err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-	var a struct {
-		Request string
-		Body    string
-	}
-	if err := json.Unmarshal(b, &a); err != nil {
-		t.Fatalf("Setup: %s: %v", name, err)
-	}
+	a := fixtures.Load(t, os.DirFS("../testdata/answers"), name)
 	line, _, _ := strings.Cut(a.Request, ": ")
 	line, _, _ = strings.Cut(line, ", ")
-	return recording{line: line, body: []byte(a.Body)}
+	return recording{line: line, body: a.Body}
 }
 
 func readFixture(t *testing.T, name string) []byte {

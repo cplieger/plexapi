@@ -1,6 +1,7 @@
 package plexapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -99,7 +100,7 @@ func TestSubtitleCodecsMatchRecordedAnswers(t *testing.T) {
 	seen := map[string]bool{}
 	for _, f := range files {
 		a := loadAnswer(t, strings.TrimSuffix(filepath.Base(f), ".json"))
-		if a.Status != 200 || !strings.HasPrefix(a.Body, "{") {
+		if a.Status != 200 || !bytes.HasPrefix(a.Body, []byte("{")) {
 			continue
 		}
 		var raw MC[struct {
@@ -115,10 +116,10 @@ func TestSubtitleCodecsMatchRecordedAnswers(t *testing.T) {
 			} `json:"Metadata"`
 		}]
 		var mc MC[struct{ Metadata []Item }]
-		if err := json.Unmarshal([]byte(a.Body), &raw); err != nil {
+		if err := json.Unmarshal(a.Body, &raw); err != nil {
 			t.Fatalf("%s: %v", filepath.Base(f), err)
 		}
-		if err := json.Unmarshal([]byte(a.Body), &mc); err != nil {
+		if err := json.Unmarshal(a.Body, &mc); err != nil {
 			t.Fatalf("%s: %v", filepath.Base(f), err)
 		}
 		for i, item := range raw.MediaContainer.Metadata {

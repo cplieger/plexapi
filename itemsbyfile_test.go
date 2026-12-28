@@ -41,7 +41,7 @@ func TestItemsByFilePath(t *testing.T) {
 			t.Errorf("path = %q, want it to hold %q", p.String(), want)
 		}
 	})
-	for _, file := range []string{"/", "/a.mkv", `C:\Media\a.mkv`, "d:/Media/a.mkv", `\\nas\share\a.mkv`} {
+	for _, file := range []string{"/", "/a.mkv", `C:\Media\a.mkv`, "d:/Media/a.mkv", "a:/", `Z:\`, `\\nas\share\a.mkv`} {
 		t.Run("accepts an absolute server path "+strings.NewReplacer("/", "slash", `\`, "bslash").Replace(file), func(t *testing.T) {
 			if _, err := itemsByFilePath("1", MetadataTypeMovie, file); err != nil {
 				t.Errorf("itemsByFilePath(%q) = %v, want no error", file, err)
@@ -176,11 +176,7 @@ func recordedRequestServer(t *testing.T, name string) (*httptest.Server, *atomic
 			return
 		}
 		served.Add(1)
-		for name, value := range a.Headers {
-			w.Header()[name] = []string{value}
-		}
-		w.WriteHeader(a.Status)
-		_, _ = w.Write([]byte(a.Body))
+		writeAnswer(w, a)
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &served

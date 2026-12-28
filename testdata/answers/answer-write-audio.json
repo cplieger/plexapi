@@ -1,10 +1,14 @@
 {
- "request": "PUT /library/parts/1?audioStreamID=3&allParts=1",
- "pms": "1.43.6.11212",
- "status": 200,
- "headers": {
-  "X-Plex-Protocol": "1.0",
-  "Content-Type": "text/html"
- },
- "body": ""
+  "source": "Plex Media Server 1.43.6.11212",
+  "read": "2026-12-27",
+  "request": "PUT /library/parts/1?audioStreamID=3&allParts=1",
+  "status": 200,
+  "headers": {
+    "Content-Type": [
+      "text/html"
+    ],
+    "X-Plex-Protocol": [
+      "1.0"
+    ]
+  }
 }

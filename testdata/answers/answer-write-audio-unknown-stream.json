@@ -1,10 +1,15 @@
 {
- "request": "PUT /library/parts/1?audioStreamID=999999&allParts=1",
- "pms": "1.43.6.11212",
- "status": 400,
- "headers": {
-  "X-Plex-Protocol": "1.0",
-  "Content-Type": "text/html"
- },
- "body": "<html><head><title>Bad Request</title></head><body><h1>400 Bad Request</h1></body></html>"
+  "source": "Plex Media Server 1.43.6.11212",
+  "read": "2026-12-27",
+  "request": "PUT /library/parts/1?audioStreamID=999999&allParts=1",
+  "status": 400,
+  "headers": {
+    "Content-Type": [
+      "text/html"
+    ],
+    "X-Plex-Protocol": [
+      "1.0"
+    ]
+  },
+  "body": "<html><head><title>Bad Request</title></head><body><h1>400 Bad Request</h1></body></html>"
 }

@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -279,8 +280,8 @@ func TestProxied404KeepsItsKind(t *testing.T) {
 	// read, which is what makes the classification above case-insensitive.
 	t.Run("marker name as HTTP/2 delivered it", func(t *testing.T) {
 		answer := loadAnswer(t, "answer-proxy-route-missing")
-		if _, ok := answer.Headers["x-plex-protocol"]; !ok {
-			t.Errorf("headers = %v, want the lowercased marker the proxy capture recorded", answer.Headers)
+		if !slices.Contains(slices.Collect(maps.Keys(answer.Header)), "x-plex-protocol") {
+			t.Errorf("headers = %v, want the lowercased marker the proxy capture recorded", answer.Header)
 		}
 	})
 }
@@ -836,11 +837,7 @@ func recordingAnswerServer(t *testing.T, name string) (*httptest.Server, func() 
 		mu.Lock()
 		asked = append(asked, r.URL.Path)
 		mu.Unlock()
-		for header, value := range a.Headers {
-			w.Header()[header] = []string{value}
-		}
-		w.WriteHeader(a.Status)
-		_, _ = w.Write([]byte(a.Body))
+		writeAnswer(w, a)
 	}))
 	t.Cleanup(srv.Close)
 	return srv, func() []string {

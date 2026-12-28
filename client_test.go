@@ -576,7 +576,7 @@ func TestWriteReadsPlexsOwnAnswer(t *testing.T) {
 			if got := r.Method + " " + r.RequestURI; got != recorded.Request {
 				t.Errorf("%s was asked %q, want the recorded %q", answer, got, recorded.Request)
 			}
-			recorded.replay(w)
+			writeAnswer(w, recorded)
 		}))
 		t.Cleanup(srv.Close)
 		return newTestClient(t, srv)
@@ -830,6 +830,36 @@ func TestForToken(t *testing.T) {
 	}
 	if !c.Token().Equal(masked.NewSecret("test-token")) {
 		t.Error("original client token mutated")
+	}
+}
+
+func TestACallWithoutADeadlineEndsAfterTwoMinutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		silent := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		c, err := New("https://plex.example", masked.NewSecret("t"), WithHTTPClient(&http.Client{Transport: silent}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		_, err = c.Identity(t.Context())
+		if took := time.Since(start); err == nil || took != 2*time.Minute {
+			t.Errorf("Identity = %v after %v, want an error after 2 min", err, took)
+		}
+	})
+}
+
+// An option of 0 keeps the default.
+func TestALimitOf0KeepsTheDefault(t *testing.T) {
+	srv := answerServer(t, "answer-identity")
+	c := newTestClient(t, srv, WithMaxBodyBytes(0), WithMaxListBodyBytes(0), WithMaxListRows(0))
+	if _, err := c.Identity(t.Context()); err != nil {
+		t.Errorf("Identity = %v, want the answer", err)
+	}
+	if c.maxListBody != DefaultMaxListBodyBytes || c.maxListRows != DefaultMaxListRows {
+		t.Errorf("caps = %d bytes, %d rows, want the defaults", c.maxListBody, c.maxListRows)
 	}
 }
 

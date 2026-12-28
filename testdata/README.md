@@ -4,7 +4,7 @@ Each JSON file here is one recorded HTTP answer. The `PMS` column owns its origi
 
 A test comment naming a version reads it from these tables only where it cites this file: `TestUpdatedSinceRecordedAnswer` in `endpoints_test.go` and `TestDecodeUpgradedFilePair` in `types_test.go`. The comments on `TestSessionsDecodesSessionGraph` and `TestIdentityAndAdminAccount` name Plex 1.43.3, a version no row here carries, because they record a live wire-shape check against a running server rather than a fixture.
 
-The files in this directory are bodies only. The files in `answers/` are whole answers, with the status and the headers the rule reads.
+The files in this directory are bodies only. The files in `answers/` are whole answers, with the status and the headers the rule reads, in the form of [apptest's recorded answers](https://github.com/cplieger/go/blob/dev/apptest/docs/fixtures.md): `source` names the server and `read` the day of the recording. For the eleven file searches from subflux that is the day they came into this repository, since their own day was not kept.
 
 ## Bodies
 
@@ -64,7 +64,7 @@ The same run measured that a show section answers 500 to the search when no `typ
 
 ## File search answers, in `answers/`
 
-Recorded by subflux for this library and published in `cplieger/subflux` under `internal/mediaserver/plex/testdata/search/` and `metadata/`, whose README describes the server they came from: Plex Media Server 1.43.7.11114, unclaimed and reached from an allowed network, so no request carried a token, with a movie section (key 1) at `/data/plexmedia/movies` and a show section (key 2) at `/data/plexmedia/tv`. Each file is copied byte for byte, one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`. subflux scrubbed them before publishing: none carries a token, a `machineIdentifier` or a host path, and each `librarySectionUUID` already has the placeholder form "Scrubbing" below names. Every search asks its page as query parameters, `X-Plex-Container-Start=0&X-Plex-Container-Size=100`, which is the request `Client.ItemsByFile` sends, and `TestItemsByFileRecorded` serves each answer only to its own request line. A search's `-item-<key>` companion is the by-key answer of an item the search returns. Every answer is a 200 carrying `X-Plex-Protocol`.
+Recorded by subflux for this library and published in `cplieger/subflux` under `internal/mediaserver/plex/testdata/search/` and `metadata/`, whose README describes the server they came from: Plex Media Server 1.43.7.11114, unclaimed and reached from an allowed network, so no request carried a token, with a movie section (key 1) at `/data/plexmedia/movies` and a show section (key 2) at `/data/plexmedia/tv`. Each answer is copied byte for byte. subflux scrubbed them before publishing: none carries a token, a `machineIdentifier` or a host path, and each `librarySectionUUID` already has the placeholder form "Scrubbing" below names. Every search asks its page as query parameters, `X-Plex-Container-Start=0&X-Plex-Container-Size=100`, which is the request `Client.ItemsByFile` sends, and `TestItemsByFileRecorded` serves each answer only to its own request line. A search's `-item-<key>` companion is the by-key answer of an item the search returns. Every answer is a 200 carrying `X-Plex-Protocol`.
 
 | File | PMS | Request | What it pins |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ Recorded by subflux for this library and published in `cplieger/subflux` under `
 
 ## Subtitle codec answers, in `answers/`
 
-Recorded on 2026-12-20 against Plex Media Server 1.43.6.11212-fa660d0cd, a fresh unclaimed server with no network, reached on its own loopback, so no request carried a token. Its one movie section (key 1, at `/data/movies`) held eight two-second movies made for the capture: seven with one subtitle track inside the file and one with six sidecar subtitle files. Each answer is `GET /library/metadata/<key>` with `Accept: application/json`, one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`, scrubbed as below. They pin the `codec` word Plex sends for each subtitle format, which the `SubtitleCodec` constants and `Kind` are held to by `TestSubtitleCodecsMatchRecordedAnswers`.
+Recorded on 2026-12-20 against Plex Media Server 1.43.6.11212-fa660d0cd, a fresh unclaimed server with no network, reached on its own loopback, so no request carried a token. Its one movie section (key 1, at `/data/movies`) held eight two-second movies made for the capture: seven with one subtitle track inside the file and one with six sidecar subtitle files. Each answer is `GET /library/metadata/<key>` with `Accept: application/json`, scrubbed as below. They pin the `codec` word Plex sends for each subtitle format, which the `SubtitleCodec` constants and `Kind` are held to by `TestSubtitleCodecsMatchRecordedAnswers`.
 
 | File | Subtitle source | `codec` | `Kind` |
 | --- | --- | --- | --- |
@@ -111,7 +111,7 @@ Recorded on 2026-12-27 against Plex Media Server 1.43.6.11212, a fresh unclaimed
 
 ## Whole answers, in `answers/`
 
-Recorded on 2026-12-01, each as one JSON object with the fields `request`, `pms`, `status`, `headers` and `body`. Every direct 404 below is byte-identical: a missing key, an unserved route, a refresh of a missing key, a stream write against a part the server does not hold, and a by-key read with no token or a wrong one all produce one answer, which is why no answer in this library reports that an item is gone. A credential fault does not produce it: Plex answers the existence question first, so a key the server holds answers 401 without a usable token while a key it does not hold answers 404 whatever token is sent. The two rows that came through the reverse proxy in front of Plex arrived over HTTP/2, which lowercases header names and drops `Content-Length`. The last row came through a local Caddy over HTTP/1.1, configured to add `X-Plex-Protocol` to an origin that is not Plex.
+Recorded on 2026-12-01. Every direct 404 below is byte-identical: a missing key, an unserved route, a refresh of a missing key, a stream write against a part the server does not hold, and a by-key read with no token or a wrong one all produce one answer, which is why no answer in this library reports that an item is gone. A credential fault does not produce it: Plex answers the existence question first, so a key the server holds answers 401 without a usable token while a key it does not hold answers 404 whatever token is sent. The two rows that came through the reverse proxy in front of Plex arrived over HTTP/2, which lowercases header names and drops `Content-Length`. The last row came through a local Caddy over HTTP/1.1, configured to add `X-Plex-Protocol` to an origin that is not Plex.
 
 | File | PMS | Request | Status | `X-Plex-Protocol` | What it pins |
 | --- | --- | --- | --- | --- | --- |
@@ -138,7 +138,7 @@ Three captures are owed, each with what it settles:
 - A row that moves mid-read: one section read in two windows, with a `RefreshMetadata` on a row of the first window between the two requests. It settles what the walk hands back when a row's place in the server's default order moves mid-read: the walk discloses that such a row can be skipped or read twice, and nothing measures which.
 - The listing route's `includeGuids=1`, on a server whose items have external identifiers: `GET /library/sections/<key>/all?type=1&includeGuids=1` read as a one-row window against the same read without the parameter. It settles whether a listing row carries its `Guid` array when it is asked for, which every section listing read now asks. Until it lands, a blank `Guid` array on a listing row is unmeasured rather than an item with no external identifier, which `docs/walks.md` and `docs/migrating.md` both say.
 
-Each answer keeps only the headers an allowlist admits: `Content-Type`, `Via` and `X-Plex-Protocol`, in the case the capture delivered them. `Date`, `Connection`, `Keep-Alive`, `Cache-Control`, `Content-Length`, `Server`, `Alt-Svc`, `Etag`, `Vary`, `X-Powered-By` and the `X-Plex-Content-*-Length` pair are dropped: no rule reads them, `Date` and `Etag` change on every capture, and a stale `Content-Length` would contradict the body a test server writes. `TestFixturesHoldNoSecret` enforces the allowlist and requires a `pms` version on every file.
+Each answer keeps only the headers an allowlist admits: `Content-Type`, `Via` and `X-Plex-Protocol`, in the case the capture delivered them. `Date`, `Connection`, `Keep-Alive`, `Cache-Control`, `Content-Length`, `Server`, `Alt-Svc`, `Etag`, `Vary`, `X-Powered-By` and the `X-Plex-Content-*-Length` pair are dropped: no rule reads them, `Date` and `Etag` change on every capture, and a stale `Content-Length` would contradict the body a test server writes. `TestFixturesHoldNoSecret` enforces the allowlist and requires a `source` on every file.
 
 ## Scrubbing
 
