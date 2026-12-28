@@ -90,7 +90,8 @@ type options struct {
 // never changed, and later changes to its fields do not reach the Client.
 // New refuses it beside WithCACertPEM or a non-nil WithProxy. hc's Timeout bounds each
 // call. Behind a Transport that is no *http.Transport, a write is [KindNotSent] only if
-// that one sends through [httpclient.WitnessSend].
+// that one sends through [httpclient.WitnessSend], or if its context ended before the
+// Transport was asked.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(o *options) { o.httpClient = hc }
 }

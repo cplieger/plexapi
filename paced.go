@@ -39,7 +39,6 @@ func (t pacedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		err = errNoTransport
 	} else if wait, _ := ctx.Value(paceKey{}).(func(context.Context)); wait != nil {
 		wait(ctx)
-		err = ctx.Err()
 	}
 	if err != nil {
 		if req.Body != nil {
@@ -47,5 +46,5 @@ func (t pacedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	return httpclient.WitnessSend(next).RoundTrip(req) // proves which writes never left
+	return httpclient.WitnessSend(next).RoundTrip(req) // proves which writes never left, one that ctx ended in the wait too
 }
