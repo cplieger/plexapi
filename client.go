@@ -98,8 +98,8 @@ func WithHTTPClient(hc *http.Client) Option {
 // WithProxy sets the proxy the built-in transport asks before each request,
 // the CA-pinned one included: a nil URL dials direct. Without it, or with a
 // nil fn, every request dials direct, whatever the process environment holds.
-// fn is asked with a copy of the request without the X-Plex-Token header and the
-// query; the path is kept as written. httpclient.ProxyFunc builds fn from an app's proxy settings. New
+// fn is given a request that holds the method, the context, the scheme and the host,
+// and nothing else. httpclient.ProxyFunc builds fn from an app's proxy settings. New
 // refuses a non-nil fn beside WithHTTPClient, whose client brings its own
 // transport.
 func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
@@ -320,7 +320,7 @@ var bodyStallTimeout = 30 * time.Second
 // waits as the first attempt does.
 func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	base, err := httpclient.CredentialTransport(httpclient.CredentialConfig{
-		Proxy: redactedProxy(o.proxy), CAPEM: o.caPEM, HeaderTimeout: perAttemptHeaderTimeout,
+		Proxy: o.proxy, CAPEM: o.caPEM, HeaderTimeout: perAttemptHeaderTimeout,
 	})
 	if err != nil {
 		return nil, nil, refuseSetup("pinning Plex CA: %w", err)
@@ -348,24 +348,6 @@ func pacedCopy(hc *http.Client) *http.Client {
 	c.CheckRedirect = httpclient.RefuseAllRedirects
 	c.Transport = pacedTransport{next: c.Transport}
 	return &c
-}
-
-// redactedRequest returns a clone of req without the X-Plex-Token header and without the
-// query, where Plex also accepts the token and a caller-built path can put it.
-func redactedRequest(req *http.Request) *http.Request {
-	r := req.Clone(req.Context())
-	r.Header.Del("X-Plex-Token")
-	r.URL.RawQuery = ""
-	return r
-}
-
-// redactedProxy wraps fn so it is asked with redactedRequest's copy: net/http
-// hands Transport.Proxy the request as sent.
-func redactedProxy(fn func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
-	if fn == nil {
-		return nil
-	}
-	return func(req *http.Request) (*url.URL, error) { return fn(redactedRequest(req)) }
 }
 
 const emptyOrSpaced = "invalid Plex token: it is empty, or it holds a space, a line break or a character outside ASCII"

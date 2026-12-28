@@ -133,7 +133,7 @@ func TestKindOfWithoutAnAnswer(t *testing.T) {
 			return c.DisableSubtitles(t.Context(), 1)
 		}, KindNotSent},
 		"a canceled read":                {func() error { _, err := c.Identity(ended); return err }, KindCanceled},
-		"a canceled track change":        {func() error { return c.DisableSubtitles(ended, 1) }, KindOutcomeUnknown},
+		"a canceled track change":        {func() error { return c.DisableSubtitles(ended, 1) }, KindNotSent},
 		"a read past its deadline":       {func() error { _, err := c.Identity(late); return err }, KindNoAnswer},
 		"a context that ended by itself": {func() error { return context.Canceled }, KindCanceled},
 		"a deadline of another package":  {func() error { return context.DeadlineExceeded }, KindNoAnswer},
