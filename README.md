@@ -27,6 +27,40 @@ go get github.com/cplieger/plexapi/v4@latest
 
 ## Usage
 
+This program lists the libraries of your server. Plex explains [how to find your token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/).
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+
+	"github.com/cplieger/go/masked"
+	"github.com/cplieger/plexapi/v4"
+)
+
+func main() {
+	client, err := plexapi.New("http://plex:32400", masked.NewSecret(os.Getenv("PLEX_TOKEN")))
+	if err != nil {
+		log.Fatal(err)
+	}
+	sections, err := client.Sections(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, section := range sections {
+		fmt.Println(section.Key, section.Type, section.Title)
+	}
+}
+```
+
+Put the address of your server in place of `http://plex:32400` and your token into `PLEX_TOKEN`. The number in front of each library is the key that other calls take.
+
+The calls at a glance:
+
 ```go
 // The token is a masked.Secret (github.com/cplieger/go/masked): no printer
 // shows it, and a swapped token and URL is a compile error.
