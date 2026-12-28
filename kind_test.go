@@ -116,13 +116,29 @@ func TestKindOfWithoutAnAnswer(t *testing.T) {
 	}{
 		"a read that nobody accepts":         {func() error { _, err := c.Identity(t.Context()); return err }, KindNoAnswer},
 		"a track change that nobody accepts": {func() error { return c.DisableSubtitles(t.Context(), 1) }, KindNotSent},
-		"a canceled read":                    {func() error { _, err := c.Identity(ended); return err }, KindCanceled},
-		"a canceled track change":            {func() error { return c.DisableSubtitles(ended, 1) }, KindOutcomeUnknown},
-		"a read past its deadline":           {func() error { _, err := c.Identity(late); return err }, KindNoAnswer},
-		"a context that ended by itself":     {func() error { return context.Canceled }, KindCanceled},
-		"a deadline of another package":      {func() error { return context.DeadlineExceeded }, KindNoAnswer},
-		"an error of another package":        {func() error { return errors.New("other") }, KindUnknown},
-		"a wrapped error":                    {func() error { return fmt.Errorf("x: %w", &ResponseTooLargeError{}) }, KindBadAnswer},
+		"a track change to a server whose certificate nobody trusts": {func() error {
+			srv := httptest.NewTLSServer(http.NotFoundHandler())
+			defer srv.Close()
+			c, err := New(srv.URL, masked.NewSecret("test-token"))
+			if err != nil {
+				return err
+			}
+			return c.DisableSubtitles(t.Context(), 1)
+		}, KindNotSent},
+		"a track change of an app's own client that nobody accepts": {func() error {
+			c, err := New(srv.URL, masked.NewSecret("test-token"), WithHTTPClient(&http.Client{}))
+			if err != nil {
+				return err
+			}
+			return c.DisableSubtitles(t.Context(), 1)
+		}, KindNotSent},
+		"a canceled read":                {func() error { _, err := c.Identity(ended); return err }, KindCanceled},
+		"a canceled track change":        {func() error { return c.DisableSubtitles(ended, 1) }, KindOutcomeUnknown},
+		"a read past its deadline":       {func() error { _, err := c.Identity(late); return err }, KindNoAnswer},
+		"a context that ended by itself": {func() error { return context.Canceled }, KindCanceled},
+		"a deadline of another package":  {func() error { return context.DeadlineExceeded }, KindNoAnswer},
+		"an error of another package":    {func() error { return errors.New("other") }, KindUnknown},
+		"a wrapped error":                {func() error { return fmt.Errorf("x: %w", &ResponseTooLargeError{}) }, KindBadAnswer},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := tc.call(); KindOf(err) != tc.want {

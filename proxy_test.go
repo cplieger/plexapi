@@ -178,13 +178,6 @@ func TestNoProxyWithoutOption(t *testing.T) {
 		if _, err := tv.SharedServers(t.Context(), "m"); err == nil {
 			t.Error("SharedServers succeeded against a host that does not resolve")
 		}
-		tr, ok := tv.httpClient.Transport.(*http.Transport)
-		if !ok {
-			t.Fatalf("plex.tv transport = %T, want *http.Transport", tv.httpClient.Transport)
-		}
-		if tr.Proxy != nil {
-			t.Error("plex.tv transport Proxy is set with no WithTVProxy")
-		}
 	})
 	if got := p.requests(); len(got) != 0 {
 		t.Errorf("proxy from the environment saw %q, want no request", got)

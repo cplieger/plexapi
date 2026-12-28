@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+
+	"github.com/cplieger/go/httpclient/v2"
 )
 
 type paceKey struct{}
@@ -45,5 +47,5 @@ func (t pacedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	return next.RoundTrip(req)
+	return httpclient.WitnessSend(next).RoundTrip(req) // proves which writes never left
 }
