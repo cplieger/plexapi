@@ -234,7 +234,7 @@ A body that begins as Plex's JSON and breaks off later stays a plain decode erro
 | Kind | Word | The call failed because |
 | --- | --- | --- |
 | `KindOutcomeUnknown` | `outcome_unknown` | a track change or `RefreshMetadata` got no clear answer, so Plex may have done it. Repeating a refresh only does the work again. Before you change a track again, read the item |
-| `KindNotSent` | `not_sent` | a track change or `RefreshMetadata` never left: your context had ended before it was sent, no connection came about, the server's certificate was refused, or the connection closed before the request began. It is said only when it is proven, and `httpclient.Unsent(err)` is true for it. If the `Transport` of a client of your own is not an `*http.Transport`, a write counts as not sent only when yours sends through `httpclient.WitnessSend`. |
+| `KindNotSent` | `not_sent` | a track change or `RefreshMetadata` never left: your context had already ended when you called, no connection came about, the server's certificate was refused, or the connection closed before the request began. It is said only when it is proven, and `httpclient.Unsent(err)` is true for it. If the `Transport` of a client of your own is not an `*http.Transport`, a write counts as not sent only when yours sends through `httpclient.WitnessSend`. |
 | `KindCanceled` | `canceled` | you canceled it |
 | `KindNotAPI` | `not_api` | something else than Plex answers at this address, such as a web page, or a proxy took away the header that marks Plex's answers |
 | `KindUnsupported` | `unsupported` | this server does not serve the route (`ErrRouteNotServed`) |

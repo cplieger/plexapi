@@ -7,9 +7,9 @@ between the version you pin and the one you are moving to, run
 
 ## A proxy function sees where a request goes and nothing else
 
-- **If the function you pass to `WithProxy` or `WithTVProxy` reads the path, the query or a header**, put what it needs into the context of the call. It gets the method, the context, the scheme and the host. `httpclient.ProxyFunc`, `http.ProxyURL` and `http.ProxyFromEnvironment` need no change.
+- **If the function you pass to `WithProxy` or `WithTVProxy` reads the path, the query or a header**, put what it needs, but no key, into the context of the call. It gets the method, the context, the scheme and the host. `httpclient.ProxyFunc`, `http.ProxyURL` and `http.ProxyFromEnvironment` need no change.
 
-A write whose context had ended before it was sent is `not_sent` now. It was `outcome_unknown`.
+A write whose context has already ended when you call is `not_sent` now. It was `outcome_unknown`.
 
 ## A write counts as not sent only when that is proven
 
