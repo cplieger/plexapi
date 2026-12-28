@@ -187,7 +187,7 @@ func TestCountSectionItemsRejectsBadSection(t *testing.T) {
 func TestWithTVHTTPClientOption(t *testing.T) {
 	hc := &http.Client{Timeout: time.Minute}
 	tv := mustTV(t, masked.NewSecret("tok"), WithTVHTTPClient(hc))
-	if tv.httpClient == hc || tv.httpClient.Timeout != hc.Timeout || hc.Transport != nil || hc.CheckRedirect != nil {
+	if tv.httpClient == hc || tv.timeout != time.Minute || hc.Timeout != time.Minute || hc.Transport != nil || hc.CheckRedirect != nil {
 		t.Error("WithTVHTTPClient did not install a copy of the client")
 	}
 }

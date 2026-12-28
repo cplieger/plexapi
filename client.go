@@ -58,6 +58,7 @@ type Client struct {
 	baseURL       *url.URL
 	token         masked.Secret
 	timeout       time.Duration
+	ownTimeout    time.Duration // of a WithHTTPClient client: net/http tells its own timeout from the caller's deadline reliably only right over an *http.Transport
 	maxBody       int64
 	maxListBody   int64
 	maxListRows   int64
@@ -87,7 +88,9 @@ type options struct {
 // Transport (http.DefaultTransport when nil, read at each call) so each call
 // to it first runs the [Paced] wait its request's context carries. hc is
 // never changed, and later changes to its fields do not reach the Client.
-// New refuses it beside WithCACertPEM or a non-nil WithProxy.
+// New refuses it beside WithCACertPEM or a non-nil WithProxy. hc's Timeout bounds each
+// call. Behind a Transport that is no *http.Transport, a write is [KindNotSent] only if
+// that one sends through [httpclient.WitnessSend].
 func WithHTTPClient(hc *http.Client) Option {
 	return func(o *options) { o.httpClient = hc }
 }
@@ -228,13 +231,14 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 		return nil, refuseSetup("WithProxy cannot be combined with WithHTTPClient, whose client brings its own transport")
 	}
 	var base *http.Transport
+	var ownTimeout time.Duration
 	if hc == nil {
 		hc, base, err = newHTTPClient(&o)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		hc = pacedCopy(hc)
+		hc, ownTimeout = pacedCopy(hc), hc.Timeout
 	}
 	if httpclient.CleartextCredentialRisk(parsed) {
 		cmp.Or(o.logger, slog.Default()).Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. " +
@@ -247,6 +251,7 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 		baseTransport: base,
 		logger:        o.logger,
 		timeout:       o.timeout,
+		ownTimeout:    ownTimeout,
 		maxBody:       o.maxBody,
 		maxListBody:   o.maxListBody,
 		maxListRows:   o.maxListRows,
@@ -335,9 +340,11 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	}), base, nil
 }
 
-// pacedCopy is hc's copy for a Client: paced, and following no redirect.
+// pacedCopy is hc's copy for a Client: paced, following no redirect and without the
+// Timeout, which do keeps.
 func pacedCopy(hc *http.Client) *http.Client {
 	c := *hc
+	c.Timeout = 0
 	c.CheckRedirect = httpclient.RefuseAllRedirects
 	c.Transport = pacedTransport{next: c.Transport}
 	return &c
@@ -556,13 +563,27 @@ func transportError(err error) error {
 	return fmt.Errorf("a name did not resolve: %w", reduced)
 }
 
-// do is send under WithTimeout's ceiling, and says whether the error is worth another
-// try: nothing is once the caller's time is over, and a call that only the ceiling ended
-// is.
+// do is send under WithTimeout's ceiling and that of a client of the caller's.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	within, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)
 	defer cancel()
-	err := c.send(within, method, path, kind, maxBytes, result)
+	within, stop := atMost(within, c.ownTimeout)
+	defer stop()
+	return judge(ctx, within, c.send(within, method, path, kind, maxBytes, result))
+}
+
+// atMost is ctx for d at most, or ctx where d is not over 0.
+func atMost(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// judge says whether err, of a call for ctx that ran within a ceiling of its own, is worth
+// another try: nothing is once the caller's time is over, and a call that only the ceiling
+// ended is.
+func judge(ctx, within context.Context, err error) error {
 	switch {
 	case err == nil:
 		return nil

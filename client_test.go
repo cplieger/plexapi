@@ -60,6 +60,34 @@ func TestAHangUpInTheHandshakeIsAskedAgain(t *testing.T) {
 	}
 }
 
+// A client of the app's own ends a call by its Timeout, and the call is worth another try.
+func TestAnOwnClientsTimeoutIsWorthAnotherTry(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(srv.Close)
+	own := &http.Client{Timeout: 20 * time.Millisecond}
+	c, err := New(srv.URL, masked.NewSecret("test-token"), WithHTTPClient(own))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tv, err := NewTV(masked.NewSecret("test-token"), WithTVBaseURL(srv.URL), WithTVHTTPClient(own))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func(context.Context) error{
+		"Plex":    func(ctx context.Context) error { _, err := c.Identity(ctx); return err },
+		"plex.tv": func(ctx context.Context) error { _, err := tv.SharedServers(ctx, "m"); return err },
+	} {
+		if err := call(t.Context()); !httpclient.IsTransient(err) || !httpclient.IsAttemptTimeout(err) {
+			t.Errorf("%s: %v, want an attempt's timeout worth another try", name, err)
+		}
+		late, stop := context.WithTimeout(t.Context(), 5*time.Millisecond)
+		if err := call(late); httpclient.IsTransient(err) {
+			t.Errorf("%s: %v after the caller's own deadline, want a final error", name, err)
+		}
+		stop()
+	}
+}
+
 func TestNewValidation(t *testing.T) {
 	tests := []struct {
 		name    string
