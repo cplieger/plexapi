@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,6 +29,34 @@ func newTestClient(t *testing.T, srv *httptest.Server, opts ...Option) *Client {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// A proxy that restarts takes the connection and closes it before the TLS handshake ends.
+func TestAHangUpInTheHandshakeIsAskedAgain(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	var asked atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			asked.Add(1)
+			_ = c.Close()
+		}
+	}()
+	c, err := New("https://"+l.Addr().String(), masked.NewSecret("test-token"), WithMaxAttempts(3), WithBaseDelay(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Identity(t.Context())
+	if n := asked.Load(); err == nil || n != 3 {
+		t.Errorf("asked %d times, err %v, want 3 times and an error", n, err)
+	}
 }
 
 func TestNewValidation(t *testing.T) {
