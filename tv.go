@@ -80,9 +80,9 @@ func WithTVHTTPClient(hc *http.Client) TVOption {
 
 // WithTVProxy sets the proxy the built-in client asks before each request: a
 // nil URL dials direct. Without it, or with a nil fn, it dials plex.tv direct,
-// whatever the process environment holds. fn is asked with a copy of the
-// request without the credentials WithProxy lists. NewTV refuses a non-nil
-// fn beside WithTVHTTPClient, whose client brings its own transport.
+// whatever the process environment holds. fn is given what WithProxy's
+// is. NewTV refuses a non-nil fn beside WithTVHTTPClient, whose client brings its
+// own transport.
 func WithTVProxy(fn func(*http.Request) (*url.URL, error)) TVOption {
 	return func(t *TV) { t.proxy = fn }
 }
@@ -124,7 +124,7 @@ func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 		t.httpClient = &hc
 		return t, nil
 	}
-	own, err := httpclient.CredentialTransport(httpclient.CredentialConfig{Proxy: redactedProxy(t.proxy)})
+	own, err := httpclient.CredentialTransport(httpclient.CredentialConfig{Proxy: t.proxy})
 	if err != nil {
 		return nil, err
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
@@ -133,7 +134,7 @@ func TestKindOfWithoutAnAnswer(t *testing.T) {
 			return c.DisableSubtitles(t.Context(), 1)
 		}, KindNotSent},
 		"a canceled read":                {func() error { _, err := c.Identity(ended); return err }, KindCanceled},
-		"a canceled track change":        {func() error { return c.DisableSubtitles(ended, 1) }, KindOutcomeUnknown},
+		"a canceled track change":        {func() error { return c.DisableSubtitles(ended, 1) }, KindNotSent},
 		"a read past its deadline":       {func() error { _, err := c.Identity(late); return err }, KindNoAnswer},
 		"a context that ended by itself": {func() error { return context.Canceled }, KindCanceled},
 		"a deadline of another package":  {func() error { return context.DeadlineExceeded }, KindNoAnswer},
@@ -172,12 +173,42 @@ func TestKindOfACallEndedWithAnotherError(t *testing.T) {
 	}
 }
 
+// TestKindOfAnEndedWithTimeout: the transport has the write when the limit ends it.
 func TestKindOfAnEndedWithTimeout(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
-	defer srv.Close()
-	err := newTestClient(t, srv, WithTimeout(20*time.Millisecond)).RefreshMetadata(t.Context(), "1")
-	if KindOf(err) != KindOutcomeUnknown || !strings.HasPrefix(err.Error(), "plexapi: PUT ") || !httpclient.IsAttemptTimeout(err) {
-		t.Errorf("err = %v, kind %v, attempt timeout %v", err, KindOf(err), httpclient.IsAttemptTimeout(err))
+	synctest.Test(t, func(t *testing.T) {
+		waits := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})
+		c, err := New("http://plex.test:32400", masked.NewSecret("test-token"), WithTimeout(20*time.Millisecond), WithHTTPClient(&http.Client{Transport: waits}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.RefreshMetadata(t.Context(), "1")
+		if KindOf(err) != KindOutcomeUnknown || !strings.HasPrefix(err.Error(), "plexapi: PUT ") || !httpclient.IsAttemptTimeout(err) {
+			t.Errorf("err = %v, kind %v, attempt timeout %v", err, KindOf(err), httpclient.IsAttemptTimeout(err))
+		}
+	})
+}
+
+// TestKindOfAWriteEndedInTheWait: nothing left, over a transport of one's own too.
+func TestKindOfAWriteEndedInTheWait(t *testing.T) {
+	sent := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("the write reached the transport")
+		return nil, errors.New("sent")
+	})
+	for name, opts := range map[string][]Option{"built-in transport": nil, "own transport": {WithHTTPClient(&http.Client{Transport: sent})}} {
+		t.Run(name, func(t *testing.T) {
+			c, err := New("http://127.0.0.1:1", masked.NewSecret("test-token"), opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			err = c.DisableSubtitles(Paced(ctx, func(context.Context) { cancel() }), 1)
+			if KindOf(err) != KindNotSent || !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, kind %v, want %v and context.Canceled", err, KindOf(err), KindNotSent)
+			}
+		})
 	}
 }
 
