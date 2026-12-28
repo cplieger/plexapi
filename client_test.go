@@ -46,6 +46,7 @@ func TestAHangUpInTheHandshakeIsAskedAgain(t *testing.T) {
 				return
 			}
 			asked.Add(1)
+			_, _ = c.Read(make([]byte, 4096)) // closing over unread bytes would send a reset
 			_ = c.Close()
 		}
 	}()
