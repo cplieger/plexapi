@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,6 +29,63 @@ func newTestClient(t *testing.T, srv *httptest.Server, opts ...Option) *Client {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// A proxy that restarts takes the connection and closes it before the TLS handshake ends.
+func TestAHangUpInTheHandshakeIsAskedAgain(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	var asked atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			asked.Add(1)
+			_, _ = c.Read(make([]byte, 4096)) // closing over unread bytes would send a reset
+			_ = c.Close()
+		}
+	}()
+	c, err := New("https://"+l.Addr().String(), masked.NewSecret("test-token"), WithMaxAttempts(3), WithBaseDelay(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Identity(t.Context())
+	if n := asked.Load(); err == nil || n != 3 {
+		t.Errorf("asked %d times, err %v, want 3 times and an error", n, err)
+	}
+}
+
+// A client of the app's own ends a call by its Timeout, and the call is worth another try.
+func TestAnOwnClientsTimeoutIsWorthAnotherTry(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(srv.Close)
+	own := &http.Client{Timeout: 20 * time.Millisecond}
+	c, err := New(srv.URL, masked.NewSecret("test-token"), WithHTTPClient(own))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tv, err := NewTV(masked.NewSecret("test-token"), WithTVBaseURL(srv.URL), WithTVHTTPClient(own))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func(context.Context) error{
+		"Plex":    func(ctx context.Context) error { _, err := c.Identity(ctx); return err },
+		"plex.tv": func(ctx context.Context) error { _, err := tv.SharedServers(ctx, "m"); return err },
+	} {
+		if err := call(t.Context()); !httpclient.IsTransient(err) || !httpclient.IsAttemptTimeout(err) {
+			t.Errorf("%s: %v, want an attempt's timeout worth another try", name, err)
+		}
+		late, stop := context.WithTimeout(t.Context(), 5*time.Millisecond)
+		if err := call(late); httpclient.IsTransient(err) {
+			t.Errorf("%s: %v after the caller's own deadline, want a final error", name, err)
+		}
+		stop()
+	}
 }
 
 func TestNewValidation(t *testing.T) {
@@ -518,7 +576,7 @@ func TestWriteReadsPlexsOwnAnswer(t *testing.T) {
 			if got := r.Method + " " + r.RequestURI; got != recorded.Request {
 				t.Errorf("%s was asked %q, want the recorded %q", answer, got, recorded.Request)
 			}
-			recorded.replay(w)
+			writeAnswer(w, recorded)
 		}))
 		t.Cleanup(srv.Close)
 		return newTestClient(t, srv)
@@ -772,6 +830,36 @@ func TestForToken(t *testing.T) {
 	}
 	if !c.Token().Equal(masked.NewSecret("test-token")) {
 		t.Error("original client token mutated")
+	}
+}
+
+func TestACallWithoutADeadlineEndsAfterTwoMinutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		silent := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		c, err := New("https://plex.example", masked.NewSecret("t"), WithHTTPClient(&http.Client{Transport: silent}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		_, err = c.Identity(t.Context())
+		if took := time.Since(start); err == nil || took != 2*time.Minute {
+			t.Errorf("Identity = %v after %v, want an error after 2 min", err, took)
+		}
+	})
+}
+
+// An option of 0 keeps the default.
+func TestALimitOf0KeepsTheDefault(t *testing.T) {
+	srv := answerServer(t, "answer-identity")
+	c := newTestClient(t, srv, WithMaxBodyBytes(0), WithMaxListBodyBytes(0), WithMaxListRows(0))
+	if _, err := c.Identity(t.Context()); err != nil {
+		t.Errorf("Identity = %v, want the answer", err)
+	}
+	if c.maxListBody != DefaultMaxListBodyBytes || c.maxListRows != DefaultMaxListRows {
+		t.Errorf("caps = %d bytes, %d rows, want the defaults", c.maxListBody, c.maxListRows)
 	}
 }
 

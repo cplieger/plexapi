@@ -302,7 +302,7 @@ func TestTVRefusesRedirects(t *testing.T) {
 func TestMaxBodyBytesAtInt64Max(t *testing.T) {
 	answer := loadAnswer(t, "answer-item-present")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(answer.Body))
+		_, _ = w.Write(answer.Body)
 	}))
 	defer srv.Close()
 	c, err := New(srv.URL, masked.NewSecret("tok"), WithMaxBodyBytes(math.MaxInt64))

@@ -2,7 +2,6 @@ package plexapi_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -18,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cplieger/go/apptest/fixtures"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/plexapi/v4"
 	"github.com/cplieger/plexapi/v4/plextest"
@@ -39,23 +39,8 @@ func client(t *testing.T, s *plextest.Server) *plexapi.Client {
 // and status included.
 func captured(t *testing.T, name string) plextest.Answer {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "answers", name+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec struct {
-		Headers map[string]string `json:"headers"`
-		Body    string            `json:"body"`
-		Status  int               `json:"status"`
-	}
-	if err := json.Unmarshal(b, &rec); err != nil {
-		t.Fatalf("%s: %v", name, err)
-	}
-	h := http.Header{}
-	for k, v := range rec.Headers {
-		h.Set(k, v)
-	}
-	return plextest.Answer{Header: h, Body: rec.Body, Status: rec.Status}
+	a := fixtures.Load(t, os.DirFS("testdata/answers"), name+".json")
+	return plextest.Answer{Header: a.Header, Body: string(a.Body), Status: a.Status}
 }
 
 func episode(k int, updated int64) plexapi.Item {

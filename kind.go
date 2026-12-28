@@ -17,7 +17,7 @@ type ErrorKind int
 const (
 	KindUnknown        ErrorKind = iota // nil, or an error no other kind names, such as an [InputError]
 	KindOutcomeUnknown                  // a track change or RefreshMetadata got no clear answer, so Plex may have done it; read the item before you change a track again
-	KindNotSent                         // a track change or RefreshMetadata found no connection, so Plex got nothing
+	KindNotSent                         // a track change or RefreshMetadata never left, as httpclient.Unsent proves, so Plex got nothing
 	KindCanceled                        // the caller canceled the call
 	KindNotAPI                          // something else than Plex answers at this address
 	KindUnsupported                     // ErrRouteNotServed: this server does not serve the route
@@ -100,20 +100,10 @@ func unanswered(method string, err error) ErrorKind {
 		}
 		return KindNoAnswer
 	}
-	switch httpclient.CauseOf(err) {
-	case httpclient.CauseDNS, httpclient.CauseRefused: // a TLS failure can come after the request
+	if httpclient.Unsent(err) {
 		return KindNotSent
 	}
 	return KindOutcomeUnknown
-}
-
-// ownError is err, or ctx's error when the caller ended ctx with a cause, such as the
-// refused connection of another call: net/http hands that over as this call's error.
-func ownError(ctx context.Context, err error) error {
-	if ended := ctx.Err(); ended != nil && context.Cause(ctx) != ended { //nolint:errorlint // Cause is Err itself without a cause of the caller's
-		return ended
-	}
-	return err
 }
 
 func (e *UnknownAnswerError) kind() ErrorKind {

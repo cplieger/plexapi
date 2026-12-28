@@ -58,6 +58,7 @@ type Client struct {
 	baseURL       *url.URL
 	token         masked.Secret
 	timeout       time.Duration
+	ownTimeout    time.Duration // of a WithHTTPClient client: net/http tells its own timeout from the caller's deadline reliably only right over an *http.Transport
 	maxBody       int64
 	maxListBody   int64
 	maxListRows   int64
@@ -78,7 +79,6 @@ type options struct {
 	maxBody     int64
 	maxListBody int64
 	maxListRows int64
-	caSet       bool
 }
 
 // WithHTTPClient supplies a caller-owned *http.Client in place of the
@@ -88,7 +88,9 @@ type options struct {
 // Transport (http.DefaultTransport when nil, read at each call) so each call
 // to it first runs the [Paced] wait its request's context carries. hc is
 // never changed, and later changes to its fields do not reach the Client.
-// New refuses it beside WithCACertPEM or a non-nil WithProxy.
+// New refuses it beside WithCACertPEM or a non-nil WithProxy. hc's Timeout bounds each
+// call. Behind a Transport that is no *http.Transport, a write is [KindNotSent] only if
+// that one sends through [httpclient.WitnessSend].
 func WithHTTPClient(hc *http.Client) Option {
 	return func(o *options) { o.httpClient = hc }
 }
@@ -110,7 +112,7 @@ func WithProxy(fn func(*http.Request) (*url.URL, error)) Option {
 // CA file with errors that name the setting and never the path. An empty pem,
 // or pinning beside WithHTTPClient, is an error at construction.
 func WithCACertPEM(pem []byte) Option {
-	return func(o *options) { o.caPEM, o.caSet = pem, true }
+	return func(o *options) { o.caPEM = append([]byte{}, pem...) } // nil means no option
 }
 
 // WithMaxAttempts sets the built-in retry loop's TOTAL number of attempts per
@@ -222,22 +224,26 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 	}
 
 	hc := o.httpClient
-	if hc != nil && o.caSet {
+	if hc != nil && o.caPEM != nil {
 		return nil, refuseSetup("WithCACertPEM cannot be combined with WithHTTPClient, whose client brings its own transport")
 	}
 	if hc != nil && o.proxy != nil {
 		return nil, refuseSetup("WithProxy cannot be combined with WithHTTPClient, whose client brings its own transport")
 	}
 	var base *http.Transport
+	var ownTimeout time.Duration
 	if hc == nil {
 		hc, base, err = newHTTPClient(&o)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		hc = pacedCopy(hc)
+		hc, ownTimeout = pacedCopy(hc), hc.Timeout
 	}
-	warnIfPlaintextURL(cmp.Or(o.logger, slog.Default()), parsed)
+	if httpclient.CleartextCredentialRisk(parsed) {
+		cmp.Or(o.logger, slog.Default()).Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. " +
+			"Front Plex with a TLS proxy and use https:// for off-LAN deployments.")
+	}
 	return &Client{
 		baseURL:       parsed,
 		token:         token,
@@ -245,6 +251,7 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 		baseTransport: base,
 		logger:        o.logger,
 		timeout:       o.timeout,
+		ownTimeout:    ownTimeout,
 		maxBody:       o.maxBody,
 		maxListBody:   o.maxListBody,
 		maxListRows:   o.maxListRows,
@@ -312,17 +319,12 @@ var bodyStallTimeout = 30 * time.Second
 // newHTTPClient puts the pacer under the retry round-tripper, so each retry
 // waits as the first attempt does.
 func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
-	var base *http.Transport
-	if o.caSet {
-		tr, err := httpclient.CATransport(o.caPEM, httpclient.WithProxy(redactedProxy(o.proxy)))
-		if err != nil {
-			return nil, nil, refuseSetup("pinning Plex CA: %w", err)
-		}
-		base = tr
-	} else {
-		base = httpclient.Transport(httpclient.WithProxy(redactedProxy(o.proxy)))
+	base, err := httpclient.CredentialTransport(httpclient.CredentialConfig{
+		Proxy: redactedProxy(o.proxy), CAPEM: o.caPEM, HeaderTimeout: perAttemptHeaderTimeout,
+	})
+	if err != nil {
+		return nil, nil, refuseSetup("pinning Plex CA: %w", err)
 	}
-	base.ResponseHeaderTimeout = perAttemptHeaderTimeout
 
 	// 0 reaches the round-tripper as "unset, take the default 3", so
 	// WithMaxAttempts's "1 disables retries" has to map to -1, not to 0.
@@ -338,9 +340,11 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 	}), base, nil
 }
 
-// pacedCopy is hc's copy for a Client: paced, and following no redirect.
+// pacedCopy is hc's copy for a Client: paced, following no redirect and without the
+// Timeout, which do keeps.
 func pacedCopy(hc *http.Client) *http.Client {
 	c := *hc
+	c.Timeout = 0
 	c.CheckRedirect = httpclient.RefuseAllRedirects
 	c.Transport = pacedTransport{next: c.Transport}
 	return &c
@@ -375,18 +379,6 @@ func usable(token masked.Secret) bool {
 func isLoopback(host string) bool {
 	ip, err := netip.ParseAddr(host)
 	return host == "localhost" || err == nil && ip.IsLoopback()
-}
-
-// warnIfPlaintextURL emits one construction-time warning when the server
-// URL is http:// to a non-loopback, non-docker-short-name host. A dotless
-// hostname is treated as a docker network name and stays quiet.
-func warnIfPlaintextURL(logger *slog.Logger, u *url.URL) {
-	host := u.Hostname()
-	if u.Scheme != "http" || isLoopback(host) || !strings.ContainsAny(host, ".:") {
-		return
-	}
-	logger.Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. " +
-		"Front Plex with a TLS proxy and use https:// for off-LAN deployments.")
 }
 
 // serverRoute resolves ref against the server root: dot segments go and escapes stay, so
@@ -571,13 +563,27 @@ func transportError(err error) error {
 	return fmt.Errorf("a name did not resolve: %w", reduced)
 }
 
-// do is send under WithTimeout's ceiling, and says whether the error is worth another
-// try: nothing is once the caller's time is over, and a call that only the ceiling ended
-// is.
+// do is send under WithTimeout's ceiling and that of a client of the caller's.
 func (c *Client) do(ctx context.Context, method, path string, kind callKind, maxBytes int64, result any) error {
 	within, cancel := httpclient.ContextWithDefaultTimeout(ctx, c.timeout)
 	defer cancel()
-	err := c.send(within, method, path, kind, maxBytes, result)
+	within, stop := atMost(within, c.ownTimeout)
+	defer stop()
+	return judge(ctx, within, c.send(within, method, path, kind, maxBytes, result))
+}
+
+// atMost is ctx for d at most, or ctx where d is not over 0.
+func atMost(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// judge says whether err, of a call for ctx that ran within a ceiling of its own, is worth
+// another try: nothing is once the caller's time is over, and a call that only the ceiling
+// ended is.
+func judge(ctx, within context.Context, err error) error {
 	switch {
 	case err == nil:
 		return nil
@@ -617,7 +623,6 @@ func (c *Client) send(ctx context.Context, method, path string, kind callKind, m
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		err = ownError(ctx, err)
 		return fail(unanswered(method, err), "%s %s: %w", method, route, transportError(err))
 	}
 	defer resp.Body.Close()
@@ -636,7 +641,7 @@ func (c *Client) send(ctx context.Context, method, path string, kind callKind, m
 		httpclient.DrainClose(resp.Body)
 		return err
 	}
-	return c.decodeBody(ctx, method, route, resp.Body, maxBytes, result)
+	return c.decodeBody(method, route, resp.Body, maxBytes, result)
 }
 
 // live is false once ctx has ended, and for a deadline already past before its
@@ -671,7 +676,7 @@ func refuseForeign(method, route string, resp *http.Response) error {
 // error is a transfer that failed, whatever the decoder made of the bytes;
 // then the decoder. An empty body decodes to nothing, since some Plex
 // endpoints answer 200 with no payload.
-func (c *Client) decodeBody(ctx context.Context, method, route string, body io.Reader, maxBytes int64, result any) error {
+func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64, result any) error {
 	// The probe reads one byte past the cap to detect an over-cap body. At the
 	// int64 maximum maxBytes+1 would wrap negative, which reads as no bytes.
 	limit := maxBytes
@@ -692,9 +697,6 @@ func (c *Client) decodeBody(ctx context.Context, method, route string, body io.R
 	// read error is taken after it, so a failure it meets counts too.
 	_, _ = io.Copy(io.Discard, cr)
 	readErr := cr.err
-	if readErr != nil {
-		readErr = ownError(ctx, readErr)
-	}
 	if cr.n > maxBytes {
 		cmp.Or(c.logger, slog.Default()).Warn("plexapi: response exceeded read cap",
 			"method", method, "route", route, "cap_bytes", maxBytes)

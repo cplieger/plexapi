@@ -5,6 +5,10 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A write counts as not sent only when that is proven
+
+- **If you pass a client whose `Transport` is a type of your own**, one for logs or traces for example, put `httpclient.WitnessSend` around the `*http.Transport` inside it. Without it, a track change or a refresh that found no connection now says `outcome_unknown`, because nothing shows what your type did with the request.
+
 ## An address or a token that cannot work is refused by New
 
 `New` reads the server's address with httpclient's `ParseBaseURL`. The error is an `*InputError` that holds an `*httpclient.BaseURLError`, whose `Reason` is one word for your settings page.

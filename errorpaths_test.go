@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/masked"
@@ -184,9 +185,9 @@ func TestCountSectionItemsRejectsBadSection(t *testing.T) {
 }
 
 func TestWithTVHTTPClientOption(t *testing.T) {
-	hc := &http.Client{}
+	hc := &http.Client{Timeout: time.Minute}
 	tv := mustTV(t, masked.NewSecret("tok"), WithTVHTTPClient(hc))
-	if hc.Transport = http.DefaultTransport; tv.httpClient == nil || tv.httpClient == hc || tv.httpClient.Transport != nil {
+	if tv.httpClient == hc || tv.timeout != time.Minute || hc.Timeout != time.Minute || hc.Transport != nil || hc.CheckRedirect != nil {
 		t.Error("WithTVHTTPClient did not install a copy of the client")
 	}
 }

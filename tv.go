@@ -1,6 +1,7 @@
 package plexapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -66,6 +67,7 @@ type TV struct {
 	httpClient *http.Client
 	proxy      func(*http.Request) (*url.URL, error)
 	base       string
+	timeout    time.Duration // of the client, as Client.ownTimeout
 }
 
 // TVOption configures NewTV.
@@ -117,15 +119,17 @@ func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 			return nil, refuseSetup("WithTVProxy cannot be combined with WithTVHTTPClient, whose client brings its own transport")
 		}
 		hc := *t.httpClient
-		hc.CheckRedirect = httpclient.RefuseAllRedirects
+		hc.Transport, hc.CheckRedirect = httpclient.WitnessSend(cmp.Or(hc.Transport, http.DefaultTransport)), httpclient.RefuseAllRedirects
+		t.timeout, hc.Timeout = hc.Timeout, 0
 		t.httpClient = &hc
 		return t, nil
 	}
-	t.httpClient = &http.Client{
-		Transport:     httpclient.Transport(httpclient.WithProxy(redactedProxy(t.proxy))),
-		Timeout:       30 * time.Second,
-		CheckRedirect: httpclient.RefuseAllRedirects,
+	own, err := httpclient.CredentialTransport(httpclient.CredentialConfig{Proxy: redactedProxy(t.proxy)})
+	if err != nil {
+		return nil, err
 	}
+	t.timeout = 30 * time.Second
+	t.httpClient = &http.Client{Transport: httpclient.WitnessSend(own), CheckRedirect: httpclient.RefuseAllRedirects}
 	return t, nil
 }
 
@@ -134,6 +138,13 @@ func NewTV(token masked.Secret, opts ...TVOption) (*TV, error) {
 // plex.tv sometimes returns instead of an empty <MediaContainer/>) yields
 // zero servers, not a parse error.
 func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]SharedServer, error) {
+	within, stop := atMost(ctx, t.timeout)
+	defer stop()
+	servers, err := t.sharedServers(within, machineIdentifier)
+	return servers, judge(ctx, within, err)
+}
+
+func (t *TV) sharedServers(ctx context.Context, machineIdentifier string) ([]SharedServer, error) {
 	apiPath := "/api/servers/" + url.PathEscape(machineIdentifier) + "/shared_servers"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.base+apiPath, http.NoBody)
 	if err != nil {
@@ -144,7 +155,6 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		err = ownError(ctx, err)
 		return nil, fail(unanswered(http.MethodGet, err), "plex.tv shared_servers: %w", httpclient.LogSafeError(err))
 	}
 	defer resp.Body.Close()
@@ -160,7 +170,6 @@ func (t *TV) SharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 				Method: http.MethodGet, Path: sharedServersRoute, Limit: DefaultMaxBodyBytes,
 			}
 		}
-		err = ownError(ctx, err)
 		return nil, fail(unanswered(http.MethodGet, err), "plex.tv shared_servers: reading body: %w", httpclient.LogSafeError(err))
 	}
 	if len(body) == 0 {

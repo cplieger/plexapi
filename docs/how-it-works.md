@@ -52,11 +52,11 @@ The token grants full access to the server. On every request the client applies 
 
 No client follows a redirect, one you pass with `WithHTTPClient` or `WithTVHTTPClient` included, because Go forwards custom headers to another server. The error says that the server sends you on, and not where to. The built-in transport hands the `WithProxy` and `WithTVProxy` functions a copy of the request without the `X-Plex-Token` header or its query string. The path is kept as written, so a credential pasted into a route segment still reaches them. The request sent keeps every credential. A `WithObserver` observer gets no request at all: its records carry the attempt's number, timing, status and error, the error as httpclient's `LogSafeError` renders it.
 
-With a pinned CA, TLS verification stays on, trusts only the CA you supply and requires TLS 1.2 or later. The built-in transport has no option that turns verification off.
+The built-in transport requires TLS 1.2 or later. With a pinned CA, verification stays on and trusts only the CA you supply. No option turns verification off. While Go's own HTTP/2 log is on (`GODEBUG=http2debug=1`), the transport speaks HTTP/1.1 only, because that log would print the token.
 
 The CA pin, the retries and the per-attempt timeout belong to the built-in transport. A client you pass with `WithHTTPClient` replaces all three, so that client must verify TLS itself. The five protections in the list above and the plain-HTTP warning still apply, because the client applies them itself, outside any transport.
 
-`New` logs one warning when the base URL is plain `http://` to a host that is not local, because the token would travel unencrypted. `localhost`, a loopback IP address and a hostname without a dot, such as a Docker container name, count as local. For a server reached from outside your network, put a TLS proxy in front of Plex and use `https://`.
+`New` logs one warning when the base URL is plain `http://` to a host that is not local, because the token would travel unencrypted. `localhost`, a loopback IP address, `0.0.0.0`, a hostname without a dot, such as a Docker container name, and the names Docker and Podman give their own host count as local. For a server reached from outside your network, put a TLS proxy in front of Plex and use `https://`.
 
 ## Retries and timeouts
 
@@ -234,7 +234,7 @@ A body that begins as Plex's JSON and breaks off later stays a plain decode erro
 | Kind | Word | The call failed because |
 | --- | --- | --- |
 | `KindOutcomeUnknown` | `outcome_unknown` | a track change or `RefreshMetadata` got no clear answer, so Plex may have done it. Repeating a refresh only does the work again. Before you change a track again, read the item |
-| `KindNotSent` | `not_sent` | a track change or `RefreshMetadata` found no connection, so Plex got nothing |
+| `KindNotSent` | `not_sent` | a track change or `RefreshMetadata` never left: no connection came about, the server's certificate was refused, or the connection closed before the request began. It is said only when it is proven, and `httpclient.Unsent(err)` is true for it. If the `Transport` of a client of your own is not an `*http.Transport`, a write counts as not sent only when yours sends through `httpclient.WitnessSend`. |
 | `KindCanceled` | `canceled` | you canceled it |
 | `KindNotAPI` | `not_api` | something else than Plex answers at this address, such as a web page, or a proxy took away the header that marks Plex's answers |
 | `KindUnsupported` | `unsupported` | this server does not serve the route (`ErrRouteNotServed`) |
