@@ -30,10 +30,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/core/masked/maskedtest"
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/masked"
-	"github.com/cplieger/go/masked/maskedtest"
-	"github.com/cplieger/go/slogx/capture"
 )
 
 // logLines renders each captured record with its inherited and grouped

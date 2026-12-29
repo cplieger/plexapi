@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 )
 
 // recordingProxy is a forward proxy that records each request's method and

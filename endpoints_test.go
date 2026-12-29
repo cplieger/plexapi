@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cplieger/go/core/masked"
+	"github.com/cplieger/go/core/masked/maskedtest"
+	"github.com/cplieger/go/core/xmlx"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/masked"
-	"github.com/cplieger/go/masked/maskedtest"
-	"github.com/cplieger/go/xmlx"
 )
 
 // pastTheEnd is what the measured server answers a paged request whose start
