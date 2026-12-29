@@ -301,6 +301,60 @@ func TestShapeSession(t *testing.T) {
 	shape(t, "session", do(t, s, "GET /status/sessions", true), want, "Metadata")
 }
 
+// TestShapeBelowAShow holds the seasons and episodes the fake finds by their parents'
+// keys to what a Plex server with two shows answered (testdata/README.md).
+func TestShapeBelowAShow(t *testing.T) {
+	s := plextest.New(t)
+	s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeShow})
+	items := []plexapi.Item{{RatingKey: "1", Type: "show"}, {RatingKey: "10", Type: "show"}}
+	for _, name := range []string{"children-show.json", "children-one-season.json", "leaves-show.json"} {
+		var typed envelope
+		decodeNumbers(t, readFixture(t, name), &typed)
+		items = append(items, typed.MediaContainer.Metadata...)
+	}
+	s.SetItems("1", items...)
+	const window = "?X-Plex-Container-Start="
+	for name, line := range map[string]string{
+		"children-show.json":        "GET /library/metadata/1/children",
+		"children-one-season.json":  "GET /library/metadata/10/children",
+		"children-season.json":      "GET /library/metadata/2/children",
+		"children-show-window.json": "GET /library/metadata/1/children" + window + "0&X-Plex-Container-Size=1",
+		"leaves-show.json":          "GET /library/metadata/1/allLeaves",
+		"leaves-show-window.json":   "GET /library/metadata/1/allLeaves" + window + "2&X-Plex-Container-Size=2",
+		"leaves-season.json":        "GET /library/metadata/2/allLeaves",
+	} {
+		t.Run(name, func(t *testing.T) { shape(t, name, do(t, s, line, true), readFixture(t, name), "Metadata") })
+	}
+	for line, status := range map[string]int{
+		"GET /library/metadata/3/children":  http.StatusBadRequest,
+		"GET /library/metadata/99/children": http.StatusNotFound,
+	} {
+		if got := do(t, s, line, true); got.status != status || got.header.Get("X-Plex-Protocol") != "1.0" {
+			t.Errorf("%s = %d %v, want a marked %d", line, got.status, got.header, status)
+		}
+	}
+}
+
+func TestAccounts(t *testing.T) {
+	s := plextest.New(t)
+	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct {
+		MediaContainer struct{ Account []plexapi.Account }
+	}
+	decodeNumbers(t, readFixture(t, "accounts.json"), &recorded)
+	if got, err := c.Accounts(t.Context()); err != nil || !slices.Equal(got, recorded.MediaContainer.Account) {
+		t.Errorf("Accounts() of a new server = %v, %v; want the recorded %v", got, err, recorded.MediaContainer.Account)
+	}
+	want := []plexapi.Account{{ID: 1, Name: "alice"}, {ID: 7, Name: "bob"}}
+	s.SetAccounts(want...)
+	if got, err := c.Accounts(t.Context()); err != nil || !slices.Equal(got, want) {
+		t.Errorf("Accounts() = %v, %v; want %v", got, err, want)
+	}
+}
+
 func TestListingGUIDsOnlyWhenAsked(t *testing.T) {
 	s := plextest.New(t)
 	s.SetSections(plexapi.Section{Key: "1", Type: "movie"})

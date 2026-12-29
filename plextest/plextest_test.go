@@ -438,7 +438,8 @@ func TestUnmodelled(t *testing.T) {
 	}{
 		{"GET /library/all?file=x", nil, "GET /library/all"},
 		{"GET /library/all?guid=plex%3A%2F%2Fmovie%2F1", nil, "GET /library/all"},
-		{"GET /library/metadata/11/children", nil, "GET /library/metadata/<k>/children"},
+		{"GET /library/metadata/11/children?includeGuids=1", nil, "query term 1 of GET /library/metadata/<k>/children"},
+		{"GET /library/metadata/11/allLeaves?sort=index:asc", nil, "query term 1 of GET /library/metadata/<k>/allLeaves"},
 		{"PUT /library/parts/10?subtitleStreamID=1&allParts=1", nil, "PUT /library/parts/<id>"},
 		{"GET /statistics/resources?timespan=6", nil, "GET /statistics/resources"},
 		{"GET /library/sections/3/all", nil, "a listing of a \"artist\" section"},

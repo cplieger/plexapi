@@ -509,9 +509,8 @@ var (
 	notRequests    = []string{"BaseTransport", "BaseURL", "ForToken", "Get", "GetInto", "RedirectPolicy", "Token"}
 	rawBuilders    = []string{"RawListPath", "RawPath"}
 	scriptOnlyRows = []string{
-		"Accounts", "Activities", "AdminAccount", "AllLeaves", "Children", "DisableSubtitles", "ItemsByGUID", "Providers",
-		"SetAudioStream", "SetSubtitleStream", "ShowForEpisodeGUID", "StatisticsBandwidth", "StatisticsResources",
-		"UpdateStatus", "path AllLeavesPath", "path ChildrenPath",
+		"Activities", "DisableSubtitles", "ItemsByGUID", "Providers", "SetAudioStream", "SetSubtitleStream",
+		"ShowForEpisodeGUID", "StatisticsBandwidth", "StatisticsResources", "UpdateStatus",
 	}
 )
 
@@ -672,7 +671,8 @@ func TestEveryTypedCallIsModelledOrScripted(t *testing.T) {
 			// Six items and six plays under a page cap of 5, so every call
 			// that pages reads a second page.
 			s.SetPageCap(5)
-			s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie})
+			s.SetSections(plexapi.Section{Key: "1", Type: plexapi.SectionTypeMovie}, plexapi.Section{Key: "2", Type: plexapi.SectionTypeShow})
+			s.SetItems("2", plexapi.Item{RatingKey: "20", Type: "show"})
 			items := make([]plexapi.Item, 6)
 			plays := make([]plexapi.HistoryEntry, 6)
 			for i := range items {

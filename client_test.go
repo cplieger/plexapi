@@ -202,6 +202,42 @@ func TestNewRejectsEmptyCAPEM(t *testing.T) {
 	}
 }
 
+func TestGetWithoutAResultIgnoresTheBody(t *testing.T) {
+	c, err := New(rawServer(t, answer200("application/json", "not json")), masked.NewSecret("test-token"), WithMaxAttempts(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), "/do-something", nil); err != nil {
+		t.Errorf("Get with a nil result = %v, want the body ignored", err)
+	}
+}
+
+// An answer of plex.tv is read up to its cap, that byte included. It is XML, and
+// plexapi asks for that. The filling is comments, since one token has a cap of its own.
+func TestSharedServersReadsAnAnswerOfExactlyTheCap(t *testing.T) {
+	const head, tail, comment = "<MediaContainer>", "</MediaContainer>", "<!---->"
+	fill := DefaultMaxBodyBytes - len(head) - len(tail)
+	const block = 4096
+	filled := func(n int) string { return "<!--" + strings.Repeat("a", n-len(comment)) + "-->" }
+	body := head + strings.Repeat(filled(block), fill/block-1) + filled(block+fill%block) + tail
+	if len(body) != DefaultMaxBodyBytes {
+		t.Fatalf("Setup: %d bytes, want %d", len(body), DefaultMaxBodyBytes)
+	}
+	accept := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accept <- r.Header.Get("Accept")
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	servers, err := mustTV(t, masked.NewSecret("tok"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+	if err != nil || len(servers) != 0 {
+		t.Errorf("SharedServers() = %v, %v; want none and no error", servers, err)
+	}
+	if got := <-accept; got != "application/xml" {
+		t.Errorf("Accept = %q, want application/xml", got)
+	}
+}
+
 // TestTokenTravelsInHeaderOnly pins the token-confidentiality contract:
 // X-Plex-Token is a header, the URL never carries it.
 func TestTokenTravelsInHeaderOnly(t *testing.T) {

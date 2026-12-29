@@ -7,8 +7,8 @@
 // bubble and uses it. Every request needs the header X-Plex-Token: Token.
 //
 // The setters take plexapi's own types and store deep copies, from which
-// the fake serves the identity, the sections, their listings, the
-// item by key and its refresh, the sessions and the history, in Plex's
+// the fake serves the identity, the sections, their listings, the item by key
+// and its refresh, what lies below it, the accounts, the sessions and the history, in Plex's
 // shape for each endpoint. A TranscodeSession flag or a Part.File with no
 // wire form fails the test at its setter.
 //
