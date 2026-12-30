@@ -61,6 +61,7 @@ type Server struct {
 	sections []plexapi.Section
 	sessions []plexapi.Item
 	history  []plexapi.HistoryEntry
+	accounts []plexapi.Account
 	identity plexapi.ServerIdentity
 	pageCap  int
 	mu       sync.Mutex
@@ -87,6 +88,7 @@ func New(tb testing.TB) *Server {
 		tb:       tb,
 		done:     make(chan struct{}),
 		identity: plexapi.ServerIdentity{MachineIdentifier: "plextest"},
+		accounts: []plexapi.Account{{ID: 1, Name: "Administrator"}},
 		items:    map[string][]plexapi.Item{},
 		answers:  map[string]Answer{},
 		queues:   map[string]*queue{},

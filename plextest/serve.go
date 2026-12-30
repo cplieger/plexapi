@@ -19,6 +19,7 @@ import (
 // plexapi: answer-route-missing.json, answer-held-key-no-token.json).
 const (
 	notFoundBody     = "<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>"
+	badRequestBody   = "<html><head><title>Bad Request</title></head><body><h1>400 Bad Request</h1></body></html>"
 	unauthorizedBody = "<html><head><title>Unauthorized</title></head><body><h1>401 Unauthorized</h1></body></html>"
 )
 
@@ -31,6 +32,9 @@ const (
 	listingRoute
 	metadataRoute
 	refreshRoute
+	childrenRoute
+	leavesRoute
+	accountsRoute
 	sessionsRoute
 	historyRoute
 	scriptOnlyRoute
@@ -55,12 +59,12 @@ const (
 var dataRoutes = map[string]routeKind{
 	"GET /":                            identityRoute,
 	"GET /library/sections":            sectionsRoute,
+	"GET /accounts":                    accountsRoute,
 	"GET /status/sessions":             sessionsRoute,
 	"GET /status/sessions/history/all": historyRoute,
 }
 
 var scriptOnly = map[string]bool{
-	"GET /accounts":             true,
 	"GET /media/providers":      true,
 	"GET /statistics/resources": true,
 	"GET /statistics/bandwidth": true,
@@ -112,8 +116,10 @@ func classifyMetadata(method, rest string) route {
 		return route{kind: metadataRoute, key: key}
 	case method == http.MethodPut && sub == "refresh":
 		return route{kind: refreshRoute, key: key}
-	case method == http.MethodGet && (sub == "children" || sub == "allLeaves"):
-		return route{kind: scriptOnlyRoute, key: key, template: "GET /library/metadata/<k>/" + sub}
+	case method == http.MethodGet && sub == "children":
+		return route{kind: childrenRoute, key: key}
+	case method == http.MethodGet && sub == "allLeaves":
+		return route{kind: leavesRoute, key: key}
 	}
 	return route{}
 }
@@ -180,6 +186,7 @@ var queryless = map[routeKind]string{
 	sectionsRoute: "GET /library/sections",
 	metadataRoute: "GET /library/metadata/<k>",
 	refreshRoute:  "PUT /library/metadata/<k>/refresh",
+	accountsRoute: "GET /accounts",
 	sessionsRoute: "GET /status/sessions",
 }
 
@@ -191,11 +198,7 @@ func (s *Server) data(rt route, r *http.Request) Answer {
 	case identityRoute:
 		return s.encode(map[string]any{"MediaContainer": project(s.identity)})
 	case sectionsRoute:
-		rows := make([]any, len(s.sections))
-		for i, sec := range s.sections {
-			rows[i] = project(sec)
-		}
-		return s.encode(container(rows, "Directory", nil))
+		return s.encode(container(rowsOf(s.sections, func(v *plexapi.Section) map[string]any { return project(*v) }), "Directory", nil))
 	case listingRoute:
 		return s.listing(rt.key, r)
 	case metadataRoute:
@@ -209,18 +212,26 @@ func (s *Server) data(rt route, r *http.Request) Answer {
 			return own(http.StatusNotFound, notFoundBody)
 		}
 		return own(http.StatusOK, "")
+	case childrenRoute, leavesRoute:
+		return s.below(rt, r)
+	case accountsRoute:
+		return s.encode(container(rowsOf(s.accounts, func(v *plexapi.Account) map[string]any { return project(*v) }), "Account", nil))
 	case sessionsRoute:
-		rows := make([]any, len(s.sessions))
-		for i := range s.sessions {
-			rows[i] = sessionRow(&s.sessions[i])
-		}
-		return s.encode(container(rows, "Metadata", nil))
+		return s.encode(container(rowsOf(s.sessions, sessionRow), "Metadata", nil))
 	case historyRoute:
 		return s.historyPage(r)
 	case scriptOnlyRoute:
 		return s.unmodelled(rt.template)
 	}
 	return own(http.StatusNotFound, notFoundBody)
+}
+
+func rowsOf[T any](list []T, row func(*T) map[string]any) []any {
+	rows := make([]any, len(list))
+	for i := range list {
+		rows[i] = row(&list[i])
+	}
+	return rows
 }
 
 type window struct {
@@ -472,6 +483,76 @@ func (s *Server) listing(key string, r *http.Request) Answer {
 		rows = append(rows, catalogRow(it, false, guids))
 	}
 	return s.encode(page(rows, len(items), w))
+}
+
+// below answers /children and /allLeaves from the parents' keys the items carry.
+func (s *Server) below(rt route, r *http.Request) Answer {
+	template := "GET /library/metadata/<k>/children"
+	if rt.kind == leavesRoute {
+		template = "GET /library/metadata/<k>/allLeaves"
+	}
+	w, a, ok := s.check(r, parseQuery(r.URL.RawQuery), rules{
+		template: template, params: map[string]func(string) bool{startParam: isRowCount, sizeParam: isRowCount},
+	})
+	if !ok {
+		return a
+	}
+	of, ok := s.item(rt)
+	if !ok {
+		return own(http.StatusNotFound, notFoundBody)
+	}
+	var items []*plexapi.Item
+	seasons := false
+	switch {
+	case rt.kind == leavesRoute:
+		items = s.where(func(it *plexapi.Item) bool {
+			return it.Type == plexapi.TypeEpisode && it.GrandparentRatingKey == rt.key
+		})
+	case of.Type == typeWords["3"]:
+		items = s.where(func(it *plexapi.Item) bool { return it.Type == plexapi.TypeEpisode && it.ParentRatingKey == rt.key })
+	case of.Type == typeWords["2"]:
+		var whole bool
+		if items, whole = s.seasons(rt.key); !whole {
+			return s.unmodelled("a show with an episode whose season SetItems does not hold")
+		}
+		seasons = true
+	default:
+		return own(http.StatusBadRequest, badRequestBody)
+	}
+	start, end := s.span(len(items), w)
+	rows := make([]any, 0, end-start)
+	for _, it := range items[start:end] {
+		rows = append(rows, catalogRow(it, false, false))
+	}
+	if seasons && len(items) > 1 && !w.asked && len(rows) == len(items) {
+		// Measured: beside several seasons Plex lists and counts an entry for all episodes.
+		all := map[string]any{"key": "/library/metadata/" + rt.key + "/allLeaves", "title": "All episodes"}
+		return s.encode(container(rows, "Metadata", map[string]any{"size": len(rows) + 1, "Directory": []any{all}}))
+	}
+	return s.encode(page(rows, len(items), w))
+}
+
+// seasons reports whether they hold every episode of the show.
+func (s *Server) seasons(show string) (seasons []*plexapi.Item, whole bool) {
+	seasons = s.where(func(it *plexapi.Item) bool { return it.Type == typeWords["3"] && it.ParentRatingKey == show })
+	stray := s.where(func(it *plexapi.Item) bool {
+		return it.GrandparentRatingKey == show && !slices.ContainsFunc(seasons, func(season *plexapi.Item) bool {
+			return season.RatingKey == it.ParentRatingKey
+		})
+	})
+	return seasons, len(stray) == 0
+}
+
+func (s *Server) where(is func(*plexapi.Item) bool) []*plexapi.Item {
+	var out []*plexapi.Item
+	for _, section := range slices.Sorted(maps.Keys(s.items)) {
+		for i := range s.items[section] {
+			if it := &s.items[section][i]; is(it) {
+				out = append(out, it)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) checkListing(r *http.Request, q query, kind string, held bool) (window, Answer, bool) {

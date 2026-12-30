@@ -36,6 +36,23 @@ Recorded on 2026-12-27 against Plex Media Server 1.43.6.11212, a fresh unclaimed
 | `listing-empty-section.json` | `GET /library/sections/2/all?type=1&X-Plex-Container-Start=0&X-Plex-Container-Size=10` | The same for a section holding nothing |
 | `listing-no-match.json` | `GET /library/sections/1/all?type=1&updatedAt>=1798456580&X-Plex-Container-Start=0&X-Plex-Container-Size=10` | The same for a filter no item passes |
 
+## Seasons, episodes and accounts
+
+Recorded on 2026-12-29 against Plex Media Server 1.43.6.11212-fa660d0cd, a fresh unclaimed server with no network. Its show section held a show with two seasons of three episodes (key 1) and one with one season of one episode (key 10), all made up. Each was asked with `Accept: application/json`. `TestShapeBelowAShow` and `TestAccounts` hold `plextest` to them.
+
+| File | Request | What it pins |
+| --- | --- | --- |
+| `children-show.json` | `GET /library/metadata/1/children` | Two seasons, and `size` 3: an `All episodes` entry under `Directory` counts too |
+| `children-one-season.json` | `GET /library/metadata/10/children` | With one season there is no such entry |
+| `children-show-window.json` | `GET /library/metadata/1/children?X-Plex-Container-Start=0&X-Plex-Container-Size=1` | A window counts the seasons alone, `totalSize` 2 |
+| `children-season.json` | `GET /library/metadata/2/children` | A season's episodes, written like listing rows |
+| `leaves-show.json` | `GET /library/metadata/1/allLeaves` | Every episode of both seasons, in order |
+| `leaves-show-window.json` | `GET /library/metadata/1/allLeaves?X-Plex-Container-Start=2&X-Plex-Container-Size=2` | A window across the seasons, `totalSize` 6 |
+| `leaves-season.json` | `GET /library/metadata/2/allLeaves` | A season has no leaves: `size` 0 |
+| `accounts.json` | `GET /accounts` | The owner alone, id 1 |
+
+On the same server `/children` of an episode or a movie answered a marked 400, `/allLeaves` of it `size` 0, and both of a key it does not hold a marked 404.
+
 ## Filter signs
 
 Measured on 2026-12-27 on a second server like the one above, on its film section of 24 films, 15 of them updated at or after the second asked for and 10 after it. The raw answers are not in this repository. Each was asked with `updatedAt<sign>N` beside a window, and `totalSize` read.

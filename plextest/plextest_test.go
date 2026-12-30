@@ -438,7 +438,9 @@ func TestUnmodelled(t *testing.T) {
 	}{
 		{"GET /library/all?file=x", nil, "GET /library/all"},
 		{"GET /library/all?guid=plex%3A%2F%2Fmovie%2F1", nil, "GET /library/all"},
-		{"GET /library/metadata/11/children", nil, "GET /library/metadata/<k>/children"},
+		{"GET /library/metadata/11/children?includeGuids=1", nil, "query term 1 of GET /library/metadata/<k>/children"},
+		{"GET /library/metadata/11/allLeaves?sort=index:asc", nil, "query term 1 of GET /library/metadata/<k>/allLeaves"},
+		{"GET /library/metadata/50/children", nil, "a show with an episode whose season SetItems does not hold"},
 		{"PUT /library/parts/10?subtitleStreamID=1&allParts=1", nil, "PUT /library/parts/<id>"},
 		{"GET /statistics/resources?timespan=6", nil, "GET /statistics/resources"},
 		{"GET /library/sections/3/all", nil, "a listing of a \"artist\" section"},
@@ -505,6 +507,7 @@ func TestUnmodelled(t *testing.T) {
 		t.Run(strings.ReplaceAll(tc.line, "/", "_")+strings.Join(tc.header, "_"), func(t *testing.T) {
 			r := &recorder{TB: t}
 			s := movieServer(r)
+			s.SetItems("lost", plexapi.Item{RatingKey: "50", Type: "show"}, plexapi.Item{RatingKey: "52", Type: "episode", ParentRatingKey: "51", GrandparentRatingKey: "50"})
 			got := do(t, s, tc.line, true, tc.header...)
 			errs := r.errors()
 			if len(errs) != 1 || !strings.Contains(errs[0], tc.verdict+" is not modelled") || got.status != http.StatusInternalServerError || got.header.Get("X-Plex-Protocol") != "1.0" {

@@ -59,6 +59,9 @@ The setters take plexapi's own types and store deep copies, so a test can change
 | `GET /library/sections/<key>/all` | `SetItems` for that key, under the listing rules below. A key no section has gets Plex's marked 404 once its request passes them |
 | `GET /library/metadata/<key>` | The item `SetItems` holds under that rating key, or Plex's marked 404 |
 | `PUT /library/metadata/<key>/refresh` | An empty 200 for a key `SetItems` holds, or Plex's marked 404 |
+| `GET /library/metadata/<key>/children` | The items of `SetItems` whose `ParentRatingKey` is that key: the seasons of a show, the episodes of a season |
+| `GET /library/metadata/<key>/allLeaves` | The items of `SetItems` whose `GrandparentRatingKey` is that key: every episode of a show |
+| `GET /accounts` | `SetAccounts`. Before it, the owner alone, `Account{ID: 1, Name: "Administrator"}`, as on a new server |
 | `GET /status/sessions` | `SetSessions` |
 | `GET /status/sessions/history/all` | `SetHistory`, under the history rules below |
 
@@ -83,6 +86,13 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 - The window is `X-Plex-Container-Start` and `X-Plex-Container-Size`, each a row count in decimal digits within a Go `int`, read from the query or from the headers. When both are present, the query wins and the header is not read. A missing start is 0, and a missing size means every row from the start.
 - `SetPageCap(n)` caps every listing and history page served from data to n rows, an unwindowed one included. A cap of 0 or less removes it. A scripted answer is sent as given.
 - The envelope: `size` counts the rows sent. A request that asks for a window also gets `totalSize`, which counts every match, and `offset`, which echoes the start asked for. A request that asks for no window gets `size` only.
+
+### Seasons and episodes
+
+- `/children` and `/allLeaves` find what lies below a show or a season by the keys your items carry, so give each season its `ParentRatingKey` and each episode its `ParentRatingKey` and `GrandparentRatingKey`. Asking for the seasons of a show whose episodes name a season you did not set fails your test. Rows keep the order you set them in and are written like listing rows.
+- A key `SetItems` does not hold gets Plex's marked 404. `/children` of anything but a show or a season gets a marked 400, and `/allLeaves` of it lists nothing. A season's `/allLeaves` lists nothing either, as Plex answers: read its `/children`.
+- Beside several seasons, Plex lists an entry named `All episodes` under `Directory` and counts it in `size`. The fake does the same. A request with a window gets neither, nor does a page the cap cuts.
+- The window, the page cap and the envelope work as for listings. The two routes take no other query term.
 
 ### History
 
@@ -126,15 +136,15 @@ net/http then frames it as it frames any handler's answer, so the rules of [http
 
 Some requests plexapi can send are not modelled by the fake. Such a request, sent with the fake's token, fails your test with an error that names what to script, and the code under test gets a marked 500, unless a script answers it:
 
-- A route the fake serves only from scripts: `GET /library/metadata/<key>/children`, `GET /library/metadata/<key>/allLeaves`, `GET /library/all` with any query, `PUT /library/parts/<id>`, `GET /accounts`, `GET /media/providers`, `GET /statistics/resources`, `GET /statistics/bandwidth`, `GET /activities`, `GET /updater/status`, `GET /:/prefs` and `GET /identity`.
-- A query term the fake does not model, on any route it serves from data. The error names the first such term by its position, counted from 1, and never its text. Only listings and history model any term:
-  - The window, on both, takes a row count.
+- A route the fake serves only from scripts: `GET /library/all` with any query, `PUT /library/parts/<id>`, `GET /media/providers`, `GET /statistics/resources`, `GET /statistics/bandwidth`, `GET /activities`, `GET /updater/status`, `GET /:/prefs` and `GET /identity`.
+- A query term the fake does not model, on any route it serves from data. The error names the first such term by its position, counted from 1, and never its text. Only listings, history, `/children` and `/allLeaves` model any term:
+  - The window, on all of them, takes a row count.
   - A listing's `type` takes a type the section lists: 1 in a movie section, and 2, 3 or 4 in a show section. Its `sort` takes one `addedAt` or `updatedAt` key, its `file` a path that is valid UTF-8 and not empty, and its `includeGuids` only `1`. Its filters are `addedAt>=` and `updatedAt>=`.
   - History's `sort` takes one `viewedAt` key, and its filter is `viewedAt>=`.
 
   Any other parameter is unmodelled, such as Plex's `id=` filter on a listing or `includePreferences=1` on an item by key. So are a parameter or filter sent twice, a filter whose bound is not a decimal integer, a term that does not decode, and an empty term such as the one a trailing `&` leaves. A bare `?` carries no term.
 - A listing with no `type` in a section the fake does not list, such as an artist or photo section. The error names the section's kind.
-- On a listing or history read, a window header the query does not override, when it is sent twice, whatever its values, or holds no row count. The error names the header.
+- On a read that takes a window, a window header the query does not override, when it is sent twice, whatever its values, or holds no row count. The error names the header.
 
 A route the fake does not serve gets Plex's marked 404 when no script answers it, and your test goes on. A test that expects a 404 from one of the script-only routes, such as a server with no Plex Pass, scripts the 404 itself with the body Plex sends: `<html><head><title>Not Found</title></head><body><h1>404 Not Found</h1></body></html>`.
 

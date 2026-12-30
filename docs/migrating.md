@@ -5,6 +5,11 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## `plextest` answers for seasons, episodes and accounts
+
+- **If a test of yours scripts `/children`, `/allLeaves` or `/accounts`**, nothing changes. You can take the script out: set the show, its seasons and its episodes with `SetItems`, and accounts with `SetAccounts`.
+- **If a test counts on one of these requests to fail it**, look for the request in `Requests()` instead. They answer from data now, and `/accounts` lists the owner before you set anything.
+
 ## The small libraries of cplieger/go are one module, core
 
 `New` takes the `masked.Secret` of `github.com/cplieger/go/core/masked` now. A `Secret` of the old module does not fit.

@@ -31,8 +31,8 @@ func (s *Server) SetSections(sections ...plexapi.Section) {
 }
 
 // SetItems replaces the items of one section. They are the catalog: the
-// section's listings, the item by key and its refresh, and the keys the
-// token check holds. A Part.File that is not UTF-8 fails the test and is
+// section's listings, the item by key and its refresh, what lies below a show
+// or a season, and the keys the token check holds. A Part.File that is not UTF-8 fails the test and is
 // stored empty.
 func (s *Server) SetItems(section string, items ...plexapi.Item) {
 	s.tb.Helper()
@@ -59,6 +59,16 @@ func (s *Server) SetHistory(rows ...plexapi.HistoryEntry) {
 	out := slices.Clone(rows)
 	s.mu.Lock()
 	s.history = out
+	s.mu.Unlock()
+}
+
+// SetAccounts replaces the accounts GET /accounts lists. Before it, the list
+// holds the owner alone, plexapi.Account{ID: 1, Name: "Administrator"}, as on
+// a new server.
+func (s *Server) SetAccounts(accounts ...plexapi.Account) {
+	out := slices.Clone(accounts)
+	s.mu.Lock()
+	s.accounts = out
 	s.mu.Unlock()
 }
 
