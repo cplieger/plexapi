@@ -333,6 +333,22 @@ func TestShapeBelowAShow(t *testing.T) {
 			t.Errorf("%s = %d %v, want a marked %d", line, got.status, got.header, status)
 		}
 	}
+	c, err := plexapi.New("http://plex.test", masked.NewSecret(plextest.Token), plexapi.WithHTTPClient(&http.Client{Transport: s.Transport()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seasons, err := c.Children(t.Context(), "1"); err != nil || len(seasons) != 2 {
+		t.Errorf("Children() = %d seasons, %v; want 2", len(seasons), err)
+	}
+	if episodes, err := c.AllLeaves(t.Context(), "1"); err != nil || len(episodes) != 6 {
+		t.Errorf("AllLeaves() = %d episodes, %v; want 6", len(episodes), err)
+	}
+	s.SetPageCap(1)
+	var capped struct{ MediaContainer map[string]any }
+	decodeNumbers(t, []byte(do(t, s, "GET /library/metadata/1/children", true).body), &capped)
+	if got := capped.MediaContainer; got["size"] != json.Number("1") || got["Directory"] != nil {
+		t.Errorf("a page capped at 1 = %v, want one season and no other entry", got)
+	}
 }
 
 func TestAccounts(t *testing.T) {

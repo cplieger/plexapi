@@ -485,16 +485,15 @@ func (s *Server) listing(key string, r *http.Request) Answer {
 	return s.encode(page(rows, len(items), w))
 }
 
-// below lists the seasons of a show or the episodes of a season (children), or every
-// episode of a show (allLeaves), which the items name by their parents' keys.
+// below answers /children and /allLeaves from the parents' keys the items carry.
 func (s *Server) below(rt route, r *http.Request) Answer {
-	rl := rules{template: "GET /library/metadata/<k>/children", params: map[string]func(string) bool{startParam: isRowCount, sizeParam: isRowCount}}
-	parent := func(it *plexapi.Item) string { return it.ParentRatingKey }
+	template := "GET /library/metadata/<k>/children"
 	if rt.kind == leavesRoute {
-		rl.template = "GET /library/metadata/<k>/allLeaves"
-		parent = func(it *plexapi.Item) string { return it.GrandparentRatingKey }
+		template = "GET /library/metadata/<k>/allLeaves"
 	}
-	w, a, ok := s.check(r, parseQuery(r.URL.RawQuery), rl)
+	w, a, ok := s.check(r, parseQuery(r.URL.RawQuery), rules{
+		template: template, params: map[string]func(string) bool{startParam: isRowCount, sizeParam: isRowCount},
+	})
 	if !ok {
 		return a
 	}
@@ -502,28 +501,58 @@ func (s *Server) below(rt route, r *http.Request) Answer {
 	if !ok {
 		return own(http.StatusNotFound, notFoundBody)
 	}
-	if rt.kind == childrenRoute && of.Type != typeWords["2"] && of.Type != typeWords["3"] {
-		return own(http.StatusBadRequest, badRequestBody)
-	}
 	var items []*plexapi.Item
-	for _, section := range slices.Sorted(maps.Keys(s.items)) {
-		for i := range s.items[section] {
-			if it := &s.items[section][i]; parent(it) == rt.key {
-				items = append(items, it)
-			}
+	seasons := false
+	switch {
+	case rt.kind == leavesRoute:
+		items = s.where(func(it *plexapi.Item) bool {
+			return it.Type == plexapi.TypeEpisode && it.GrandparentRatingKey == rt.key
+		})
+	case of.Type == typeWords["3"]:
+		items = s.where(func(it *plexapi.Item) bool { return it.Type == plexapi.TypeEpisode && it.ParentRatingKey == rt.key })
+	case of.Type == typeWords["2"]:
+		var whole bool
+		if items, whole = s.seasons(rt.key); !whole {
+			return s.unmodelled("a show with an episode whose season SetItems does not hold")
 		}
+		seasons = true
+	default:
+		return own(http.StatusBadRequest, badRequestBody)
 	}
 	start, end := s.span(len(items), w)
 	rows := make([]any, 0, end-start)
 	for _, it := range items[start:end] {
 		rows = append(rows, catalogRow(it, false, false))
 	}
-	if rt.kind == childrenRoute && of.Type == typeWords["2"] && len(items) > 1 && !w.asked {
+	if seasons && len(items) > 1 && !w.asked && len(rows) == len(items) {
 		// Measured: beside several seasons Plex lists and counts an entry for all episodes.
 		all := map[string]any{"key": "/library/metadata/" + rt.key + "/allLeaves", "title": "All episodes"}
 		return s.encode(container(rows, "Metadata", map[string]any{"size": len(rows) + 1, "Directory": []any{all}}))
 	}
 	return s.encode(page(rows, len(items), w))
+}
+
+// seasons reports whether they hold every episode of the show.
+func (s *Server) seasons(show string) (seasons []*plexapi.Item, whole bool) {
+	seasons = s.where(func(it *plexapi.Item) bool { return it.Type == typeWords["3"] && it.ParentRatingKey == show })
+	stray := s.where(func(it *plexapi.Item) bool {
+		return it.GrandparentRatingKey == show && !slices.ContainsFunc(seasons, func(season *plexapi.Item) bool {
+			return season.RatingKey == it.ParentRatingKey
+		})
+	})
+	return seasons, len(stray) == 0
+}
+
+func (s *Server) where(is func(*plexapi.Item) bool) []*plexapi.Item {
+	var out []*plexapi.Item
+	for _, section := range slices.Sorted(maps.Keys(s.items)) {
+		for i := range s.items[section] {
+			if it := &s.items[section][i]; is(it) {
+				out = append(out, it)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) checkListing(r *http.Request, q query, kind string, held bool) (window, Answer, bool) {

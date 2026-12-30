@@ -223,9 +223,9 @@ func TestSharedServersReadsAnAnswerOfExactlyTheCap(t *testing.T) {
 	if len(body) != DefaultMaxBodyBytes {
 		t.Fatalf("Setup: %d bytes, want %d", len(body), DefaultMaxBodyBytes)
 	}
-	accept := make(chan string, 1)
+	var accept string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		accept <- r.Header.Get("Accept")
+		accept = r.Header.Get("Accept")
 		_, _ = io.WriteString(w, body)
 	}))
 	defer srv.Close()
@@ -233,8 +233,8 @@ func TestSharedServersReadsAnAnswerOfExactlyTheCap(t *testing.T) {
 	if err != nil || len(servers) != 0 {
 		t.Errorf("SharedServers() = %v, %v; want none and no error", servers, err)
 	}
-	if got := <-accept; got != "application/xml" {
-		t.Errorf("Accept = %q, want application/xml", got)
+	if accept != "application/xml" {
+		t.Errorf("Accept = %q, want application/xml", accept)
 	}
 }
 

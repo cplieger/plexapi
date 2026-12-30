@@ -89,9 +89,9 @@ The by-key paths are `/library/metadata/<key>` with its `/refresh`, `/children` 
 
 ### Seasons and episodes
 
-- `/children` and `/allLeaves` find what lies below a show or a season by the keys your items carry, so give each season its `ParentRatingKey` and each episode its `ParentRatingKey` and `GrandparentRatingKey`. Rows keep the order you set them in and are written like listing rows.
+- `/children` and `/allLeaves` find what lies below a show or a season by the keys your items carry, so give each season its `ParentRatingKey` and each episode its `ParentRatingKey` and `GrandparentRatingKey`. Asking for the seasons of a show whose episodes name a season you did not set fails your test. Rows keep the order you set them in and are written like listing rows.
 - A key `SetItems` does not hold gets Plex's marked 404. `/children` of anything but a show or a season gets a marked 400, and `/allLeaves` of it lists nothing. A season's `/allLeaves` lists nothing either, as Plex answers: read its `/children`.
-- Beside several seasons, Plex lists an entry named `All episodes` under `Directory` and counts it in `size`. The fake does the same. A request with a window gets neither.
+- Beside several seasons, Plex lists an entry named `All episodes` under `Directory` and counts it in `size`. The fake does the same. A request with a window gets neither, nor does a page the cap cuts.
 - The window, the page cap and the envelope work as for listings. The two routes take no other query term.
 
 ### History
