@@ -100,7 +100,11 @@ func TestNewValidation(t *testing.T) {
 		{name: "garbage", url: "http://plex:32400\x7f", wantErr: httpclient.BaseURLMalformed},
 		{name: "a login", url: "http://user:secret@plex:32400", wantErr: httpclient.BaseURLUserInfo},
 		{name: "a token in the address", url: "http://plex:32400/?X-Plex-Token=secret", wantErr: httpclient.BaseURLQuery},
+		{name: "a fragment on another page", url: "http://plex:32400/web/other.html#secret", wantErr: httpclient.BaseURLQuery},
+		{name: "a token behind a host called web", url: "http://web/?X-Plex-Token=secret", wantErr: httpclient.BaseURLQuery},
+		{name: "a login before Plex's own page", url: "http://user:secret@plex:32400/web/index.html#!/", wantErr: httpclient.BaseURLUserInfo},
 		{name: "valid http", url: "http://plex:32400"},
+		{name: "valid host called web", url: "http://web"},
 		{name: "valid container name", url: "http://media_plex_1:32400"},
 		{name: "valid https with path", url: "https://plex.example.com/plex"},
 	}

@@ -125,6 +125,13 @@ func TestBasePathPrefixesEveryRoute(t *testing.T) {
 		{"prefix", "/plex", "/plex"},
 		{"prefix with trailing slash", "/plex", "/plex/"},
 		{"escaped space in prefix", "/pl%20ex", "/pl%20ex"},
+		{"prefix that begins with web", "/webplex", "/webplex"},
+		{"Plex's own page", "", "/web/index.html#!/"},
+		{"Plex's own page, short", "", "/web"},
+		{"Plex's own page, short with trailing slash", "", "/web/"},
+		{"the page of a show", "", "/web/index.html?made=up#!/server/0123456789abcdef/details?key=%2Flibrary%2Fmetadata%2F1&X-Plex-Token=made-up"},
+		{"Plex's own page under a prefix", "/plex", "/plex/web/index.html#!/"},
+		{"Plex's own page under a prefix called web", "/web", "/web/web/index.html#!/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, other := driveHost(t, tc.prefix, tc.base)
