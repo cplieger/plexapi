@@ -19,8 +19,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/masked"
 )
 
 // Every 404 flavour the library distinguishes, each driven by a recorded

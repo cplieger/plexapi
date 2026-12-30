@@ -4,7 +4,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 
 ## Building a client
 
-`New(baseURL, token, ...Option)` checks that the base URL uses `http` or `https` and names a host, then builds the transport. A path on the base URL is a prefix for every request, so `https://proxy.example/plex` reaches Plex behind a reverse proxy at `/plex`. A trailing slash on it changes nothing, and escaped characters in it and in a route are sent as written. The token is a `masked.Secret` from `github.com/cplieger/go/masked`, so passing the token and the URL in the wrong order is a compile error, and no printer shows it: `fmt`, `log/slog` and `encoding/json` render a `masked.Secret` as `[redacted]`, and a printed client shows no part of its token. `ForToken` and `NewTV` take a `masked.Secret` too. The client reveals the token only into the `X-Plex-Token` header.
+`New(baseURL, token, ...Option)` checks that the base URL uses `http` or `https` and names a host, then builds the transport. A path on the base URL is a prefix for every request, so `https://proxy.example/plex` reaches Plex behind a reverse proxy at `/plex`. A trailing slash on it changes nothing, and escaped characters in it and in a route are sent as written. The token is a `masked.Secret` from `github.com/cplieger/go/core/masked`, so passing the token and the URL in the wrong order is a compile error, and no printer shows it: `fmt`, `log/slog` and `encoding/json` render a `masked.Secret` as `[redacted]`, and a printed client shows no part of its token. `ForToken` and `NewTV` take a `masked.Secret` too. The client reveals the token only into the `X-Plex-Token` header.
 
 | Option | Default | What it sets |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 To honor `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, read them once at start and pass the result to each client:
 
 ```go
-// github.com/cplieger/go/envx/v3 and github.com/cplieger/go/httpclient/v2
+// github.com/cplieger/go/core/envx and github.com/cplieger/go/httpclient/v2
 proxy, err := envx.Proxy(httpclient.ProxyFunc)
 if err != nil {
 	return err // names the malformed variable, never its value

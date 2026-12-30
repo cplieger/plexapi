@@ -4,7 +4,7 @@
 
 plexapi lets your Go tool read a Plex Media Server and set each user's audio and subtitle tracks. Its built-in transport keeps the X-Plex-Token on that server.
 
-It saves you writing your own Plex client, which needs the token header, the JSON envelope Plex wraps every answer in, retries and size limits. You supply the token, because it has no sign-in flow. It depends on [httpclient](https://github.com/cplieger/go/tree/main/httpclient), [masked](https://github.com/cplieger/go/tree/main/masked) and [xmlx](https://github.com/cplieger/go/tree/main/xmlx) by the same author and is licensed under Apache-2.0.
+It saves you writing your own Plex client, which needs the token header, the JSON envelope Plex wraps every answer in, retries and size limits. You supply the token, because it has no sign-in flow. It depends on [httpclient](https://github.com/cplieger/go/tree/main/httpclient), [masked](https://github.com/cplieger/go/tree/main/core/masked) and [xmlx](https://github.com/cplieger/go/tree/main/core/xmlx) by the same author and is licensed under Apache-2.0.
 
 ## Why use it
 
@@ -38,7 +38,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/core/masked"
 	"github.com/cplieger/plexapi/v4"
 )
 
@@ -62,7 +62,7 @@ Put the address of your server in place of `http://plex:32400` and your token in
 The calls at a glance:
 
 ```go
-// The token is a masked.Secret (github.com/cplieger/go/masked): no printer
+// The token is a masked.Secret (github.com/cplieger/go/core/masked): no printer
 // shows it, and a swapped token and URL is a compile error.
 client, err := plexapi.New("http://plex:32400", masked.NewSecret(token))
 if err != nil { ... }

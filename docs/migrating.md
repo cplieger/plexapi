@@ -5,6 +5,13 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## The small libraries of cplieger/go are one module, core
+
+`New` takes the `masked.Secret` of `github.com/cplieger/go/core/masked` now. A `Secret` of the old module does not fit.
+
+1. Take the newest version of every other library of `cplieger/go` you use in the same step, httpclient for example, so that all of them stand on core.
+2. Change the import `github.com/cplieger/go/masked` to `github.com/cplieger/go/core/masked`. [Its page on upgrading](https://github.com/cplieger/go/blob/dev/core/docs/migrating.md) has a command that does it for all of them.
+
 ## A proxy function sees where a request goes and nothing else
 
 - **If the function you pass to `WithProxy` or `WithTVProxy` reads the path, the query or a header**, put what it needs, but no key, into the context of the call. It gets the method, the context, the scheme and the host. `httpclient.ProxyFunc`, `http.ProxyURL` and `http.ProxyFromEnvironment` need no change.

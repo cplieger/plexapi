@@ -5,7 +5,7 @@
 //
 // # Security
 //
-// The X-Plex-Token is a [github.com/cplieger/go/masked.Secret] wherever the
+// The X-Plex-Token is a [github.com/cplieger/go/core/masked.Secret] wherever the
 // package holds one and travels only in the X-Plex-Token header. Every
 // request path must be server-relative. The built-in transports refuse every
 // redirect, and [WithCACertPEM] pins a private CA with verification on. A
