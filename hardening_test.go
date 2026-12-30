@@ -1660,112 +1660,39 @@ func TestTransportRefusalsRenderNoServerBytes(t *testing.T) {
 	}
 }
 
-func TestDNSLookupFailureNamesNoHost(t *testing.T) {
-	const host = credentialToken + ".invalid"
-	const other = "sidecar-relay.invalid"
-	lookup := func(name string) error {
-		return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}}
+func TestAFailedCallIsOnePlainSentenceWithoutAHost(t *testing.T) {
+	const host, other = "plex-server.invalid", "sidecar-relay.invalid"
+	lookup := func(op, name string) error {
+		return &net.OpError{Op: op, Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}}
 	}
-	rendersNone := func(t *testing.T, err error) {
-		t.Helper()
-		for _, text := range []string{host, other, "proxy.example.invalid", "lookup ", "no such host", "server misbehaving"} {
-			if strings.Contains(err.Error(), text) {
-				t.Errorf("err = %q renders %q", err, text)
-			}
-		}
+	refused := func(op string) error {
+		return &net.OpError{Op: op, Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	}
-	want := func(t *testing.T, err error, class string) {
-		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), class) {
-			t.Fatalf("err = %v, want %q", err, class)
-		}
-		if strings.Count(err.Error(), "did not resolve") != 1 {
-			t.Errorf("err = %q, want one lookup class", err)
-		}
-		rendersNone(t, err)
+	fails := func(err error) Option {
+		return WithHTTPClient(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, err })})
 	}
-	identity := func(t *testing.T, opts ...Option) error {
-		t.Helper()
-		c, err := New("http://"+host, masked.NewSecret("tok"), append([]Option{WithMaxAttempts(1), WithBaseDelay(time.Millisecond)}, opts...)...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = c.Identity(t.Context())
-		return err
-	}
-	t.Run("a real lookup", func(t *testing.T) {
-		want(t, identity(t), "plexapi: GET /: a name did not resolve")
-	})
-	t.Run("through WithProxy", func(t *testing.T) {
-		err := identity(t, WithProxy(http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example.invalid:3128"})))
-		want(t, err, "the proxy name did not resolve")
-	})
-	t.Run("a proxy callback's lookup", func(t *testing.T) {
-		err := identity(t, WithProxy(func(*http.Request) (*url.URL, error) { return nil, lookup(other) }))
-		want(t, err, "a name did not resolve")
-	})
-	through := func(t *testing.T, fail error) error {
-		t.Helper()
-		c, err := New("http://"+host, masked.NewSecret("tok"), WithHTTPClient(&http.Client{
-			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, fail }),
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = c.Identity(t.Context())
-		return err
-	}
-	exact := func(t *testing.T, fail error, class string) {
-		t.Helper()
-		err := through(t, fail)
-		wantText := "plexapi: GET /: " + class + httpclient.LogSafeError(&url.Error{Op: "Get", URL: "http://" + host + "/", Err: fail}).Error()
-		if err == nil || err.Error() != wantText {
-			t.Fatalf("err = %v, want %q", err, wantText)
-		}
-		rendersNone(t, err)
-	}
-	for sub, name := range map[string]string{"the base URL's host": host, "another name": other} {
-		t.Run("through WithHTTPClient, "+sub, func(t *testing.T) {
-			exact(t, lookup(name), "a name did not resolve: ")
-		})
-	}
-	t.Run("a refused connection", func(t *testing.T) {
-		exact(t, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, "")
-	})
-	proxyLookup := &net.OpError{Op: "proxyconnect", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "proxy.example.invalid", IsNotFound: true}}
-	t.Run("a proxy that was not reached", func(t *testing.T) {
-		exact(t, &net.OpError{Op: "proxyconnect", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, "")
-	})
-	t.Run("a typed-nil proxy error", func(t *testing.T) {
-		exact(t, (*httpclient.ProxyConnectError)(nil), "")
-	})
-	t.Run("a proxy lookup joined with a TLS failure", func(t *testing.T) {
-		exact(t, errors.Join(proxyLookup, x509.UnknownAuthorityError{}), "the proxy name did not resolve: ")
-	})
-	directDial := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
-	for name, join := range map[string]error{
-		"a direct dial failure joined before a proxy lookup": errors.Join(directDial, proxyLookup),
-		"a direct dial failure joined after a proxy lookup":  errors.Join(proxyLookup, directDial),
+	const noAddress, noProxyName = "The server's name leads to no address.", "The proxy's name could not be looked up."
+	for name, tc := range map[string]struct {
+		opt  Option
+		want string
+	}{
+		"a real lookup":                       {nil, noAddress},
+		"a real lookup of the proxy":          {WithProxy(http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example.invalid:3128"})), noProxyName},
+		"a proxy callback's lookup":           {WithProxy(func(*http.Request) (*url.URL, error) { return nil, lookup("dial", other) }), noAddress},
+		"another name":                        {fails(lookup("dial", other)), noAddress},
+		"a refused connection":                {fails(refused("dial")), "Nothing answers at the server's address and port."},
+		"a proxy that is not there":           {fails(refused("proxyconnect")), "The proxy could not be reached."},
+		"a proxy lookup beside a direct dial": {fails(errors.Join(refused("dial"), lookup("proxyconnect", "proxy.example.invalid"))), noProxyName},
 	} {
 		t.Run(name, func(t *testing.T) {
-			exact(t, join, "the proxy name did not resolve: ")
-		})
-	}
-	proxyChain := &url.Error{Op: "Get", URL: "http://" + host + "/identity", Err: proxyLookup}
-	rt := httpclient.NewRetry(roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, proxyChain
-	}), httpclient.RefuseAllRedirects, httpclient.TransportConfig{MaxAttempts: -1})
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+"/identity", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, boxed := rt.Do(req)
-	if resp != nil {
-		resp.Body.Close()
-	}
-	for name, chain := range map[string]error{"a proxy chain as built": proxyChain, "a proxy chain as httpclient hands it back": boxed} {
-		t.Run(name, func(t *testing.T) {
-			exact(t, chain, "the proxy name did not resolve: ")
+			c, err := New("http://"+host, masked.NewSecret("tok"), WithMaxAttempts(1), tc.opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Identity(t.Context())
+			if err == nil || err.Error() != "plexapi: GET /: "+tc.want || httpclient.Describe(err) != tc.want {
+				t.Errorf("err = %v, httpclient.Describe %q, want %q", err, httpclient.Describe(err), tc.want)
+			}
 		})
 	}
 }

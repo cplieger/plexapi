@@ -5,6 +5,13 @@ sections are named by the two versions they span, newer ones by their change. To
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## A failed call is told in one plain sentence
+
+- **If a test, an alert or a search of your log reads the words of a failed call**, change it to the new ones, or better to the kind of the error. The text is `plexapi: GET /library/sections: ` and the sentence of `httpclient.Describe`, such as `Nothing answers at the server's address and port.` or `The server's certificate has expired, or is not valid yet.`
+- **If you put the error behind words of your own**, end them with a full stop: "Plex did not answer. " and then `httpclient.Describe(err)`.
+
+A connection that is opened and never answered counts as a failed try after 30 seconds now and is tried again, so give a call its own deadline where that is too long.
+
 ## `plextest` answers for seasons, episodes and accounts
 
 - **If a test of yours scripts `/children`, `/allLeaves` or `/accounts`**, nothing changes. You can take the script out: set the show, its seasons and its episodes with `SetItems`, and accounts with `SetAccounts`.

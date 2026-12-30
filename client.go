@@ -526,24 +526,20 @@ func errEmptyPath(method string) error {
 		"so nothing was sent: build the path with a path builder or RawPath", method)
 }
 
-// transportError keeps errNoTransport whole, since its text is this package's
-// own and names no request. It reads the proxy's reason before CauseOf, so an
-// error holding the proxy's failed lookup reads as the proxy's, whatever else
-// it joins and whichever cause CauseOf ranks first (a TLS failure ranks above
-// DNS).
-func transportError(err error) error {
+// noAnswerError is a call that got no complete answer, in the words of
+// httpclient.Describe; below it stands httpclient's view of err, which names no request.
+type noAnswerError struct{ error }
+
+func (e noAnswerError) Error() string { return httpclient.Describe(e.error) }
+func (e noAnswerError) Unwrap() error { return e.error }
+
+// noAnswer keeps errNoTransport as it is, since its words are this package's own.
+func noAnswer(err error) error {
 	//nolint:errorlint // Do's own *url.Error; a chain walk runs foreign Is methods
 	if ue, ok := err.(*url.Error); ok && ue.Err == errNoTransport {
 		return errNoTransport
 	}
-	reduced := httpclient.LogSafeError(err)
-	if pce, ok := httpclient.ProxyConnectErrorOf(err); ok && pce.ProxyConnectReason() == httpclient.ProxyLookupFailed {
-		return fmt.Errorf("the proxy name did not resolve: %w", reduced)
-	}
-	if httpclient.CauseOf(err) != httpclient.CauseDNS {
-		return reduced
-	}
-	return fmt.Errorf("a name did not resolve: %w", reduced)
+	return noAnswerError{httpclient.LogSafeError(err)}
 }
 
 // do is send under WithTimeout's ceiling and that of a client of the caller's.
@@ -606,7 +602,7 @@ func (c *Client) send(ctx context.Context, method, path string, kind callKind, m
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fail(unanswered(method, err), "%s %s: %w", method, route, transportError(err))
+		return fail(unanswered(method, err), "%s %s: %w", method, route, noAnswer(err))
 	}
 	defer resp.Body.Close()
 
@@ -648,7 +644,7 @@ func refuseForeign(method, route string, resp *http.Response) error {
 	case n > 0:
 		return &UnknownAnswerError{Method: method, Path: route, Code: http.StatusOK, flaw: answerForeign}
 	case err != nil:
-		return fail(KindOutcomeUnknown, "%s %s: reading body: %w", method, route, httpclient.LogSafeError(err))
+		return fail(KindOutcomeUnknown, "%s %s: reading body: %w", method, route, noAnswer(err))
 	}
 	return nil
 }
@@ -698,7 +694,7 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// Any other read error is the transfer failing, and reducing its text is
 	// the HTTP client's job.
 	case readErr != nil:
-		return fail(unanswered(method, readErr), "%s %s: reading body: %w", method, route, httpclient.LogSafeError(readErr))
+		return fail(unanswered(method, readErr), "%s %s: reading body: %w", method, route, noAnswer(readErr))
 	case decErr == nil:
 		return nil // the value is the whole body
 	// The decoder's offset moves only once it has read a whole value, so an
