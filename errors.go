@@ -255,6 +255,9 @@ func (e *StatusError) Error() string {
 	return msg
 }
 
+// Describe is the status in one plain sentence, which [httpclient.Describe] finds.
+func (e *StatusError) Describe() string { return httpclient.NewStatusError(e.Code, 0).Describe() }
+
 var _ httpclient.Transient = (*StatusError)(nil)
 
 // Is matches target for Code as [httpclient.StatusError.Is] does.

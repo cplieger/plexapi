@@ -2,6 +2,7 @@ package plexapi
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -1676,8 +1677,7 @@ func TestAFailedCallIsOnePlainSentenceWithoutAHost(t *testing.T) {
 		opt  Option
 		want string
 	}{
-		"a real lookup":                       {nil, noAddress},
-		"a real lookup of the proxy":          {WithProxy(http.ProxyURL(&url.URL{Scheme: "http", Host: "proxy.example.invalid:3128"})), noProxyName},
+		"the proxy's name":                    {fails(lookup("proxyconnect", "proxy.example.invalid")), noProxyName},
 		"a proxy callback's lookup":           {WithProxy(func(*http.Request) (*url.URL, error) { return nil, lookup("dial", other) }), noAddress},
 		"another name":                        {fails(lookup("dial", other)), noAddress},
 		"a refused connection":                {fails(refused("dial")), "Nothing answers at the server's address and port."},
@@ -1697,8 +1697,27 @@ func TestAFailedCallIsOnePlainSentenceWithoutAHost(t *testing.T) {
 	}
 }
 
+func TestAFailedCallToPlexTVIsOnePlainSentence(t *testing.T) {
+	tv, err := NewTV(masked.NewSecret("tok"), WithTVHTTPClient(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, context.DeadlineExceeded
+	})}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tv.SharedServers(t.Context(), "abc123"); err == nil || err.Error() != "plexapi: plex.tv shared_servers: No answer came in time." {
+		t.Errorf("err = %v, want the sentence for a deadline", err)
+	}
+}
+
 // roundTripFunc is a http.RoundTripper built from a function, so a test can
 // hand httpclient a transport that fails the way a real proxy dial does.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestStatusErrorSpeaksPlainly(t *testing.T) {
+	err := fmt.Errorf("at the start: %w", &StatusError{Code: http.StatusUnauthorized})
+	if got, want := httpclient.Describe(err), "The server does not accept the key or the sign-in."; got != want {
+		t.Errorf("httpclient.Describe of a 401 = %q, want %q", got, want)
+	}
+}

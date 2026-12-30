@@ -685,14 +685,8 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	// A byte after the value is data, whether or not it parses as one.
 	case extra:
 		return trailingDataAnswer(method, route)
-	// io.ErrUnexpectedEOF itself is a transfer cut short of its promised
-	// length, so it stays a decode error unwrapping to its io sentinel, from
-	// the reader as from the decoder below. Identity, not a chain match: an
-	// error wrapping it carries text this package did not write.
-	case readErr == io.ErrUnexpectedEOF:
-		return fail(unanswered(method, readErr), "%s %s: decoding response: %w", method, route, readErr)
-	// Any other read error is the transfer failing, and reducing its text is
-	// the HTTP client's job.
+	// A read error is the transfer failing, one cut short of its promised length
+	// (io.ErrUnexpectedEOF) included.
 	case readErr != nil:
 		return fail(unanswered(method, readErr), "%s %s: reading body: %w", method, route, noAnswer(readErr))
 	case decErr == nil:
