@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -192,17 +193,23 @@ func WithMaxListRows(n int64) Option {
 	}
 }
 
+// webPage matches the address a browser shows on Plex's own page, with the server's
+// address as its group. A path that is /web alone stays: it can be a proxy's prefix.
+var webPage = regexp.MustCompile(`^([^?#]*[^/?#])/web(/index\.html([?#].*)?|/?[?#].*)$`)
+
 // New reads baseURL with [httpclient.ParseBaseURL], http allowed, and returns a
 // Client. Without WithHTTPClient, the built-in transport trusts the OS store
 // or WithCACertPEM's CA, dials direct unless WithProxy names a proxy, sets a
 // response-header timeout on each attempt, retries as httpclient's retry round
 // tripper does and refuses every redirect. A path on baseURL, such as a reverse
 // proxy's sub-path, prefixes every request; a trailing slash changes nothing.
+// The address a browser shows on Plex's own page, such as
+// http://plex:32400/web/index.html#!/, is taken for the server's.
 // It warns when baseURL is plain http to a non-local host. token is revealed
 // only into the X-Plex-Token header. A refused argument is an [InputError] that matches
 // [ErrConfig].
 func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
-	parsed, err := httpclient.ParseBaseURL(baseURL, httpclient.AllowPlaintext(true))
+	parsed, err := httpclient.ParseBaseURL(webPage.ReplaceAllString(baseURL, "$1"), httpclient.AllowPlaintext(true))
 	if err != nil {
 		return nil, refuseSetup("invalid Plex server URL: %w", err)
 	}

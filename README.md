@@ -57,7 +57,7 @@ func main() {
 }
 ```
 
-Put the address of your server in place of `http://plex:32400` and your token into `PLEX_TOKEN`. The number in front of each library is the key that other calls take.
+Put the address of your server in place of `http://plex:32400` and your token into `PLEX_TOKEN`. The address your browser shows when you open Plex on your own server, such as `http://plex:32400/web/index.html#!/`, works too. An address at `app.plex.tv` is not your server's. The number in front of each library is the key that other calls take.
 
 The calls at a glance:
 

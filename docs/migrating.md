@@ -40,7 +40,9 @@ A write whose context ends before plexapi sends it, in the wait of `Paced` too, 
 `New` reads the server's address with httpclient's `ParseBaseURL`. The error is an `*InputError` that holds an `*httpclient.BaseURLError`, whose `Reason` is one word for your settings page.
 
 - **If the address holds a user name and password, a `?` or a `#`**, take that part out. The user name and password went out with every request, the rest was ignored. Plex itself needs only the token. If a proxy in front of it asks for that login, let the proxy pass Plex through, or set the `Authorization` header in a transport of your own with `WithHTTPClient`, which has no retries.
-- **If the path of the address holds `..`, a double slash or `%2F`**, or the name of the server has letters outside ASCII, write it plainly, a name as `xn--...`. Write a space in the path as `%20`, an `@` as `%40` and a letter outside ASCII as its percent escape. A port has no zeros in front, and a `:` is followed by one.
+- **If the address is the one your browser shows on Plex's own page**, such as `http://plex:32400/web/index.html#!/`, keep it. `New` takes the server's address from it.
+- **If the path of the address is `/web` alone**, as in `http://plex:32400/web`, take that part out. A path is a prefix of every request now.
+- **If the path of the address holds `..` or `%2F`**, write it plainly, and an `@` in it as `%40`.
 - **If your token can be empty**, or can end with a line break from a file, `New` and `NewTV` refuse it now. Trim it when you read it.
 - **If a user has no access token**, a call of `ForToken` with an empty one is an `*InputError` and sends nothing. A Plex that asks nobody at home to sign in can take such a call for the owner's.
 - **If your code takes every error of `New` for a wrong address**, look for the `*httpclient.BaseURLError` first.
