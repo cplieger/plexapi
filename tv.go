@@ -155,7 +155,7 @@ func (t *TV) sharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		return nil, fail(unanswered(http.MethodGet, err), "plex.tv shared_servers: %w", httpclient.LogSafeError(err))
+		return nil, fail(unanswered(http.MethodGet, err), "plex.tv shared_servers: %w", noAnswer(err))
 	}
 	defer resp.Body.Close()
 
@@ -170,7 +170,7 @@ func (t *TV) sharedServers(ctx context.Context, machineIdentifier string) ([]Sha
 				Method: http.MethodGet, Path: sharedServersRoute, Limit: DefaultMaxBodyBytes,
 			}
 		}
-		return nil, fail(unanswered(http.MethodGet, err), "plex.tv shared_servers: reading body: %w", httpclient.LogSafeError(err))
+		return nil, fail(unanswered(http.MethodGet, err), "plex.tv shared_servers: reading body: %w", noAnswer(err))
 	}
 	if len(body) == 0 {
 		return nil, nil
