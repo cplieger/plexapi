@@ -983,7 +983,7 @@ func TestTheDefaultLoggerIsAskedForWhenLogging(t *testing.T) {
 	if err := c.Get(t.Context(), "/x", new(any)); err == nil {
 		t.Fatal("an answer over the cap was taken")
 	}
-	if !strings.Contains(log.String(), "exceeded read cap") {
+	if !strings.Contains(log.String(), "plexapi.response.too_large") {
 		t.Errorf("the default logger set after New got %q", log.String())
 	}
 }

@@ -45,7 +45,7 @@ const DefaultMaxListRows = 200_000
 // transport, so a whole retry sequence is not capped by it.
 const (
 	defaultMaxAttempts      = 3
-	defaultBaseDelay        = 200 * time.Millisecond
+	defaultBaseDelay        = time.Second
 	defaultRequestTimeout   = 2 * time.Minute
 	perAttemptHeaderTimeout = 15 * time.Second
 )
@@ -124,7 +124,7 @@ func WithMaxAttempts(n int) Option {
 	return func(o *options) { o.attempts = n }
 }
 
-// WithBaseDelay sets the built-in retry loop's initial backoff (default 200ms).
+// WithBaseDelay sets the built-in retry loop's initial backoff (default 1s).
 func WithBaseDelay(d time.Duration) Option {
 	return func(o *options) { o.baseDelay = d }
 }
@@ -249,8 +249,8 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 		hc, ownTimeout = pacedCopy(hc), hc.Timeout
 	}
 	if httpclient.CleartextCredentialRisk(parsed) {
-		cmp.Or(o.logger, slog.Default()).Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. " +
-			"Front Plex with a TLS proxy and use https:// for off-LAN deployments.")
+		cmp.Or(o.logger, slog.Default()).Warn("plexapi.address.unencrypted",
+			"detail", "The address begins with http://, so the Plex token can be read on the way. For a server outside your home network, put a proxy with HTTPS in front of Plex.")
 	}
 	return &Client{
 		baseURL:       parsed,
@@ -684,7 +684,7 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	_, _ = io.Copy(io.Discard, cr)
 	readErr := cr.err
 	if cr.n > maxBytes {
-		cmp.Or(c.logger, slog.Default()).Warn("plexapi: response exceeded read cap",
+		cmp.Or(c.logger, slog.Default()).Warn("plexapi.response.too_large",
 			"method", method, "route", route, "cap_bytes", maxBytes)
 		return &ResponseTooLargeError{Method: method, Path: route, Limit: maxBytes}
 	}
