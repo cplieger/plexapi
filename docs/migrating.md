@@ -1,7 +1,7 @@
 # Upgrading
 
-Each section names what to change before the upgrade compiles and behaves, newest first. Older
-sections are named by the two versions they span, newer ones by their change. To list the steps
+Each section names what to change before the upgrade compiles and behaves, newest first. The
+heading says what changed. To list the steps
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
@@ -177,7 +177,7 @@ New beside it: `plexapi.KindOf(err)` sorts every error into one kind ([Kinds of 
 - `errors.As` on a returned transport error no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` that hold no address or name. Some other errors, such as an `x509.HostnameError`, keep their value.
 - A server `Client` request whose lookup fails reads `a name did not resolve`, and one whose proxy's own lookup failed, which httpclient reports as `ProxyLookupFailed`, reads `the proxy name did not resolve`. Neither names a host: httpclient/v2 v2.0.0-dev.20 reduces the lookup error to one that holds no name, and the wording is plexapi's. Log the server host you configured yourself, with `Client.BaseURL().Hostname()`. `TV.SharedServers` renders httpclient's reduction alone after `plex.tv shared_servers:`, so a failed lookup there reads `transport failure`, and a proxy's own failed lookup `httpclient: proxy connect failed: proxy_lookup_failed`.
 
-## v4.0.0-dev.17 to v4.0.0-dev.18
+## An observer takes the place of `WithOnRetry`, and no client reads `http.DefaultTransport`
 
 - `WithOnRetry` is gone. Pass an `httpclient.Observer` with `WithObserver`, which the built-in transport reports each try and each request's outcome to. A retry counter becomes `plexapi.WithObserver(httpclient.Observer{Attempt: func(a httpclient.Attempt) { if a.Number > 1 { n.Add(1) } }})`. An `Attempt` carries the try's `Number`, `Status` and `Err` in place of the hook's request, response and error, and holds no request.
 - `New` and `NewTV` no longer read `http.DefaultTransport`, so a field you set on that global, or a
@@ -187,7 +187,7 @@ New beside it: `plexapi.KindOf(err)` sorts every error into one kind ([Kinds of 
   httpclient's `CloneDefaultTransport`, rename it to `Transport`, which returns only the transport,
   and delete its error branch.
 
-## v4.0.0-dev.6 to v4.0.0-dev.7
+## `NewTV` returns an error
 
 - `NewTV` returns `(*TV, error)`. Handle the error: it is an `*InputError` for `WithTVProxy`
   beside `WithTVHTTPClient`, and a transport error when `http.DefaultTransport` is not an
@@ -245,7 +245,7 @@ A transport error no longer renders the standard library's text beneath it, whic
 - A failed lookup names no host and no text the resolver wrote; the section "A transport failure renders its class alone" above gives the wording. Before httpclient/v2 v2.0.0-dev.20, a failed lookup of the host you handed `New` read `<host> did not resolve`.
 - `errors.As` no longer reaches a `*url.Error` or an `*fs.PathError`. It reaches copies of a `*net.OpError`, a `*net.DNSError` and an `*os.SyscallError` with no address or name, and some other errors, such as an `x509.HostnameError`, keep their value. Before httpclient/v2 v2.0.0-dev.20 it reached the originals.
 
-## v3.1.0-dev.4 to v3.1.0-dev.5
+## A walk says whether it read everything
 
 A walk used to be able to end early and silently: a page of zero rows ended it with a nil error even
 when that same answer's `totalSize` said the listing held more. This release makes a walk report
@@ -426,7 +426,7 @@ Steps:
 - Still changing in a later dev tag is whether a section page sends a sort. `testdata/README.md` records
   what is measured and what is not.
 
-## v3.1.0-dev.3 to v3.1.0-dev.4
+## A status error holds no text of the server
 
 `*StatusError` no longer carries the server's status line. A server or a proxy writes the reason phrase in that line, so it could hold a credential and carry it into every log that printed the error.
 
@@ -446,7 +446,7 @@ Decode errors no longer quote what the answer wrote. A server or a proxy chooses
 - A `*json.SyntaxError` those three reads return carries `Offset` 0 too, where it held the position the decoder stopped at, and its message, which names the one character it stopped at, is unchanged. The error you reach is a copy, so a field type that returned a syntax error of its own still holds the `Offset` it set.
 - A `SharedServers` answer that `encoding/xml` refuses renders the route and either `malformed document at line <n>` or `the document is not a shared_servers answer`. It used to render the parser's text, which quotes element names, entities and attribute values. `errors.Is` still reaches the parser's error, and `errors.Unwrap` no longer returns it.
 
-## v3.0.0 to v3.1.0
+## No error says that an item is gone
 
 Plex has no answer that means "this item is gone", so the library stopped claiming it had one. Match
 the new errors, read none of them as absence, and rebuild every hand-made path value.
