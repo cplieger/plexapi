@@ -11,7 +11,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 | `WithCACertPEM(pem)` | the OS trust store | The CA certificates to trust, for a server behind a self-signed or private CA. Your code reads the PEM file, with `httpclient.ReadCAFile(setting, path)` for errors that name your setting and never the path. Refused beside `WithHTTPClient` |
 | `WithProxy(fn)` | direct | The proxy the built-in transport asks before each request, the CA-pinned one included. A nil URL from `fn` dials direct. The environment is never read, so build `fn` with `envx.Proxy(httpclient.ProxyFunc)` to honor `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. A non-nil `fn` beside `WithHTTPClient` is refused |
 | `WithMaxAttempts(n)` | 3 | Total attempts per GET in the built-in retry loop, the first one included. 1 turns retries off |
-| `WithBaseDelay(d)` | 1 s | The built-in retry loop's first backoff |
+| `WithBaseDelay(d)` | 1 s | The built-in retry loop's first backoff. Set it lower where your own deadline is under 3 seconds |
 | `WithTimeout(d)` | 2 minutes | The per-request limit, used only when the context has no deadline |
 | `WithMaxBodyBytes(n)` | 10 MB | The read cap for metadata, sessions, history and server information. A value of 0 or less is ignored |
 | `WithMaxListBodyBytes(n)` | 40 MB | The read cap for full section listings. A value of 0 or less is ignored |

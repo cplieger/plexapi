@@ -199,8 +199,8 @@ var webPage = regexp.MustCompile(`^([^?#]*[^/?#])/web(/index\.html([?#].*)?|/?[?
 
 // ServerAddress returns the server's address for one that a browser shows on Plex's own
 // page: http://plex:32400 for http://plex:32400/web/index.html#!/. Any other text comes back as it
-// is, a proxy's path included. It checks nothing. New does the same to its baseURL, so an
-// app needs this to show or store what New will use.
+// is, a proxy's path included. It checks nothing, so the text can still hold a password or
+// a key: show or store it only once New has taken it. New does the same to its baseURL.
 func ServerAddress(raw string) string { return webPage.ReplaceAllString(raw, "$1") }
 
 // New reads baseURL with [httpclient.ParseBaseURL], http allowed, and returns a
