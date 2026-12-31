@@ -45,7 +45,7 @@ const DefaultMaxListRows = 200_000
 // transport, so a whole retry sequence is not capped by it.
 const (
 	defaultMaxAttempts      = 3
-	defaultBaseDelay        = 200 * time.Millisecond
+	defaultBaseDelay        = time.Second
 	defaultRequestTimeout   = 2 * time.Minute
 	perAttemptHeaderTimeout = 15 * time.Second
 )
@@ -124,7 +124,7 @@ func WithMaxAttempts(n int) Option {
 	return func(o *options) { o.attempts = n }
 }
 
-// WithBaseDelay sets the built-in retry loop's initial backoff (default 200ms).
+// WithBaseDelay sets the built-in retry loop's initial backoff (default 1s).
 func WithBaseDelay(d time.Duration) Option {
 	return func(o *options) { o.baseDelay = d }
 }
@@ -197,6 +197,12 @@ func WithMaxListRows(n int64) Option {
 // address as its group. A path that is /web alone stays: it can be a proxy's prefix.
 var webPage = regexp.MustCompile(`^([^?#]*[^/?#])/web(/index\.html([?#].*)?|/?[?#].*)$`)
 
+// ServerAddress returns the server's address for one that a browser shows on Plex's own
+// page: http://plex:32400 for http://plex:32400/web/index.html#!/. Any other text comes back as it
+// is, a proxy's path included. It checks nothing. New does the same to its baseURL, so an
+// app needs this to show or store what New will use.
+func ServerAddress(raw string) string { return webPage.ReplaceAllString(raw, "$1") }
+
 // New reads baseURL with [httpclient.ParseBaseURL], http allowed, and returns a
 // Client. Without WithHTTPClient, the built-in transport trusts the OS store
 // or WithCACertPEM's CA, dials direct unless WithProxy names a proxy, sets a
@@ -209,7 +215,7 @@ var webPage = regexp.MustCompile(`^([^?#]*[^/?#])/web(/index\.html([?#].*)?|/?[?
 // only into the X-Plex-Token header. A refused argument is an [InputError] that matches
 // [ErrConfig].
 func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
-	parsed, err := httpclient.ParseBaseURL(webPage.ReplaceAllString(baseURL, "$1"), httpclient.AllowPlaintext(true))
+	parsed, err := httpclient.ParseBaseURL(ServerAddress(baseURL), httpclient.AllowPlaintext(true))
 	if err != nil {
 		return nil, refuseSetup("invalid Plex server URL: %w", err)
 	}
@@ -684,7 +690,7 @@ func (c *Client) decodeBody(method, route string, body io.Reader, maxBytes int64
 	_, _ = io.Copy(io.Discard, cr)
 	readErr := cr.err
 	if cr.n > maxBytes {
-		cmp.Or(c.logger, slog.Default()).Warn("plexapi: response exceeded read cap",
+		cmp.Or(c.logger, slog.Default()).Warn("plexapi.response.too_large",
 			"method", method, "route", route, "cap_bytes", maxBytes)
 		return &ResponseTooLargeError{Method: method, Path: route, Limit: maxBytes}
 	}

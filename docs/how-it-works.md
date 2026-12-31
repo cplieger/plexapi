@@ -11,7 +11,7 @@ This page covers the contract of each plexapi call group, for developers who nee
 | `WithCACertPEM(pem)` | the OS trust store | The CA certificates to trust, for a server behind a self-signed or private CA. Your code reads the PEM file, with `httpclient.ReadCAFile(setting, path)` for errors that name your setting and never the path. Refused beside `WithHTTPClient` |
 | `WithProxy(fn)` | direct | The proxy the built-in transport asks before each request, the CA-pinned one included. A nil URL from `fn` dials direct. The environment is never read, so build `fn` with `envx.Proxy(httpclient.ProxyFunc)` to honor `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. A non-nil `fn` beside `WithHTTPClient` is refused |
 | `WithMaxAttempts(n)` | 3 | Total attempts per GET in the built-in retry loop, the first one included. 1 turns retries off |
-| `WithBaseDelay(d)` | 200 ms | The built-in retry loop's first backoff |
+| `WithBaseDelay(d)` | 1 s | The built-in retry loop's first backoff |
 | `WithTimeout(d)` | 2 minutes | The per-request limit, used only when the context has no deadline |
 | `WithMaxBodyBytes(n)` | 10 MB | The read cap for metadata, sessions, history and server information. A value of 0 or less is ignored |
 | `WithMaxListBodyBytes(n)` | 40 MB | The read cap for full section listings. A value of 0 or less is ignored |
@@ -84,7 +84,7 @@ Each attempt on the built-in transport times out after 15 seconds without respon
 
 A server's JSON answer is decoded under a cap. The decoder and the drain after it share one reader that stops one byte past the cap, and the size verdict comes after the drain. A call takes the cap from the type of the path it reads: a `ListPath` decodes under the list cap and a `Path` under the general cap, so no call picks one of its own. The section listings, from `SectionItems`, `SectionItemsPage`, `WalkSectionItems`, `RecentlyAdded` and `UpdatedSince`, read a `ListPath`, as `RawListPath` does. `CountSectionItems` reads a `Path`, because its one-row request is no listing.
 
-A body over its cap returns `*ResponseTooLargeError` with the method, the route and the limit, and the client logs one warning, `plexapi: response exceeded read cap`, through its logger. The decoder may already have filled part of your target by then, so use a decoded value only when the call returns no error. An answer the client does not decode, a write's, a non-200's or one `Get` reads with a nil result, is drained up to a fixed bound and never judged by size. `TV.SharedServers` reads its XML under a fixed cap of its own ([The plex.tv client](#the-plextv-client)).
+A body over its cap returns `*ResponseTooLargeError` with the method, the route and the limit, and the client logs one warning, `plexapi.response.too_large`, through its logger. The decoder may already have filled part of your target by then, so use a decoded value only when the call returns no error. An answer the client does not decode, a write's, a non-200's or one `Get` reads with a nil result, is drained up to a fixed bound and never judged by size. `TV.SharedServers` reads its XML under a fixed cap of its own ([The plex.tv client](#the-plextv-client)).
 
 Beside those two body caps a paged listing read carries a row cap, `WithMaxListRows`, defaulting to `DefaultMaxListRows`. It bounds the rows one read may go on accumulating rather than the size of any one body. A read asked to pass it ends on `*IncompleteReadError` with `StopRowLimit` ([When a read is asked to hold too many rows](walks.md#when-a-read-is-asked-to-hold-too-many-rows)).
 

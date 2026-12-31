@@ -245,7 +245,7 @@ func TestWithLoggerRoutesDiagnostics(t *testing.T) {
 	if err := c2.Get(t.Context(), "/x", &struct{}{}); err == nil {
 		t.Fatal("over-cap Get returned nil error")
 	}
-	if !rec.Contains("read cap") {
+	if !rec.Contains("plexapi.response.too_large") {
 		t.Error("over-cap warning did not reach the configured logger")
 	}
 	_ = c
@@ -704,7 +704,7 @@ func TestErrorPathsRenderNoCredential(t *testing.T) {
 			}
 		})
 	}
-	if !rec.Contains("read cap") {
+	if !rec.Contains("plexapi.response.too_large") {
 		t.Errorf("no over-cap warning in %v, so its log line went unchecked", rec.Messages())
 	}
 	for _, line := range logLines(t, rec) {
