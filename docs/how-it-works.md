@@ -56,7 +56,7 @@ The built-in transport requires TLS 1.2 or later. With a pinned CA, verification
 
 The CA pin, the retries and the per-attempt timeout belong to the built-in transport. A client you pass with `WithHTTPClient` replaces all three, so that client must verify TLS itself. The five protections in the list above and the plain-HTTP warning still apply, because the client applies them itself, outside any transport.
 
-`New` logs one warning when the base URL is plain `http://` to a host that is not local, because the token would travel unencrypted. `localhost`, a loopback IP address, `0.0.0.0`, a hostname without a dot, such as a Docker container name, and the names Docker and Podman give their own host count as local. For a server reached from outside your network, put a TLS proxy in front of Plex and use `https://`.
+`New` logs one warning, `plexapi.address.unencrypted`, when the base URL is plain `http://` to a host that is not local, because the token would travel unencrypted. `localhost`, a loopback IP address, `0.0.0.0`, a hostname without a dot, such as a Docker container name, and the names Docker and Podman give their own host count as local. For a server reached from outside your network, put a TLS proxy in front of Plex and use `https://`.
 
 ## Retries and timeouts
 

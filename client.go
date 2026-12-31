@@ -255,8 +255,8 @@ func New(baseURL string, token masked.Secret, opts ...Option) (*Client, error) {
 		hc, ownTimeout = pacedCopy(hc), hc.Timeout
 	}
 	if httpclient.CleartextCredentialRisk(parsed) {
-		cmp.Or(o.logger, slog.Default()).Warn("plex server URL is http:// to a non-local host; X-Plex-Token will transit unencrypted. " +
-			"Front Plex with a TLS proxy and use https:// for off-LAN deployments.")
+		cmp.Or(o.logger, slog.Default()).Warn("plexapi.address.unencrypted",
+			"detail", "The address begins with http://, so the Plex token can be read on the way. For a server outside your home network, put a proxy with HTTPS in front of Plex.")
 	}
 	return &Client{
 		baseURL:       parsed,

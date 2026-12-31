@@ -7,7 +7,13 @@ between the version you pin and the one you are moving to, run
 
 ## Each log line has a fixed name, and a read waits longer before it is tried again
 
-- **If an alert, a dashboard or a search of your log looks for `plexapi: response exceeded read cap`**, look for `plexapi.response.too_large` instead. The level and the fields stay.
+- **If an alert, a dashboard or a search of your log looks for one of these texts**, look for the name instead. The level stays.
+
+| Before | Now |
+| --- | --- |
+| `plexapi: response exceeded read cap` | `plexapi.response.too_large` |
+| `plex server URL is http:// to a non-local host` | `plexapi.address.unencrypted`, with the sentence in `detail` |
+
 - **If a failed read has to end sooner**, set `WithBaseDelay`. The first wait before another try is now about 1 second, where it was 0.2 seconds. That gives a server that restarts more time.
 
 ## A failed call is told in one plain sentence
