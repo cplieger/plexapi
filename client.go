@@ -334,15 +334,8 @@ func newHTTPClient(o *options) (*http.Client, *http.Transport, error) {
 		return nil, nil, refuseSetup("pinning Plex CA: %w", err)
 	}
 
-	// 0 reaches the round-tripper as "unset, take the default 3", so
-	// WithMaxAttempts's "1 disables retries" has to map to -1, not to 0.
-	attempts := o.attempts
-	if attempts < 1 {
-		attempts = -1
-	}
-
 	return httpclient.NewRetry(pacedTransport{next: httpclient.StallTimeout(base, bodyStallTimeout)}, httpclient.RefuseAllRedirects, httpclient.TransportConfig{
-		MaxAttempts: attempts,
+		MaxAttempts: max(o.attempts, 1), // 0 would take the default
 		BaseDelay:   o.baseDelay,
 		Observer:    o.observer,
 	}), base, nil
