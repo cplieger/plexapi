@@ -235,6 +235,38 @@ func TestSharedServersMalformedXML(t *testing.T) {
 	}
 }
 
+// OwnPart and OwnTagged are parts of a type that an app hands to Get.
+type (
+	OwnPart   struct{}
+	OwnTagged struct {
+		N int `json:"n"`
+	}
+)
+
+// A decode error names the field of an app's own type, also behind fields that JSON never fills.
+func TestADecodeErrorNamesTheFieldOfAnOwnType(t *testing.T) {
+	type own struct {
+		_       int
+		Skipped int `json:"-"`
+		OwnPart
+		OwnTagged `json:"tagged"`
+		Plain     int
+		Last      int `json:"last"`
+	}
+	for body, want := range map[string]string{
+		`{"tagged":{"n":"x1"}}`: "tagged.n",
+		`{"Plain":"x1"}`:        "Plain",
+		`{"last":"x1"}`:         "last",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+		t.Cleanup(srv.Close)
+		err := newTestClient(t, srv, WithMaxAttempts(1)).Get(t.Context(), "/x", new(own))
+		if ute, ok := errors.AsType[*json.UnmarshalTypeError](err); !ok || ute.Field != want {
+			t.Errorf("%s: err = %v, want one that names the field %q", body, err, want)
+		}
+	}
+}
+
 // TestAnswerDecodeErrorsKeepTheirMatch pins what a decode error keeps once its
 // answer text is gone: the *json.UnmarshalTypeError with its kind word, type,
 // struct and field path, and the strconv sentinel a failed parse carried.
