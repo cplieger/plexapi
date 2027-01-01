@@ -2,6 +2,8 @@
 
 [![Go Reference](https://pkg.go.dev/badge/go.escarcelle.dev/plexapi.svg)](https://pkg.go.dev/go.escarcelle.dev/plexapi) [![Go version](https://img.shields.io/github/go-mod/go-version/escarcelle/plexapi)](https://github.com/escarcelle/plexapi/blob/dev/go.mod)
 
+This README may describe changes that are not released yet. For the newest stable release, follow the [README on the `main` branch](https://github.com/escarcelle/plexapi/blob/main/README.md).
+
 plexapi lets your Go tool read a Plex Media Server and set each user's audio and subtitle tracks. Its built-in transport keeps the X-Plex-Token on that server.
 
 It saves you writing your own Plex client, which needs the token header, the JSON envelope Plex wraps every answer in, retries and size limits. You supply the token, because it has no sign-in flow. It depends on [httpclient](https://github.com/cplieger/go/tree/main/httpclient), [masked](https://github.com/cplieger/go/tree/main/core/masked) and [xmlx](https://github.com/cplieger/go/tree/main/core/xmlx) by the same author and is licensed under Apache-2.0.
