@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cplieger/plexapi/v4"
+	"go.escarcelle.dev/plexapi"
 )
 
 // Token is the one token the fake accepts: an owner token, so every route

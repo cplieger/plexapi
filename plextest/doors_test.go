@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/cplieger/go/core/masked"
-	"github.com/cplieger/plexapi/v4"
-	"github.com/cplieger/plexapi/v4/plextest"
+	"go.escarcelle.dev/plexapi"
+	"go.escarcelle.dev/plexapi/plextest"
 )
 
 // The two constructions docs/testing.md shows, run as written.

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/cplieger/plexapi/v4"
+	"go.escarcelle.dev/plexapi"
 )
 
 func (s *Server) encode(v any) Answer {
