@@ -1095,6 +1095,24 @@ func TestWalkHistoryEnds(t *testing.T) {
 			t.Errorf("WalkHistory = %d rows, errors %v, want 4 rows and %v", len(rows), errs, StopNoTotal)
 		}
 	})
+	t.Run("plays without a key on pages of uneven length", func(t *testing.T) {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			if p.Start == 0 {
+				p.Size = 1
+			}
+			return pageReply{keys: window(p, 4), total: 4, noKeys: true}
+		})
+		var plays []int64
+		for play, err := range c.WalkHistory(t.Context(), 0, Page{Size: 3}) {
+			if err != nil {
+				t.Fatalf("WalkHistory ended after the plays %v: %v", plays, err)
+			}
+			plays = append(plays, play.ViewedAt-1700000000)
+		}
+		if want := []int64{0, 1, 2, 3}; !slices.Equal(plays, want) {
+			t.Errorf("WalkHistory = the plays %v, want %v", plays, want)
+		}
+	})
 	t.Run("a key that reads like a place", func(t *testing.T) {
 		srv, _ := fixtureServer(t, map[string]string{"/status/sessions/history/all": `{"MediaContainer":{"totalSize":2,"Metadata":[{"viewedAt":5},{"historyKey":"row 0","viewedAt":6}]}}`})
 		rows, errs := collectHistory(newTestClient(t, srv).WalkHistory(t.Context(), 0, Page{Size: 2}))
@@ -1910,6 +1928,12 @@ func TestStopRowLimitMessageSaysWhetherTheRowsArrived(t *testing.T) {
 		{
 			name:   "a count alone passed the cap",
 			err:    IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopRowLimit, Total: 50, Read: 3, Limit: 10},
+			want:   "answers advertised more rows",
+			absent: "held more rows",
+		},
+		{
+			name:   "the rows read reach the cap and the count passes it",
+			err:    IncompleteReadError{Method: "GET", Path: "/library/sections/2/all", Stop: StopRowLimit, Total: 8, Read: 4, Limit: 4},
 			want:   "answers advertised more rows",
 			absent: "held more rows",
 		},

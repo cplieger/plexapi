@@ -49,6 +49,7 @@ func TestStreamSubtitleCodec(t *testing.T) {
 	}{
 		{"a subtitle word as sent", Stream{StreamType: StreamTypeSubtitle, Codec: "srt"}, "srt"},
 		{"ASCII letters lowercased", Stream{StreamType: StreamTypeSubtitle, Codec: "DVB_Subtitle"}, "dvb_subtitle"},
+		{"the first and the last letter", Stream{StreamType: StreamTypeSubtitle, Codec: "AZ"}, "az"},
 		{"other letters kept", Stream{StreamType: StreamTypeSubtitle, Codec: "ÀSS"}, "Àss"},
 		{"other bytes kept", Stream{StreamType: StreamTypeSubtitle, Codec: "A\xff"}, "a\xff"},
 		{"an audio stream", Stream{StreamType: StreamTypeAudio, Codec: "srt"}, ""},

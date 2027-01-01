@@ -41,6 +41,7 @@ func TestKindOf(t *testing.T) {
 		"429":                                      {read, "", 429, true, KindRateLimited},
 		"503":                                      {read, "", 503, true, KindTransient},
 		"400":                                      {read, "", 400, true, KindRefused},
+		"300":                                      {read, "", 300, false, KindRedirect},
 		"302":                                      {read, "", 302, false, KindRedirect},
 		"304":                                      {read, "", 304, false, KindRefused},
 		"Plex's 404 for an item":                   {read, "", 404, true, KindNotFound},
@@ -61,6 +62,7 @@ func TestKindOf(t *testing.T) {
 		"a track change with a proxy's 502":        {track, "", 502, false, KindOutcomeUnknown},
 		"a track change with a proxy's 504":        {track, "", 504, false, KindOutcomeUnknown},
 		"a track change with a sign-in page":       {track, "<html>", 200, false, KindOutcomeUnknown},
+		"a track change with 300":                  {track, "", 300, false, KindRedirect},
 		"a refresh with a proxy's 524":             {refresh, "", 524, false, KindOutcomeUnknown},
 		"a track change with Plex's 404":           {track, "", 404, true, KindNotFound},
 		"a refresh with a proxy's 504":             {refresh, "", 504, false, KindOutcomeUnknown},
@@ -253,6 +255,11 @@ func TestErrorKindString(t *testing.T) {
 			t.Errorf("kind %d has the word %q, want one of its own", int(k), w)
 		} else {
 			seen[w] = true
+		}
+	}
+	for k, want := range map[ErrorKind]string{KindUnknown: "unknown", -1: "ErrorKind(-1)", ErrorKind(len(kindWords)): fmt.Sprintf("ErrorKind(%d)", len(kindWords))} {
+		if got := k.String(); got != want {
+			t.Errorf("String() = %q, want %q", got, want)
 		}
 	}
 	if got := ErrorKind(99).String(); got != "ErrorKind(99)" {

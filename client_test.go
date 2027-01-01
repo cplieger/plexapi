@@ -134,6 +134,26 @@ func TestATokenThatCannotWorkIsRefused(t *testing.T) {
 			}
 		}
 	}
+	if _, err := New("http://plex:32400", masked.NewSecret("!~")); err != nil {
+		t.Errorf("New = %v, want the first and the last printable character taken", err)
+	}
+}
+
+// README.md names the first two. The other tests shorten these limits or never reach them.
+func TestTheLimitsACallHasByDefault(t *testing.T) {
+	_, base, err := newHTTPClient(&options{attempts: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, limit := range map[string]struct{ got, want time.Duration }{
+		"the response headers":       {base.ResponseHeaderTimeout, 15 * time.Second},
+		"the next piece of the body": {bodyStallTimeout, 30 * time.Second},
+		"a call to plex.tv":          {mustTV(t, masked.NewSecret("tok")).timeout, 30 * time.Second},
+	} {
+		if limit.got != limit.want {
+			t.Errorf("%s: %v, want %v", name, limit.got, limit.want)
+		}
+	}
 }
 
 // Plex can be set to need no sign-in at home. A call without a token then counts as the
