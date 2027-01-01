@@ -335,6 +335,21 @@ func TestAnswerDecodeErrorsKeepTheirMatch(t *testing.T) {
 			t.Errorf("Error() = %q renders the answer's text", err)
 		}
 	})
+	t.Run("a type and a path the target does not have", func(t *testing.T) {
+		type stranger struct{}
+		err := answerSafe(&json.UnmarshalTypeError{
+			Value: jsonKindNumber,
+			Type:  reflect.TypeFor[stranger](),
+			Field: "ratingKey.x1",
+		}, new(Item))
+		ute, ok := errors.AsType[*json.UnmarshalTypeError](err)
+		if !ok {
+			t.Fatalf("err = %v, want a *json.UnmarshalTypeError", err)
+		}
+		if ute.Type != reflect.TypeFor[Item]() || ute.Field != "ratingKey.{key}" {
+			t.Errorf("got Type %v Field %q, want the target's own type and %q", ute.Type, ute.Field, "ratingKey.{key}")
+		}
+	})
 	t.Run("a fold variant of a declared field renders the declaration", func(t *testing.T) {
 		const foldVariant = "rating\u212Aey" // U+212A folds to the k of the ratingKey tag
 		raw := &json.UnmarshalTypeError{

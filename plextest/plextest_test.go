@@ -153,6 +153,17 @@ func TestTokenOrder(t *testing.T) {
 		{"GET /library/metadata/404?includePreferences=1", http.StatusNotFound},
 		{"GET /library/metadata/11?includePreferences=1", http.StatusUnauthorized},
 		{"GET /status/sessions/history/all?sort=x", http.StatusUnauthorized},
+		// Routes the fake does not serve. Plex serves the first one.
+		{"PUT /library/sections/1/all", http.StatusNotFound},
+		{"GET /library/sections/1", http.StatusNotFound},
+		{"GET /library/sections/1/2/all", http.StatusNotFound},
+		{"GET /library/sections//all", http.StatusNotFound},
+		{"GET /library/parts/10", http.StatusNotFound},
+		{"PUT /library/parts/11", http.StatusNotFound}, // 11 is a film, its part is 10
+		{"GET /library/metadata/10", http.StatusNotFound},
+		{"GET /library/metadata/", http.StatusNotFound},
+		{"PUT /library/metadata/11/children", http.StatusNotFound},
+		{"GET /library/metadata/11/nosuch", http.StatusNotFound},
 	} {
 		for name, header := range map[string][]string{"no token": nil, "a wrong token": {"X-Plex-Token", "wrong"}} {
 			t.Run(name+" "+strings.ReplaceAll(tc.line, "/", "_"), func(t *testing.T) {
@@ -247,6 +258,16 @@ func TestAnswerHeaders(t *testing.T) {
 	}
 }
 
+func TestARequestKeyOfAnotherForm(t *testing.T) {
+	for _, key := range []string{"GET", " /x", "GET x", "GET /a b"} {
+		r := &recorder{TB: t}
+		plextest.New(r).Answer(key, plextest.Answer{})
+		if errs := r.errors(); len(errs) != 1 || !strings.Contains(errs[0], "is not \"METHOD /path\"") {
+			t.Errorf("the key %q: errors %q, want one that says what a key is", key, errs)
+		}
+	}
+}
+
 func TestHang(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := plextest.New(t)
@@ -281,6 +302,20 @@ func TestHang(t *testing.T) {
 		release()
 		if r := do(t, s, "GET /status/sessions", true); r.body != "two" {
 			t.Errorf("a request after release = %q, want the next queued answer without waiting", r.body)
+		}
+		second := s.Hang("GET /status/sessions?*")
+		release() // the first one's, which frees nothing any more
+		go func() {
+			r, _ := send(t.Context(), s, "GET /status/sessions", true)
+			got <- r
+		}()
+		synctest.Wait()
+		if len(got) != 0 {
+			t.Error("a second hang on the key held nothing")
+		}
+		second()
+		if r := <-got; r.body != "three" {
+			t.Errorf("a request after the second release = %q, want the last queued answer", r.body)
 		}
 	})
 }
@@ -456,6 +491,7 @@ func TestUnmodelled(t *testing.T) {
 		{"GET /library/metadata/11?includePreferences=1", nil, "query term 1 of GET /library/metadata/<k>"},
 		{"PUT /library/metadata/11/refresh?force=1", nil, "query term 1 of PUT /library/metadata/<k>/refresh"},
 		{"GET /status/sessions?accountID=7", nil, "query term 1 of GET /status/sessions"},
+		{"GET /library/sections/2/all?type=1", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/2/all?type=9", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?sort=updatedAt:asc,id:asc", nil, "query term 1 of GET /library/sections/<key>/all"},
 		{"GET /library/sections/1/all?sort=notafield:asc", nil, "query term 1 of GET /library/sections/<key>/all"},
@@ -534,6 +570,28 @@ func TestUnmodelled(t *testing.T) {
 	}
 	if got := do(t, s, "GET /no/such/route", true); got.status != http.StatusNotFound || got.header.Get("X-Plex-Protocol") != "1.0" || len(r.errors()) != 0 {
 		t.Errorf("an unknown route = %d, errors %q; want the marked 404 and no failure", got.status, r.errors())
+	}
+}
+
+// Plex lists the season of every episode, so the fake answers only when it holds them all.
+func TestSeasonsOfAShow(t *testing.T) {
+	season := func(key string) plexapi.Item {
+		return plexapi.Item{RatingKey: key, Type: "season", ParentRatingKey: "50"}
+	}
+	episode := func(key, of string) plexapi.Item {
+		return plexapi.Item{RatingKey: key, Type: "episode", ParentRatingKey: of, GrandparentRatingKey: "50"}
+	}
+	show := plexapi.Item{RatingKey: "50", Type: "show"}
+	s := plextest.New(t)
+	s.SetItems("1", show, season("51"), episode("60", "51"))
+	if got := keys(t, do(t, s, "GET /library/metadata/50/children", true)); !slices.Equal(got, []string{"51"}) {
+		t.Errorf("the seasons of a show with one = %v, want 51", got)
+	}
+	r := &recorder{TB: t}
+	s = plextest.New(r)
+	s.SetItems("1", show, season("51"), season("52"), episode("60", "51"), episode("61", "53"))
+	if got := do(t, s, "GET /library/metadata/50/children", true); got.status != http.StatusInternalServerError || len(r.errors()) != 1 {
+		t.Errorf("the seasons of a show that lacks one = %d %s, errors %q, want a 500 and one error", got.status, got.body, r.errors())
 	}
 }
 

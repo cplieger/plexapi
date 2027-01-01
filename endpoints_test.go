@@ -707,6 +707,22 @@ func TestSharedServers(t *testing.T) {
 			t.Errorf("err = %v, want KindDepth", err)
 		}
 	})
+	for name, tc := range map[string]struct {
+		body string
+		want xmlx.Kind
+	}{
+		"a text over 8 KiB": {"<MediaContainer>" + strings.Repeat("a", 8<<10+1) + "</MediaContainer>", xmlx.KindTextRun},
+		"a tag over 16 KiB": {`<MediaContainer friendlyName="` + strings.Repeat("a", 16<<10) + `"/>`, xmlx.KindToken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
+			defer srv.Close()
+			_, err := mustTV(t, masked.NewSecret("t"), WithTVBaseURL(srv.URL)).SharedServers(t.Context(), "m")
+			if le, ok := errors.AsType[*xmlx.LimitError](err); !ok || le.Kind != tc.want {
+				t.Errorf("err = %v, want the limit %v", err, tc.want)
+			}
+		})
+	}
 	t.Run("a real shared_servers document passes the preflight", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
