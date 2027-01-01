@@ -5,6 +5,13 @@ heading says what changed. To list the steps
 between the version you pin and the one you are moving to, run
 `git diff <old tag>..<new tag> -- docs/migrating.md`.
 
+## The module has a new name
+
+plexapi has moved to the organisation escarcelle, and its module is `go.escarcelle.dev/plexapi` now. Its versions begin again at v1.0.0, so no `/v4` stands behind the name. `plextest` is `go.escarcelle.dev/plexapi/plextest`.
+
+- **Replace `github.com/cplieger/plexapi/v4` with `go.escarcelle.dev/plexapi`** in every import, run `go get go.escarcelle.dev/plexapi@latest` and then `go mod tidy`. From the newest version under the old name, nothing else in your code changes. From an older one, follow the sections below as well.
+- **Change all imports of one program at once.** To Go the two names are two modules, so a value of one has another type than a value of the other.
+
 ## Each log line has a fixed name, and a read waits longer before it is tried again
 
 - **If an alert, a dashboard or a search of your log looks for one of these texts**, look for the name instead. The level stays.

@@ -24,5 +24,5 @@
 // route. An unscripted route it does not serve gets Plex's marked 404.
 //
 // The rules, shapes and unmeasured conventions are in
-// https://github.com/cplieger/plexapi/blob/dev/docs/testing.md.
+// https://github.com/escarcelle/plexapi/blob/dev/docs/testing.md.
 package plextest

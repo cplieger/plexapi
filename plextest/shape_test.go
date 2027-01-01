@@ -14,8 +14,8 @@ import (
 
 	"github.com/cplieger/go/apptest/fixtures"
 	"github.com/cplieger/go/core/masked"
-	"github.com/cplieger/plexapi/v4"
-	"github.com/cplieger/plexapi/v4/plextest"
+	"go.escarcelle.dev/plexapi"
+	"go.escarcelle.dev/plexapi/plextest"
 )
 
 // The fake's own oracle: plexapi's recorded Plex answers. Each test seeds

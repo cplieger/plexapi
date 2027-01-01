@@ -4,7 +4,7 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	"github.com/cplieger/plexapi/v4"
+	"go.escarcelle.dev/plexapi"
 )
 
 // SetIdentity sets the answer to GET / to a copy of *id. Before it, the

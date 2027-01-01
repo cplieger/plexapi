@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/cplieger/plexapi/v4"
+	"go.escarcelle.dev/plexapi"
 )
 
 // The captured bodies of Plex's own 404 and 401 (testdata/answers in

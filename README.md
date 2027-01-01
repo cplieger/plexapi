@@ -1,6 +1,6 @@
 # plexapi
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/cplieger/plexapi/v4.svg)](https://pkg.go.dev/github.com/cplieger/plexapi/v4) [![Go version](https://img.shields.io/github/go-mod/go-version/cplieger/plexapi)](https://github.com/cplieger/plexapi/blob/main/go.mod)
+[![Go Reference](https://pkg.go.dev/badge/go.escarcelle.dev/plexapi.svg)](https://pkg.go.dev/go.escarcelle.dev/plexapi) [![Go version](https://img.shields.io/github/go-mod/go-version/escarcelle/plexapi)](https://github.com/escarcelle/plexapi/blob/dev/go.mod)
 
 plexapi lets your Go tool read a Plex Media Server and set each user's audio and subtitle tracks. Its built-in transport keeps the X-Plex-Token on that server.
 
@@ -22,7 +22,7 @@ Consider [go-plex-client](https://github.com/jrudio/go-plex-client) if your tool
 ## Install
 
 ```sh
-go get github.com/cplieger/plexapi/v4@latest
+go get go.escarcelle.dev/plexapi@latest
 ```
 
 ## Usage
@@ -39,7 +39,7 @@ import (
 	"os"
 
 	"github.com/cplieger/go/core/masked"
-	"github.com/cplieger/plexapi/v4"
+	"go.escarcelle.dev/plexapi"
 )
 
 func main() {
@@ -126,7 +126,7 @@ To test your own code without a Plex server, build a fake one with `plextest` in
 - `plextest` is a fake Plex Media Server for tests.
 - The errors to tell apart are `*UnknownAnswerError`, `ErrRouteNotServed`, `ErrAmbiguousGUID`, `*StatusError`, `*IncompleteReadError`, `*ResponseTooLargeError` and `*InputError`.
 
-The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/plexapi/v4). [How plexapi works](docs/how-it-works.md) has every option with its default and the contract of each call.
+The full reference is on [pkg.go.dev](https://pkg.go.dev/go.escarcelle.dev/plexapi). [How plexapi works](docs/how-it-works.md) has every option with its default and the contract of each call.
 
 ## How it protects the token
 
