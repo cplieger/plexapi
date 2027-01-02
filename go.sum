@@ -1,11 +1,11 @@
-github.com/cplieger/go/apptest v1.0.0-dev.36 h1:yPEgskdvp6vkaY6u3QL1O7B09ljUeh5Zakh3j4EDUIA=
-github.com/cplieger/go/apptest v1.0.0-dev.36/go.mod h1:VA3F/Oc2qFCnh4r7FKss2I3Hgl3Rf90gw7OyjAWLofc=
+github.com/cplieger/go/apptest v1.0.0-dev.37 h1:CaDb/b+uh/Hukwf21ccQuuuV7daT/3EUUvif4DuICDQ=
+github.com/cplieger/go/apptest v1.0.0-dev.37/go.mod h1:sPDt43kyDYYaZ6h2lv6CBAeUxQip5dRnJVI/FpHupRY=
 github.com/cplieger/go/core v1.0.0-dev.26 h1:fWMHKufV4mKS7pu6ZB/sobaZ6lY0grga/s8CqpXALoA=
 github.com/cplieger/go/core v1.0.0-dev.26/go.mod h1:FnD53nYilmQUwmG0mqWiQi0Fbo7jGRWtFO6noBApFlQ=
-github.com/cplieger/go/httpclient/v2 v2.0.0-dev.57 h1:7L266IpSQ10gX9jn/oXE2S2CX0y7gTnZDkL0bZGWyGY=
-github.com/cplieger/go/httpclient/v2 v2.0.0-dev.57/go.mod h1:fo5DhafI8zqOM+lzFzR44Hk3Psks16+Ea5x+H5VhJ+E=
-github.com/cplieger/go/proxyrule v1.0.0-dev.5 h1:0xIf7zNI+/ciHdxUqE1xg4lEBh/w+EPJ5E6TLsrKE0E=
-github.com/cplieger/go/proxyrule v1.0.0-dev.5/go.mod h1:t/M7K47nUqcOtaIQB9FD+j0o+5cH8xdsHmqR4egJlr4=
+github.com/cplieger/go/httpclient/v2 v2.0.0-dev.58 h1:/E7DZ3u9Cr/30XWV+ElD/jB4OIF1qpRzT/Q0kCbh7W0=
+github.com/cplieger/go/httpclient/v2 v2.0.0-dev.58/go.mod h1:kGEgqZLVm4SOeGF3LlSHPYbSiw3CEwfEw5uLKJK2rU4=
+github.com/cplieger/go/proxyrule v1.0.0-dev.6 h1:WYjFVRRnuV/HUCqwrf921XESCdUYw0zPFryAEjjekDA=
+github.com/cplieger/go/proxyrule v1.0.0-dev.6/go.mod h1:rcgJsKk+gAduuXZwUAuzQwXDorhfkVJ0XWn1zuNrIT8=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
 golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
 golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
