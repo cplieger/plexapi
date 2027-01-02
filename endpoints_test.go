@@ -1637,6 +1637,20 @@ func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
 		}
 	})
 
+	t.Run("rows that grow to the cap and end with the next answer", func(t *testing.T) {
+		s := &updatedServer{rows: distinctRows(5), change: func(n int, rows []updatedRow) []updatedRow {
+			if n == 1 {
+				return append(rows, updatedRow{key: "a", updated: 1005}, updatedRow{key: "b", updated: 1006})
+			}
+			return rows
+		}}
+		c := newUpdatedServer(t, s, WithMaxListRows(6))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
+		if got, want := strings.Join(keys, ","), "0,1,2,3,4,a,b"; got != want || len(errs) != 0 {
+			t.Errorf("UpdatedSince = %s, errors %v, want %s and no error", got, errs, want)
+		}
+	})
+
 	t.Run("rows read past the cap under a count inside it", func(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(5), change: func(n int, rows []updatedRow) []updatedRow {
 			if n == 1 {
