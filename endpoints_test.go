@@ -1606,6 +1606,14 @@ func TestUpdatedSinceGrowthBound(t *testing.T) {
 // The caller's row cap binds the incremental read as it binds the paged ones:
 // no count the answering server chose decides how many rows one read holds.
 func TestUpdatedSinceStopsAtTheRowCap(t *testing.T) {
+	t.Run("as many rows as the cap", func(t *testing.T) {
+		c := newUpdatedServer(t, &updatedServer{rows: distinctRows(6)}, WithMaxListRows(6))
+		keys, errs := collectItems(c.UpdatedSince(t.Context(), "2", MetadataTypeEpisode, 1000, 3))
+		if got, want := strings.Join(keys, ","), "0,1,2,3,4,5"; got != want || len(errs) != 0 {
+			t.Errorf("UpdatedSince = %s, errors %v, want %s and no error", got, errs, want)
+		}
+	})
+
 	t.Run("a count above the cap", func(t *testing.T) {
 		s := &updatedServer{rows: distinctRows(8)}
 		c := newUpdatedServer(t, s, WithMaxListRows(4))
