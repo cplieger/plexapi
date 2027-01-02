@@ -743,6 +743,22 @@ func TestWalkSectionItemsResumedWindowGrowthBound(t *testing.T) {
 	}
 }
 
+// A totalless listing of as many rows as the cap ends as a shorter one does, not at the cap.
+func TestWalkSectionItemsNoTotalOfTheRowCap(t *testing.T) {
+	for _, limit := range []int64{6, 7} {
+		c, _ := newPageServer(t, func(p Page) pageReply {
+			return pageReply{keys: window(p, 6), noTotal: true}
+		}, WithMaxListRows(limit))
+		keys, errs := collectItems(c.WalkSectionItems(t.Context(), "2", 0, Page{Size: 3}))
+		if len(keys) != 6 || len(errs) != 1 {
+			t.Fatalf("at most %d: %d keys, errors %v, want 6 and one", limit, len(keys), errs)
+		}
+		if iw, ok := errors.AsType[*IncompleteReadError](errs[0]); !ok || iw.Stop != StopEndUnconfirmed {
+			t.Errorf("at most %d: error = %v, want %v", limit, errs[0], StopEndUnconfirmed)
+		}
+	}
+}
+
 // A totalless listing with no end to it stops at the row cap, reported as the
 // incomplete read it is: the backstop under which no dialect pages for ever.
 func TestWalkSectionItemsNoTotalStopsAtTheRowCap(t *testing.T) {
