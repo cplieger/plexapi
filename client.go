@@ -933,10 +933,14 @@ func jsonFieldType(t reflect.Type, name string) (string, reflect.Type) {
 			continue
 		}
 		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		of := f.Type
+		if of.Kind() == reflect.Pointer {
+			of = of.Elem()
+		}
 		switch {
 		case tag == "-":
 			continue
-		case tag == "" && f.Anonymous:
+		case tag == "" && f.Anonymous && of.Kind() == reflect.Struct: // its fields follow by themselves
 			continue
 		case tag == "":
 			tag = f.Name

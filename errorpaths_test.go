@@ -235,26 +235,29 @@ func TestSharedServersMalformedXML(t *testing.T) {
 	}
 }
 
-// OwnPart and OwnTagged are parts of a type that an app hands to Get.
+// OwnPart, OwnNumber and OwnTagged are parts of a type that an app hands to Get.
 type (
 	OwnPart   struct{}
+	OwnNumber int
 	OwnTagged struct {
 		N int `json:"n"`
 	}
 )
 
-// A decode error names the field of an app's own type, also behind fields that JSON never fills.
+// A decode error names the field of an app's own type, also after fields that JSON never fills.
 func TestADecodeErrorNamesTheFieldOfAnOwnType(t *testing.T) {
 	type own struct {
 		_       int
 		Skipped int `json:"-"`
-		OwnPart
+		*OwnPart
+		OwnNumber
 		OwnTagged `json:"tagged"`
 		Plain     int
 		Last      int `json:"last"`
 	}
 	for body, want := range map[string]string{
 		`{"tagged":{"n":"x1"}}`: "tagged.n",
+		`{"OwnNumber":"x1"}`:    "OwnNumber",
 		`{"Plain":"x1"}`:        "Plain",
 		`{"last":"x1"}`:         "last",
 	} {
