@@ -753,8 +753,8 @@ func TestWalkSectionItemsNoTotalOfTheRowCap(t *testing.T) {
 		if len(keys) != 6 || len(errs) != 1 {
 			t.Fatalf("at most %d: %d keys, errors %v, want 6 and one", limit, len(keys), errs)
 		}
-		if iw, ok := errors.AsType[*IncompleteReadError](errs[0]); !ok || iw.Stop == StopRowLimit {
-			t.Errorf("at most %d: error = %v, want one for the count that is missing", limit, errs[0])
+		if iw, ok := errors.AsType[*IncompleteReadError](errs[0]); !ok || iw.Stop != StopEndUnconfirmed {
+			t.Errorf("at most %d: error = %v, want %v", limit, errs[0], StopEndUnconfirmed)
 		}
 	}
 }
